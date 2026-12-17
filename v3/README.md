@@ -1,43 +1,47 @@
 # Universe Viewer V3
 
-Squelette d'architecture pour la V3 de **Universe Viewer** (Rust/WASM + WebGL/WebGPU + validation Astropy).
-Voir la feuille de route complète dans [../ROADMAP.md](../ROADMAP.md).
+Squelette d'architecture et chaîne de test/release pour la V3 de **Universe Viewer** (Rust/WASM + WebGL/WebGPU + validation Astropy).
+Voir la feuille de route complète dans [../ROADMAP.md](../ROADMAP.md) et les règles de collaboration dans [../AGENTS.md](../AGENTS.md).
 
 ## Organisation
 
 - `crates/uv-core/` — Cœur scientifique et géométrique en Rust pur (aucune dépendance UI/Web).
-- `crates/uv-wasm/` — Bindings WebAssembly (`wasm-bindgen`) exposant `uv-core` au frontend.
-- `web/` — Interface Web TypeScript + Vite (rendu GPU, 6 vues 2D + 3D, mode A/B, éditeur Sandbox).
-- `validation/` — Validation croisée numérique des modèles standards contre `astropy.cosmology`.
+  - `tests/` — Suite TDD (numérique, géométrie 4D, catalogues historiques, validation croisée Astropy).
+- `crates/uv-wasm/` — Bindings WebAssembly (`wasm-bindgen`) + tests `wasm-bindgen-test`.
+- `web/` — Interface Web TypeScript + Vite, tests unitaires **Vitest** et tests fonctionnels E2E **Playwright**.
+- `validation/` — Générateur de fixtures de référence via `astropy.cosmology`.
+- `scripts/uv.ps1` & `Justfile` — Commandes unifiées pour tester, lancer l'app et construire une release.
 
-## Prérequis & commandes de build
+## Démarrage rapide (Windows PowerShell, depuis `v3/`)
 
-### 1. Rust / WASM
-```bash
-# Vérifier et tester le moteur Rust natif
-cargo check --workspace
-cargo test --workspace
+```powershell
+# 1. Vérification complète Rust (fmt + clippy + tests actifs)
+.\scripts\uv.ps1 check
 
-# Installer la cible WASM et wasm-pack (une seule fois)
+# 2. Exécuter les tests TDD encore marqués #[ignore] (ou retirer #[ignore] au fil du code)
+.\scripts\uv.ps1 test -Ignored
+
+# 3. Générer les fixtures de référence numériques Astropy (crée un venv isolé dans validation/.venv)
+.\scripts\uv.ps1 astropy
+
+# 4. Lancer l'application Web en local (recompile uv-wasm si wasm-pack est installé)
+.\scripts\uv.ps1 dev
+
+# 5. Lancer les tests frontend + fonctionnels E2E dans Chromium
+.\scripts\uv.ps1 e2e
+
+# 6. Construire une archive de release publiable (v3/dist/universe-viewer-v3-web.zip)
+.\scripts\uv.ps1 release
+```
+
+## Prérequis WASM (une seule fois)
+
+```powershell
 rustup target add wasm32-unknown-unknown
 cargo install wasm-pack
-
-# Compiler le paquet WASM consommé par web/
-wasm-pack build crates/uv-wasm --target web --out-dir ../../web/src/wasm
 ```
 
-### 2. Frontend Web
-```bash
-cd web
-npm install
-npm run dev
-```
+## CI & Publication de release
 
-### 3. Validation croisée Astropy (optionnel)
-```bash
-cd validation
-python -m venv .venv
-# Activer le venv puis :
-pip install -r requirements.txt
-python validate_astropy.py
-```
+- **CI automatique** (`.github/workflows/v3-ci.yml`) : vérifie `rustfmt`, `clippy`, `cargo test`, la compilation `wasm32`, les tests unitaires Vitest, le build Vite et les tests fonctionnels Playwright à chaque push/PR touchant `v3/`.
+- **Release & déploiement** (`.github/workflows/v3-release.yml`) : pousser un tag `git tag v0.1.0 && git push --tags` génère automatiquement le bundle optimisé, crée la GitHub Release avec l'archive `.zip` + `SHA256SUMS.txt`, et déploie l'application sur GitHub Pages.

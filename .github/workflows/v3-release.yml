@@ -1,0 +1,87 @@
+name: V3 Release & Deploy
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    name: Build optimized WASM + Web bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: v3
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+
+      - name: Run Rust test suite
+        working-directory: v3
+        run: cargo test --workspace
+
+      - name: Build uv-wasm (release)
+        working-directory: v3
+        run: wasm-pack build crates/uv-wasm --release --target web --out-dir ../../web/src/wasm
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build production web app
+        working-directory: v3/web
+        env:
+          BASE_PATH: /${{ github.event.repository.name }}/
+        run: |
+          npm install
+          npm run typecheck
+          npm run test:unit
+          npm run build
+
+      - name: Package downloadable archive
+        run: |
+          mkdir -p release-artifacts
+          (cd v3/web/dist && zip -r ../../../release-artifacts/universe-viewer-v3-web.zip .)
+          (cd release-artifacts && sha256sum universe-viewer-v3-web.zip > SHA256SUMS.txt)
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: v3/web/dist
+
+      - name: Publish GitHub Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-artifacts/universe-viewer-v3-web.zip
+            release-artifacts/SHA256SUMS.txt
+
+  deploy-pages:
+    name: Deploy to GitHub Pages
+    needs: build-release
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

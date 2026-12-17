@@ -1,0 +1,42 @@
+# Recettes multiplateformes (https://github.com/casey/just)
+
+default:
+    @just --list
+
+# Vérification complète Rust (fmt + clippy + tests)
+check:
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+
+# Tests unitaires et d'intégration Rust
+test:
+    cargo test --workspace
+
+# Exécuter les tests TDD marqués #[ignore]
+test-tdd:
+    cargo test --workspace -- --ignored
+
+# Compiler le bridge WASM (mode dev)
+wasm:
+    wasm-pack build crates/uv-wasm --dev --target web --out-dir ../../web/src/wasm
+
+# Compiler le bridge WASM (mode release optimisé)
+wasm-release:
+    wasm-pack build crates/uv-wasm --release --target web --out-dir ../../web/src/wasm
+
+# Lancer l'application Web en local
+dev: wasm
+    cd web && npm run dev
+
+# Tests frontend (typecheck + Vitest + Playwright E2E)
+e2e:
+    cd web && npm test
+
+# Générer les fixtures de référence Astropy
+astropy:
+    cd validation && python validate_astropy.py
+
+# Construire un bundle Web de release publiable
+release: wasm-release
+    cd web && npm run build

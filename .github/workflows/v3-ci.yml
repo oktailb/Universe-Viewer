@@ -1,0 +1,91 @@
+name: V3 CI
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - "v3/**"
+      - ".github/workflows/v3-ci.yml"
+  pull_request:
+    paths:
+      - "v3/**"
+      - ".github/workflows/v3-ci.yml"
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: v3
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: v3
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unit & integration tests
+        run: cargo test --workspace
+
+      - name: Check wasm32 target compilation
+        run: cargo check -p uv-wasm --target wasm32-unknown-unknown
+
+  wasm-and-web:
+    name: WASM + Web (Vitest & Playwright E2E)
+    runs-on: ubuntu-latest
+    needs: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: v3
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+
+      - name: Build uv-wasm
+        working-directory: v3
+        run: wasm-pack build crates/uv-wasm --dev --target web --out-dir ../../web/src/wasm
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install web dependencies
+        working-directory: v3/web
+        run: npm install
+
+      - name: Typecheck & unit tests
+        working-directory: v3/web
+        run: |
+          npm run typecheck
+          npm run test:unit
+
+      - name: Install Playwright Chromium
+        working-directory: v3/web
+        run: npx playwright install --with-deps chromium
+
+      - name: Functional E2E tests
+        working-directory: v3/web
+        run: npm run test:e2e
+
+      - name: Production build check
+        working-directory: v3/web
+        run: npm run build

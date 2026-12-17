@@ -5,6 +5,12 @@ use wasm_bindgen::prelude::*;
 use uv_core::catalog::Catalog;
 use uv_core::model::ModelRegistry;
 
+/// Retourne la version du crate `uv-wasm` (utile pour les smoke tests WASM ↔ JS).
+#[wasm_bindgen]
+pub fn crate_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
 /// Session cosmographique côté WASM (catalogue chargé + modèles A et B pour la comparaison).
 #[wasm_bindgen]
 pub struct UniverseSession {

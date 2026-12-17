@@ -2,12 +2,17 @@
 /target
 Cargo.lock
 
+# Release archive
+/dist
+
 # WASM output
 /web/src/wasm
 
 # Node / Web
 /web/node_modules
 /web/dist
+/web/playwright-report
+/web/test-results
 
 # Python validation
 /validation/.venv

@@ -6,7 +6,13 @@
     <title>Universe Viewer V3</title>
   </head>
   <body>
-    <div id="app"></div>
+    <main id="app" data-testid="uv-app">
+      <header>
+        <h1>Universe Viewer V3</h1>
+        <p id="wasm-status" data-testid="wasm-status">Initialisation…</p>
+      </header>
+      <canvas id="viewport" data-testid="uv-viewport" width="800" height="600"></canvas>
+    </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

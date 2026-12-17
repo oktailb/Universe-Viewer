@@ -36,5 +36,7 @@ pub fn generate_isotropic_catalog(
     _model: &dyn CosmologyModel,
     _config: IsotropicConeConfig,
 ) -> Result<Vec<CatalogObject>, ModelError> {
-    todo!("Générer une distribution isotrope exacte sur S² et uniforme en volume comobile du modèle")
+    todo!(
+        "Générer une distribution isotrope exacte sur S² et uniforme en volume comobile du modèle"
+    )
 }

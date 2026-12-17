@@ -7,7 +7,6 @@ use uv_core::geometry::{
 };
 
 #[test]
-#[ignore = "TDD: implémenter Vec4::dot"]
 fn metric_dot_product_respects_signatures() {
     let a = Vec4 {
         x: 1.0,
@@ -29,7 +28,6 @@ fn metric_dot_product_respects_signatures() {
 }
 
 #[test]
-#[ignore = "TDD: implémenter ProjectionBasis::from_observer"]
 fn projection_basis_spatial_axes_are_orthonormal() {
     let frame = ObserverFrame {
         ra_rad: 1.1,
@@ -50,7 +48,6 @@ fn projection_basis_spatial_axes_are_orthonormal() {
 }
 
 #[test]
-#[ignore = "TDD: implémenter ProjectionBasis::project"]
 fn projection_of_basis_vectors_maps_to_unit_axes() {
     let frame = ObserverFrame {
         ra_rad: 0.0,
@@ -63,7 +60,6 @@ fn projection_of_basis_vectors_maps_to_unit_axes() {
 }
 
 #[test]
-#[ignore = "TDD: implémenter Hypercube4D::contains"]
 fn hypercube_contains_interior_and_rejects_exterior() {
     let cube = Hypercube4D {
         min: Vec4 {

@@ -1,9 +1,10 @@
 //! Géométrie 4D, métriques de plongement (S³, H³, R³), 6 projections orthogonales et hypercube.
 
 use serde::{Deserialize, Serialize};
+use nalgebra::Vector4;
 
 /// Vecteur dans l'espace de plongement 4D (x, y, z, t).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, PartialOrd)]
 pub struct Vec4 {
     pub x: f64,
     pub y: f64,
@@ -65,23 +66,70 @@ pub struct Hypercube4D {
 }
 
 impl Vec4 {
-    pub fn dot(&self, _other: Self, _signature: MetricSignature) -> f64 {
-        todo!("Produit scalaire selon la signature métrique")
+
+    pub fn dot(&self, other: Self, signature: MetricSignature) -> f64 {
+        let v1 : Vector4<f64>;    
+        let v2 : Vector4<f64> = match signature {
+            MetricSignature::Euclidean4D => {v1 = [self.x,    self.y,    self.z,    self.t   ].into() ; [other.x, other.y, other.z, other.t ].into()},
+            MetricSignature::Minkowski31 => {v1 = [self.x,    self.y,    self.z,   -self.t   ].into() ; [other.x, other.y, other.z, other.t ].into()},
+            MetricSignature::Flat3D      => {v1 = [self.x,    self.y,    self.z,    0.0      ].into() ; [other.x, other.y, other.z, 0.0      ].into()},
+        };
+        v1.dot(&v2)
     }
 }
 
 impl ProjectionBasis {
-    pub fn from_observer(_frame: ObserverFrame, _signature: MetricSignature) -> Self {
-        todo!("Construire la base (P, Q, R, T) à partir de (α, δ, β)")
+    pub fn from_observer(frame: ObserverFrame, signature: MetricSignature) -> Self {
+
+        let p : Vec4 = Vec4 {
+               x : frame.dec_rad.cos() * frame.ra_rad.cos(),
+               y : frame.dec_rad.cos() * frame.ra_rad.sin(), 
+               z : frame.dec_rad.sin(), 
+               t : 0.0
+        };
+        let q : Vec4 = Vec4 {
+                x : frame.dec_rad.sin() * frame.ra_rad.cos() * frame.beta_rad.cos() - frame.ra_rad.sin() * frame.beta_rad.sin(),
+	            y : frame.dec_rad.sin() * frame.ra_rad.sin() * frame.beta_rad.cos() + frame.ra_rad.cos() * frame.beta_rad.sin(),
+	            z : -frame.dec_rad.cos() * frame.beta_rad.cos(),
+	            t : 0.0
+        };
+        let r : Vec4 = Vec4 {
+            x : p.y * q.z - p.z * q.y,
+	        y : p.z * q.x - p.x * q.z,
+            z : p.x * q.y - p.y * q.x,
+	        t : 0.0
+        };
+        let mut t : Vec4 = Vec4 { x : 0.0, y : 0.0, z : 0.0, t : 0.0 };
+        match signature {
+            MetricSignature::Euclidean4D => t.t = 1.0,
+            MetricSignature::Minkowski31 => t.t = 1.0,
+            MetricSignature::Flat3D      => t.t = 0.0,
+        }
+       
+        ProjectionBasis{p, q, r, t}
     }
 
-    pub fn project(&self, _point: Vec4, _view: ViewKind, _signature: MetricSignature) -> Point2D {
-        todo!("Projeter un point 4D sur l'une des 6 vues 2D")
+    pub fn project(&self, point: Vec4, view: ViewKind, signature: MetricSignature) -> Point2D {
+        let d1 : Vec4;
+        let d2 : Vec4;
+        (d1, d2) = match view {
+            ViewKind::Edge1  => (self.p, self.t),
+            ViewKind::Edge2  => (self.q, self.t),
+            ViewKind::Edge3  => (self.r, self.t),
+            ViewKind::Front1 => (self.p, self.r),
+            ViewKind::Front2 => (self.p, self.q),
+            ViewKind::Front3 => (self.q, self.r)
+        };
+
+        Point2D{
+            x : point.dot(d1, signature),
+            y : point.dot(d2, signature)
+        }
     }
 }
 
 impl Hypercube4D {
-    pub fn contains(&self, _point: Vec4) -> bool {
-        todo!("Tester l'appartenance d'un point 4D à l'hypercube")
+    pub fn contains(&self, point: Vec4) -> bool {
+        (self.min..=self.max).contains(&point)
     }
 }

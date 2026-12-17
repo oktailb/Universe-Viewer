@@ -1,0 +1,15 @@
+# Rust
+/target
+Cargo.lock
+
+# WASM output
+/web/src/wasm
+
+# Node / Web
+/web/node_modules
+/web/dist
+
+# Python validation
+/validation/.venv
+/validation/__pycache__
+*.pyc

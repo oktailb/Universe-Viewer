@@ -1,0 +1,10 @@
+[package]
+name = "uv-core"
+description = "Core cosmography, geometry, and extensible cosmological models for Universe Viewer V3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

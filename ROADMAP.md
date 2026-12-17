@@ -1,0 +1,101 @@
+# Universe Viewer — ROADMAP (V3)
+
+## 1. Contexte & héritage
+
+**Universe Viewer** trouve son origine dans un cadre de cosmographie à grand décalage spectral développé au Centre de Physique Théorique (CPT) de Marseille :
+- **1994–1995 (V0 — C / Motif)** : R. Triay, L. Spinelli, R. Lafaye (`CPT-94/P.3138`). Plongement 4D de l’espace comobile courbe ($S^3$, $H^3$, $\mathbb{R}^3$), 6 projections orthogonales 2D, diagramme interactif $(\Omega, \Lambda)$, graphes cosmologiques et simulation isotrope.
+- **2002–2003 (V1 — C / GTK2)** : R. Triay, V. Lecoq, X. Laugier, P. Bonnet, C. Crotta (TER Maîtrise Informatique, Aix-Marseille). Portage vers GTK2/Glade, sélection par hypercube 4D, import/export VOTable (VizieR) et PostScript. Conservé dans [`UniverseViewer old/`](./UniverseViewer%20old).
+- **Tentative V2 (C / CMake / Qt5)** : extraction du moteur de calcul `uvEngine` séparé des interfaces. Conservé dans [`Universe Viewer/`](./Universe%20Viewer).
+
+---
+
+## 2. Vision de la V3
+
+Moderniser Universe Viewer pour en faire un **atelier interactif de cosmographie comparative**, à la fois :
+- **Rigoureux scientifiquement** : aligné sur les standards de l’Observatoire Virtuel (**IVOA VOTable / TAP / ICRS**) et **validé numériquement en CI contre `astropy.cosmology`** sur les modèles standards ($\Lambda$CDM plat/courbe, $w_0 w_a$CDM).
+- **Ouvert à l’expérimentation** : moteur modulaire non verrouillé sur FLRW, permettant de brancher, comparer ou surcharger librement des modèles alternatifs (lumière fatiguée, constantes variables, MOND / cosmologies effectives, univers dans un trou noir / rebond, topologies compactes, ou équations arbitraires définies à la volée).
+- **Pédagogique par confrontation directe (Mode A/B)** : afficher un **même catalogue d’observations réelles** sous deux modèles cosmologiques en parallèle (ou en morphing continu), avec comparaison à la distribution isotrope prédite par chaque modèle, afin de visualiser immédiatement les déformations, biais et incohérences d’une théorie face aux données.
+- **Accessible sans installation** : compilé en **Rust → WebAssembly (WASM)** avec rendu **WebGL / WebGPU** fluide sur des catalogues modernes (dizaines à centaines de milliers d’objets).
+
+---
+
+## 3. Architecture technique cible (`v3/`)
+
+```text
+v3/
+├── Cargo.toml                  # Workspace Rust
+├── crates/
+│   ├── uv-core/                # Cœur mathématique & physique (Rust pur, sans UI ni dépendance Web)
+│   │   └── src/
+│   │       ├── model/          # Trait CosmologyModel, métadonnées de paramètres, signature métrique
+│   │       ├── models/         # Implémentations : FLRW, w0waCDM, lumière fatiguée, VSL, trou noir, etc.
+│   │       ├── sandbox/        # Évaluateur d'équations personnalisées (surcharge live sans recompilation)
+│   │       ├── geometry/       # Plongement 4D (S³, H³, R³), projections 6 vues, distances géodésiques, hypercube
+│   │       ├── numerics/       # Intégration numérique, abaques, inversion, générateur isotrope
+│   │       ├── catalog/        # Structures d'objets (RA, Dec, z, mag) + parseurs ASCII / CSV / VOTable
+│   │       └── diagnostics/    # Courbes a(t), τ(z), 1/√P(a), plans de paramètres (Ω vs Λ), comparaison A/B
+│   └── uv-wasm/                # Pont Rust ↔ JavaScript/TypeScript (wasm-bindgen, buffers typés pour GPU)
+├── validation/                 # Validation croisée automatisée contre astropy.cosmology (Python)
+└── web/                        # Frontend TypeScript + Vite + WebGL/WebGPU (vues 2D/3D, mode A/B, éditeur d'équations)
+```
+
+### Principes directeurs
+1. **Zéro dépendance UI dans `uv-core`** : le crate cœur reste 100 % Rust pur, réutilisable en WASM (navigateur), en CLI (benchmarks/batch) ou plus tard en module Python (`PyO3` / `maturin`).
+2. **Contrat minimal de modèle (`CosmologyModel`)** : un modèle n’a *pas* l’obligation d’être FLRW ni même en expansion. Il expose ses paramètres déclaratifs, sa projection $(\alpha, \delta, z) \mapsto \text{point 3D/4D}$, sa métrique de distance géodésique et, de façon optionnelle, ses observables ($d_C, d_L, d_A, t(z)$, volume comobile).
+3. **Validation croisée continue** : aucun code métier standard n’est considéré validé sans test de référence comparé à `astropy.cosmology` (tolérance relative cible $< 10^{-9}$).
+
+---
+
+## 4. Feuille de route par phases
+
+### Phase 0 — Socle & chaîne de build *(en cours)*
+- [x] Audit des versions historiques (V1 GTK2 et V2 CMake) et recensement des bugs connus du moteur historique.
+- [x] Rédaction de cette `ROADMAP.md`.
+- [x] Mise en place de l’arborescence `v3/` (workspace Cargo `uv-core` + `uv-wasm`, squelette `web/` Vite/TS, squelette `validation/`).
+- [ ] Vérification complète du pipeline de build local (`cargo test`, `wasm-pack build`, `npm run dev`).
+
+### Phase 1 — Moteur `uv-core` : socle FLRW & parité scientifique V1
+- [ ] Types de base : `Vec4`, `MetricSignature`, `CatalogObject`, `Catalog`, `ParameterSpec`.
+- [ ] Trait `CosmologyModel` + registre de modèles.
+- [ ] Méthodes numériques propres (quadrature adaptative / Gauss-Kronrod ou Romberg borné, gestion propre des univers rebond / singularités, pas de débordement d’abaque).
+- [ ] Modèle **FLRW courbe ($\Lambda$CDM avec $\Omega_\Lambda, \Omega_m, \Omega_k, \Omega_r$)** :
+  - Distance comobile $\tau(z)$, $d_L(z)$, $d_A(z)$, âge de l’univers $t(z)$.
+  - Plongement 4D ($S^3, H^3, \mathbb{R}^3$), repère mobile $(\alpha, \delta, \beta)$ et 6 projections 2D.
+  - Sélection par hypercube 4D et distance géodésique entre 2 objets.
+  - Courbes de diagnostic : $a(t)$, $1/\sqrt{P(a)}$, $\tau(z)$, diagramme $(\Omega_m, \Omega_\Lambda)$ (platitude, rebond, iso-âges, cellules causales corrigées).
+  - Générateur isotrope rigoureux sur $S^2$ (rotation 3D exacte, sans singularité polaire).
+- [ ] Parseurs de catalogues : ASCII historique (`Burbridge-p.txt` / virgules locales), CSV, **VOTable (XML)** conforme IVOA (`Burbridge.xml`).
+- [ ] Suite de validation croisée Python (`validation/`) contre `astropy.cosmology` (Planck18, univers ouverts/fermés, $w_0 w_a$CDM).
+
+### Phase 2 — Ouverture multi-modèles & bac à sable d’équations
+- [ ] Modèles alternatifs intégrés implémentant `CosmologyModel` :
+  - **$w_0 w_a$CDM** (énergie noire dynamique, actualité DESI).
+  - **Lumière fatiguée** (univers statique, $d(z) = \frac{c}{H_0}\ln(1+z)$, brisure de la relation d’Etherington).
+  - **Univers de Milne** et **$R_h = ct$** (Melia).
+  - **Constantes variables** ($c(z)$ / VSL, $G(z)$).
+  - **Cosmologie à rebond / trou noir** (ex. modèle à torsion type Poplawski ou métrique interne paramétrique).
+  - **Modèle effectif MOND / gravité modifiée** (paramétrisation effective de l’expansion / distances).
+  - **Topologies compactes** (tore $T^3$, espace dodécaédrique de Poincaré — visualisation d’images multiples).
+- [ ] **Moteur Sandbox (DSL d’équations)** :
+  - Parseur + compilateur léger en bytecode dans `uv-core` permettant de définir ou surcharger $E(z)$, $d(z)$, $k$ ou la loi de plongement directement depuis l’interface.
+- [ ] Métriques de comparaison A/B : écarts de distances, distorsion de volume, test d’isotropie / homogénéité radiale par rapport au catalogue synthétique isotrope.
+
+### Phase 3 — Pont WASM & Interface Web interactive (Mode A/B)
+- [ ] Exposition `uv-wasm` : passage de buffers plats (`Float32Array` / mémoire WASM partagée) pour éviter les copies JS↔WASM sur gros catalogues.
+- [ ] Rendu **WebGL / WebGPU** haute performance (objectif : 60 FPS jusqu’à 500 000+ objets).
+- [ ] **Vues cosmographiques** :
+  - Les 6 projections 2D historiques (*Edge 1–3*, *Front 1–3*) synchronisées avec l’outil hypercube 4D.
+  - Vue **3D interactive** (projection stéréographique / gnomonique de $S^3$ et $H^3$, rotation libre).
+- [ ] **Mode pédagogique A/B** :
+  - Split-screen synchronisé (même catalogue, même caméra, deux modèles différents : ex. $\Lambda$CDM vs Lumière fatiguée ou modèle perso).
+  - Curseur de **morphing continu** (interpolation visuelle entre modèle A et modèle B) et superposition du catalogue isotrope.
+- [ ] Panneau de contrôle auto-généré depuis `ParameterSpec` + diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable + éditeur d’équations live (Sandbox).
+
+### Phase 4 — Catalogues modernes, effets relativistes & écosystème
+- [ ] Connecteur **IVOA TAP** depuis le navigateur : chargement à la demande de sous-ensembles **VizieR, SDSS, DESI, Milliquas, Gaia QSOs** (plus import local FITS/VOTable/CSV par glisser-déposer).
+- [ ] Effets physiques avancés (évoqués dès le `README.md` d’origine) :
+  - **Lentilles gravitationnelles** (simulation pédagogique de déflexion / cisaillement et correction).
+  - **Distorsions dans l’espace des redshifts** (*Fingers of God*, effet Kaiser).
+  - **Cône de lumière passé** et tranches temporelles.
+- [ ] Export de figures vectorielles (SVG/PNG haute résolution) et export de presets/scénarios partageables par URL (pour cours et TP).
+- [ ] Optionnel : bindings Python (`uv-py` via `PyO3`) pour utiliser les modèles personnalisés de `uv-core` dans Jupyter aux côtés d’`astropy`.

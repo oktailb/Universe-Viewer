@@ -1,0 +1,15 @@
+[package]
+name = "uv-wasm"
+description = "WebAssembly bindings exposing uv-core to the Universe Viewer V3 web frontend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+uv-core = { path = "../uv-core" }
+serde.workspace = true
+wasm-bindgen.workspace = true
+serde-wasm-bindgen.workspace = true

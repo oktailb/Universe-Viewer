@@ -23,12 +23,110 @@ pub struct IsotropicConeConfig {
     pub seed: u64,
 }
 
-/// Intégration numérique 1D sur `[a, b]`.
-pub fn integrate<F>(_f: F, _a: f64, _b: f64, _config: QuadratureConfig) -> Result<f64, ModelError>
+/// Sous-intervalle déjà évalué aux bornes et au milieu pour éviter les réévaluations de `f`.
+#[derive(Debug, Clone, Copy)]
+struct SimpsonInterval {
+    a: f64,
+    b: f64,
+    fa: f64,
+    fm: f64,
+    fb: f64,
+    whole: f64,
+}
+
+/// Formule de Simpson élémentaire sur `[a, b]` à partir de `f(a)`, `f(m)` et `f(b)`.
+fn simpson_rule(a: f64, b: f64, fa: f64, fm: f64, fb: f64) -> f64 {
+    (b - a) / 6.0 * (fa + 4.0 * fm + fb)
+}
+
+/// Évalue `f(x)` et rejette les valeurs non finies (`NaN` / infini).
+fn eval_finite<F>(f: &F, x: f64) -> Result<f64, ModelError>
 where
     F: Fn(f64) -> Result<f64, ModelError>,
 {
-    todo!("Implémenter la méthode de quadrature numérique (ex. Gauss-Kronrod / Romberg adaptatif)")
+//    todo!("Appeler f(x)? et vérifier is_finite()")
+    let res: f64 = f(x)?;
+    if res.is_nan() || res.is_infinite() {
+        Err(ModelError::Numerical("Numerical error".to_string()))
+    } else {
+        Ok(res)
+    }
+}
+
+/// Fonction utilitaire récursive pour la quadrature de Simpson adaptative.
+///
+/// Note : `f` est passé par référence (`&F`) afin de pouvoir appeler `integrate_rec`
+/// sur les deux demi-intervalles sans déplacer la closure.
+fn integrate_rec<F>(
+    f: &F,
+    interval: SimpsonInterval,
+    config: QuadratureConfig,
+    depth: usize,
+) -> Result<f64, ModelError>
+where
+    F: Fn(f64) -> Result<f64, ModelError>,
+{
+    let m = (interval.a + interval.b) / 2.0;
+    let ml = (interval.a + m) / 2.0;
+    let mr = (m + interval.b) / 2.0;
+    let fml = eval_finite(f, ml)?;
+    let fmr = eval_finite(f, mr)?;
+    let left = simpson_rule(interval.a, m, interval.fa, fml, interval.fm);
+    let right = simpson_rule(m, interval.b, interval.fm, fmr, interval.fb);
+    let tol = config.abs_tol.max(config.rel_tol * (left + right).abs());
+    let delta = (left + right) - interval.whole;
+
+    if delta.abs() / 15.0 <= tol {
+        Ok(left + right + delta / 15.0)
+    } else if depth == 0 {
+        Err(ModelError::Numerical("Depth reach 0".to_string()))
+    } else {
+        let sil : SimpsonInterval = SimpsonInterval { 
+            a  : interval.a, 
+            b  : m, 
+            fa : interval.fa, 
+            fm : fml, 
+            fb : interval.fm, 
+            whole : left
+        };
+        let sir : SimpsonInterval = SimpsonInterval { 
+            a  : m, 
+            b  : interval.b, 
+            fa : interval.fm, 
+            fm : fmr, 
+            fb : interval.fb, 
+            whole : right
+        };
+        let config_rec = QuadratureConfig { abs_tol: config.abs_tol / 2.0, rel_tol: config.rel_tol, max_depth: config.max_depth };
+        Ok(integrate_rec(f, sil, config_rec, depth - 1)? + integrate_rec(f, sir, config_rec, depth - 1)?)
+    }
+}
+
+/// Intégration numérique 1D sur `[a, b]` par méthode de Simpson adaptative.
+pub fn integrate<F>(f: F, a: f64, b: f64, config: QuadratureConfig) -> Result<f64, ModelError>
+where
+    F: Fn(f64) -> Result<f64, ModelError>,
+{
+    if a == b {
+        return Ok(0.0);
+    }
+    let m = (a + b) / 2.0;
+    let fa = eval_finite(&f, a)?;
+    let fm = eval_finite(&f, m)?; 
+    let fb = eval_finite(&f, b)?; 
+    if a < b {
+        let whole = simpson_rule(a, b, fa, fm, fb);
+        integrate_rec(&f, 
+            SimpsonInterval {a, b, fa, fm, fb, whole},
+            config,
+            config.max_depth)
+    } else {
+        let whole = simpson_rule(b, a, fa, fm, fb);
+        Ok(-integrate_rec(&f,
+            SimpsonInterval {a: b, b: a, fb, fm, fa, whole},
+            config,
+            config.max_depth)?)
+    }
 }
 
 /// Génère un échantillon homogène et isotrope dans un cône donné pour un modèle quelconque.

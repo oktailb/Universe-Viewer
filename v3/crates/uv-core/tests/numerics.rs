@@ -16,14 +16,12 @@ fn default_quad_config() -> QuadratureConfig {
 }
 
 #[test]
-#[ignore = "TDD: implémenter uv_core::numerics::integrate"]
 fn integrate_polynomial_exact() {
     let res = integrate(|x| Ok(x * x), 0.0, 1.0, default_quad_config()).unwrap();
     assert!((res - 1.0 / 3.0).abs() < 1e-10, "attendu 1/3, obtenu {res}");
 }
 
 #[test]
-#[ignore = "TDD: implémenter uv_core::numerics::integrate"]
 fn integrate_sine_and_exponential() {
     let sin_int = integrate(
         |x| Ok(x.sin()),
@@ -46,7 +44,6 @@ fn integrate_sine_and_exponential() {
 }
 
 #[test]
-#[ignore = "TDD: implémenter uv_core::numerics::generate_isotropic_catalog"]
 fn isotropic_cone_stays_within_bounds_and_is_reproducible() {
     let model = FlrwModel::new_planck18();
     let cfg = IsotropicConeConfig {

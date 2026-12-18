@@ -46,6 +46,8 @@ pub struct Observables {
     pub angular_diameter_distance_mpc: Option<f64>,
     /// Temps de regard en arrière t_L(z), en Gyr (None pour un univers statique).
     pub lookback_time_gyr: Option<f64>,
+    /// Volume comobile cumulé V_C(z) à l'intérieur du redshift z, en Mpc³.
+    pub comoving_volume_mpc3: Option<f64>,
 }
 
 /// Interface commune à tous les modèles d'univers (standards, alternatifs ou sandbox).

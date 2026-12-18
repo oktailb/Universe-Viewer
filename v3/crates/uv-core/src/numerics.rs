@@ -1,6 +1,7 @@
 //! Outils numériques : quadrature, abaques d'accélération et générateur isotrope.
 
 use crate::catalog::CatalogObject;
+use crate::geometry::ProjectionBasis;
 use crate::model::{CosmologyModel, ModelError};
 
 /// Options de quadrature numérique.
@@ -129,12 +130,78 @@ where
     }
 }
 
+/// Petit PRNG déterministe seedé (ex. SplitMix64 ou XorShift64), sans dépendance externe.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+struct SeededRng {
+    state: u64,
+}
+
+#[allow(dead_code)]
+impl SeededRng {
+    fn new(_seed: u64) -> Self {
+        todo!("Initialiser l'état du PRNG à partir de seed")
+    }
+
+    /// Retourne un flottant pseudo-aléatoire uniforme dans `[0, 1)`.
+    fn next_unit_f64(&mut self) -> f64 {
+        todo!("Avancer l'état du PRNG et convertir en f64 dans [0, 1)")
+    }
+}
+
+/// Abaque monotone `(z, V(z))` permettant d'inverser rapidement le volume comobile en redshift.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+struct VolumeTable {
+    samples: Vec<(f64, f64)>,
+}
+
+#[allow(dead_code)]
+impl VolumeTable {
+    /// Échantillonne `V(z)` sur `[z_min, z_max]` via `model.observables_at(z)`.
+    fn build(
+        _model: &dyn CosmologyModel,
+        _z_min: f64,
+        _z_max: f64,
+        _steps: usize,
+    ) -> Result<Self, ModelError> {
+        todo!("Construire la table (z_i, comoving_volume_mpc3) et vérifier la monotonie")
+    }
+
+    /// Borne inférieure du volume échantillonné (`V(z_min)`).
+    fn v_min(&self) -> f64 {
+        todo!("Retourner le volume minimal de la table")
+    }
+
+    /// Borne supérieure du volume échantillonné (`V(z_max)`).
+    fn v_max(&self) -> f64 {
+        todo!("Retourner le volume maximal de la table")
+    }
+
+    /// Retrouve le redshift `z` correspondant à `target_volume` par dichotomie + interpolation linéaire.
+    fn invert(&self, _target_volume: f64) -> f64 {
+        todo!("Utiliser partition_point et interpoler linéairement entre les deux échantillons encadrants")
+    }
+}
+
+/// Tire une direction uniforme dans un cône d'ouverture `half_angle_rad` autour de `basis.p`.
+///
+/// Retourne `(ra_rad, dec_rad)` avec `ra_rad ∈ [0, 2π)` et `dec_rad ∈ [-π/2, π/2]`.
+#[allow(dead_code)]
+fn sample_cone_direction(
+    _basis: &ProjectionBasis,
+    _half_angle_rad: f64,
+    _rng: &mut SeededRng,
+) -> (f64, f64) {
+    todo!("Tirer (cos_gamma, phi), combiner dans (p, q, r), puis convertir en (ra_rad, dec_rad)")
+}
+
 /// Génère un échantillon homogène et isotrope dans un cône donné pour un modèle quelconque.
 pub fn generate_isotropic_catalog(
     _model: &dyn CosmologyModel,
     _config: IsotropicConeConfig,
 ) -> Result<Vec<CatalogObject>, ModelError> {
     todo!(
-        "Générer une distribution isotrope exacte sur S² et uniforme en volume comobile du modèle"
+        "Construire VolumeTable + ProjectionBasis + SeededRng, puis tirer `config.count` CatalogObject"
     )
 }

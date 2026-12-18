@@ -39,6 +39,7 @@ def sample_case(name: str, cosmo: LambdaCDM) -> dict:
                     cosmo.angular_diameter_distance(z).to_value("Mpc")
                 ),
                 "lookback_time_gyr": float(cosmo.lookback_time(z).to_value("Gyr")),
+                "comoving_volume_mpc3": float(cosmo.comoving_volume(z).to_value("Mpc3")),
             }
         )
 

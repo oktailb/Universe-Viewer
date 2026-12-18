@@ -38,6 +38,7 @@ struct ReferencePoint {
     luminosity_distance_mpc: f64,
     angular_diameter_distance_mpc: f64,
     lookback_time_gyr: f64,
+    comoving_volume_mpc3: f64,
 }
 
 fn fixture_path() -> PathBuf {
@@ -93,6 +94,12 @@ fn flrw_matches_astropy_reference_within_1e_8() {
                 &format!("{} t_L(z={})", case.name, pt.z),
                 obs.lookback_time_gyr.unwrap(),
                 pt.lookback_time_gyr,
+                1e-8,
+            );
+            assert_rel_close(
+                &format!("{} V_C(z={})", case.name, pt.z),
+                obs.comoving_volume_mpc3.unwrap(),
+                pt.comoving_volume_mpc3,
                 1e-8,
             );
         }

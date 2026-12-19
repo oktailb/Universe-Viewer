@@ -155,26 +155,31 @@ where
 
 /// Petit PRNG déterministe seedé (ex. SplitMix64 ou XorShift64), sans dépendance externe.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
-struct SeededRng {
+pub struct SeededRng {
     state: u64,
 }
 
-#[allow(dead_code)]
 impl SeededRng {
-    fn new(_seed: u64) -> Self {
-        todo!("Initialiser l'état du PRNG à partir de seed")
+    pub fn new(seed: u64) -> Self {
+        Self { state: seed}
     }
 
     /// Retourne un flottant pseudo-aléatoire uniforme dans `[0, 1)`.
-    fn next_unit_f64(&mut self) -> f64 {
-        todo!("Avancer l'état du PRNG et convertir en f64 dans [0, 1)")
+    pub fn next_unit_f64(&mut self) -> f64 {
+        self.state = self.state.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.state;
+        z ^= z >> 30;
+        z = z.wrapping_mul(0xBF58476D1CE4E5B9);
+        z ^= z >> 27;
+        z = z.wrapping_mul(0x94D049BB133111EB);
+        z ^= z >> 31;
+        let mantisse = ((z >> 11) as f64) * (1.0 / (1u64 << 53) as f64);
+        mantisse
     }
 }
 
 /// Abaque monotone `(z, V(z))` permettant d'inverser rapidement le volume comobile en redshift.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 struct VolumeTable {
     samples: Vec<(f64, f64)>,
 }

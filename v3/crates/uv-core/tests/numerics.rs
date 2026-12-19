@@ -7,7 +7,7 @@ use uv_core::geometry::{MetricSignature, Vec4};
 use uv_core::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
 use uv_core::models::flrw::FlrwModel;
 use uv_core::numerics::{
-    IsotropicConeConfig, QuadratureConfig, generate_isotropic_catalog, integrate,
+    IsotropicConeConfig, QuadratureConfig, generate_isotropic_catalog, integrate, SeededRng,
 };
 
 fn default_quad_config() -> QuadratureConfig {
@@ -104,6 +104,95 @@ impl CosmologyModel for MockEuclideanModel {
             lookback_time_gyr: None,
             comoving_volume_mpc3: Some(v),
         })
+    }
+}
+
+/// Conversion de référence `u64 -> [0, 1)` : 53 bits de poids fort × 2⁻⁵³.
+fn reference_unit(raw: u64) -> f64 {
+    (raw >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
+}
+
+#[test]
+fn rng_same_seed_gives_same_sequence() {
+    let mut a = SeededRng::new(42);
+    let mut b = SeededRng::new(42);
+    for _ in 0..1000 {
+        assert_eq!(a.next_unit_f64(), b.next_unit_f64());
+    }
+}
+
+#[test]
+fn rng_different_seeds_give_different_sequences() {
+    let mut a = SeededRng::new(1);
+    let mut b = SeededRng::new(2);
+    let differs = (0..16).any(|_| a.next_unit_f64() != b.next_unit_f64());
+    assert!(differs, "deux graines différentes produisent la même suite");
+}
+
+#[test]
+fn rng_state_advances_between_calls() {
+    let mut rng = SeededRng::new(7);
+    let first = rng.next_unit_f64();
+    let second = rng.next_unit_f64();
+    assert_ne!(first, second, "l'état ne semble pas avancer entre deux appels");
+}
+
+#[test]
+fn rng_values_are_in_half_open_unit_interval() {
+    let mut rng = SeededRng::new(123);
+    for i in 0..1_000_000 {
+        let u = rng.next_unit_f64();
+        assert!((0.0..1.0).contains(&u), "tirage n°{i} hors de [0, 1) : {u}");
+    }
+}
+
+#[test]
+fn rng_mean_is_close_to_one_half() {
+    let mut rng = SeededRng::new(2026);
+    let n = 1_000_000;
+    let mean = (0..n).map(|_| rng.next_unit_f64()).sum::<f64>() / n as f64;
+    // Écart-type de la moyenne ≈ 1/√(12n) ≈ 2.9e-4 : ±1e-3 ≈ 3.5σ.
+    assert!((mean - 0.5).abs() < 1e-3, "moyenne = {mean}, attendu ≈ 0.5");
+}
+
+#[test]
+fn rng_fills_all_deciles() {
+    // Uniformité grossière : chaque décile doit recevoir ≈ 10 % des tirages.
+    let mut rng = SeededRng::new(99);
+    let n = 100_000;
+    let mut bins = [0usize; 10];
+    for _ in 0..n {
+        let u = rng.next_unit_f64();
+        bins[((u * 10.0) as usize).min(9)] += 1;
+    }
+    for (i, &count) in bins.iter().enumerate() {
+        let frac = count as f64 / n as f64;
+        assert!(
+            (frac - 0.1).abs() < 0.01,
+            "décile {i} : {frac:.4} (attendu ≈ 0.1000)"
+        );
+    }
+}
+
+#[test]
+fn rng_seed_zero_is_not_degenerate() {
+    let mut rng = SeededRng::new(0);
+    let any_non_zero = (0..16).any(|_| rng.next_unit_f64() != 0.0);
+    assert!(any_non_zero, "la graine 0 ne produit que des zéros");
+}
+
+#[test]
+fn rng_matches_splitmix64_reference_for_seed_zero() {
+    // Sorties u64 de référence de SplitMix64 (graine 0), converties en [0, 1).
+    let expected = [
+        reference_unit(0xE220_A839_7B1D_CDAF),
+        reference_unit(0x6E78_9E6A_A1B9_65F4),
+        reference_unit(0x06C4_5D18_8009_454F),
+    ];
+    let mut rng = SeededRng::new(0);
+    for (i, &e) in expected.iter().enumerate() {
+        let got = rng.next_unit_f64();
+        assert_eq!(got, e, "tirage n°{i} : obtenu {got}, attendu {e}");
     }
 }
 

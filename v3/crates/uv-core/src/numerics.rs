@@ -45,7 +45,7 @@ fn eval_finite<F>(f: &F, x: f64) -> Result<f64, ModelError>
 where
     F: Fn(f64) -> Result<f64, ModelError>,
 {
-//    todo!("Appeler f(x)? et vérifier is_finite()")
+    //    todo!("Appeler f(x)? et vérifier is_finite()")
     let res: f64 = f(x)?;
     if res.is_nan() || res.is_infinite() {
         Err(ModelError::Numerical("Numerical error".to_string()))
@@ -82,24 +82,29 @@ where
     } else if depth == 0 {
         Err(ModelError::Numerical("Depth reach 0".to_string()))
     } else {
-        let sil : SimpsonInterval = SimpsonInterval { 
-            a  : interval.a, 
-            b  : m, 
-            fa : interval.fa, 
-            fm : fml, 
-            fb : interval.fm, 
-            whole : left
+        let sil: SimpsonInterval = SimpsonInterval {
+            a: interval.a,
+            b: m,
+            fa: interval.fa,
+            fm: fml,
+            fb: interval.fm,
+            whole: left,
         };
-        let sir : SimpsonInterval = SimpsonInterval { 
-            a  : m, 
-            b  : interval.b, 
-            fa : interval.fm, 
-            fm : fmr, 
-            fb : interval.fb, 
-            whole : right
+        let sir: SimpsonInterval = SimpsonInterval {
+            a: m,
+            b: interval.b,
+            fa: interval.fm,
+            fm: fmr,
+            fb: interval.fb,
+            whole: right,
         };
-        let config_rec = QuadratureConfig { abs_tol: config.abs_tol / 2.0, rel_tol: config.rel_tol, max_depth: config.max_depth };
-        Ok(integrate_rec(f, sil, config_rec, depth - 1)? + integrate_rec(f, sir, config_rec, depth - 1)?)
+        let config_rec = QuadratureConfig {
+            abs_tol: config.abs_tol / 2.0,
+            rel_tol: config.rel_tol,
+            max_depth: config.max_depth,
+        };
+        Ok(integrate_rec(f, sil, config_rec, depth - 1)?
+            + integrate_rec(f, sir, config_rec, depth - 1)?)
     }
 }
 
@@ -113,14 +118,23 @@ where
     }
     let m = (a + b) / 2.0;
     let fa = eval_finite(&f, a)?;
-    let fm = eval_finite(&f, m)?; 
-    let fb = eval_finite(&f, b)?; 
+    let fm = eval_finite(&f, m)?;
+    let fb = eval_finite(&f, b)?;
     if a < b {
         let whole = simpson_rule(a, b, fa, fm, fb);
-        integrate_rec(&f, 
-            SimpsonInterval {a, b, fa, fm, fb, whole},
+        integrate_rec(
+            &f,
+            SimpsonInterval {
+                a,
+                b,
+                fa,
+                fm,
+                fb,
+                whole,
+            },
             config,
-            config.max_depth)
+            config.max_depth,
+        )
     } else {
         let whole = simpson_rule(b, a, fa, fm, fb);
         Ok(-integrate_rec(
@@ -134,7 +148,8 @@ where
                 whole,
             },
             config,
-            config.max_depth)?)
+            config.max_depth,
+        )?)
     }
 }
 
@@ -188,7 +203,9 @@ impl VolumeTable {
 
     /// Retrouve le redshift `z` correspondant à `target_volume` par dichotomie + interpolation linéaire.
     fn invert(&self, _target_volume: f64) -> f64 {
-        todo!("Utiliser partition_point et interpoler linéairement entre les deux échantillons encadrants")
+        todo!(
+            "Utiliser partition_point et interpoler linéairement entre les deux échantillons encadrants"
+        )
     }
 }
 

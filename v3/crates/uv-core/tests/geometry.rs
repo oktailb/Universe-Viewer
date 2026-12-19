@@ -90,3 +90,36 @@ fn hypercube_contains_interior_and_rejects_exterior() {
     assert!(cube.contains(inside));
     assert!(!cube.contains(outside));
 }
+
+#[test]
+fn hypercube_is_componentwise_not_lexicographic() {
+    let cube = Hypercube4D {
+        min: Vec4 {
+            x: -1.0,
+            y: -1.0,
+            z: -1.0,
+            t: 0.0,
+        },
+        max: Vec4 {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+            t: 1.0,
+        },
+    };
+    // x est dans les bornes mais y non : un ordre lexicographique accepterait ce point.
+    let outside_y = Vec4 {
+        x: 0.0,
+        y: 5.0,
+        z: 0.0,
+        t: 0.5,
+    };
+    let outside_t = Vec4 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        t: -0.1,
+    };
+    assert!(!cube.contains(outside_y));
+    assert!(!cube.contains(outside_t));
+}

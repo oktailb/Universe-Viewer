@@ -123,8 +123,16 @@ where
             config.max_depth)
     } else {
         let whole = simpson_rule(b, a, fa, fm, fb);
-        Ok(-integrate_rec(&f,
-            SimpsonInterval {a: b, b: a, fb, fm, fa, whole},
+        Ok(-integrate_rec(
+            &f,
+            SimpsonInterval {
+                a: b,
+                b: a,
+                fa: fb,
+                fm,
+                fb: fa,
+                whole,
+            },
             config,
             config.max_depth)?)
     }

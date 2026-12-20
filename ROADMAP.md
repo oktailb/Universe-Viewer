@@ -75,7 +75,7 @@ v3/
   - [x] Générateur isotrope rigoureux sur $S^2$ (base orthonormée 3D exacte, sans singularité polaire, reproductible par graine, configuration runtime).
 - [x] Parseurs de catalogues : ASCII historique (`Burbridge-p.txt` / virgules locales, 7 236 quasars), CSV (`,`/`;`, conversion deg→rad), **VOTable (XML)** conforme IVOA (`Burbridge.xml`, 7 237 entrées avec suffixes VizieR gérés).
 - [x] Suite de validation croisée Python (`validation/`) contre `astropy.cosmology` : `tests/fixtures/astropy_reference.json` généré (Astropy 8.0.3, 5 cas dont `flat_lcdm_planck18_like`, `open`, `closed` et `curved_w0wa_cdm`), `flrw_matches_astropy_reference_within_1e_8` vert (`1e-8`).
-- [ ] Campagne de tests de mutation (`cargo-mutants`) sur `uv-core::numerics`, `geometry` et `models::flrw`.
+- [x] Campagne de tests de mutation (`cargo-mutants`) sur `geometry`, `numerics`, `models::flrw` et `models::tired_light` : score mesuré **74,4 % → 89,2 %** (663/743 mutants viables tués, `geometry.rs` à 100 %, tests supplémentaires ajoutés ensuite sur distances hors-origine et fermeture `set_parameter`).
 
 ### Phase 2 — Ouverture multi-modèles & bac à sable d’équations
 - [ ] Modèles alternatifs intégrés implémentant `CosmologyModel` :
@@ -117,6 +117,6 @@ v3/
 1. ~~**Valider `FlrwModel` contre `astropy.cosmology`**~~ *(fait — Astropy 8.0.3, 5 cas dont `w0waCDM`, tolérance `1e-8`)*
 2. ~~**Implémenter `parse_catalog` (`uv-core::catalog`)**~~ *(fait — `AsciiLegacy`, `Csv`, `VoTableXml`, 6/6 tests verts)*
 3. ~~**Finaliser `TiredLightModel` et `ModelRegistry`**~~ *(fait — preset JSON externe, test analytique vert, 35/35 tests actifs, 0 ignoré)*
-4. **Lancer la première campagne de mutation** : installer `cargo-mutants` et auditer `uv-core::numerics`, `uv-core::geometry` et `uv-core::models::flrw` (renforcer les tests pour tout mutant survivant, notamment sur les signes de courbure et les branches Taylor).
+4. ~~**Lancer la première campagne de mutation**~~ *(fait — 759 mutants testés, score passé de 74,4 % à 89,2 % mesurés avant l’ajout des dernières assertions `3-4-12` et fermeture `set_parameter` ; reste `catalog.rs` et `config.rs` à auditer)*
 5. **Implémenter `uv-core::diagnostics` + tests TDD** : courbes $d(z)$, $t_L(z)$, $1/\sqrt{P(a)}$ et `compare_models_ab` (préparation directe du mode pédagogique A/B).
 6. **Câbler le pont `uv-wasm` et la chaîne Web** : implémenter `UniverseSession::{load_catalog, compute_positions_f32}`, exécuter `wasm-pack build` + Vitest + Playwright E2E, puis démarrer le renderer WebGL2 (vues 2D/3D + morphing A/B).

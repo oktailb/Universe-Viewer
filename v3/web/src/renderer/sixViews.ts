@@ -8,6 +8,7 @@
  */
 
 import { t } from "../i18n.js";
+import { computeCrossfadeAlphas } from "./index.js";
 
 const SIX_VIEW_KEYS = [
   "ui.view.edge1",
@@ -28,8 +29,10 @@ const MAX_DEVICE_PIXEL_RATIO = 3;
 const DRAG_SENSITIVITY_DEG_PER_PX = 0.45;
 const BG_COLOR = "#080a12";
 const AXIS_COLOR = "rgba(147, 161, 190, 0.25)";
-const COLOR_A_RGBA = "rgba(89, 199, 255, 0.82)";
-const COLOR_B_RGBA = "rgba(255, 166, 64, 0.55)";
+const COLOR_A_RGB = "89, 199, 255";
+const COLOR_B_RGB = "255, 166, 64";
+const BASE_POINT_ALPHA = 0.85;
+const MIN_VISIBLE_ALPHA = 0.005;
 
 export interface FrameDeltaDeg {
   dRaDeg: number;
@@ -199,14 +202,32 @@ export class SixViewsGridRenderer {
       const scale = ((Math.min(w, h) / 2) * PLOT_PADDING_RATIO) / maxExtent;
       const pointPx = Math.max(1, Math.round(POINT_SIZE_PX * dpr));
 
-      // Render morphed points or dual A/B overlay depending on morph slider.
-      if (this.morph <= 0.01) {
-        this.plotBlock(ctx, this.projA, offset, pointsPerView, cx, cy, scale, pointPx, COLOR_A_RGBA);
-      } else if (this.morph >= 0.99) {
-        this.plotBlock(ctx, this.projB, offset, pointsPerView, cx, cy, scale, pointPx, COLOR_B_RGBA);
-      } else {
-        this.plotBlock(ctx, this.projA, offset, pointsPerView, cx, cy, scale, pointPx, COLOR_A_RGBA);
-        this.plotBlock(ctx, this.projB, offset, pointsPerView, cx, cy, scale, pointPx, COLOR_B_RGBA);
+      const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
+      if (alphaA > MIN_VISIBLE_ALPHA) {
+        this.plotBlock(
+          ctx,
+          this.projA,
+          offset,
+          pointsPerView,
+          cx,
+          cy,
+          scale,
+          pointPx,
+          `rgba(${COLOR_A_RGB}, ${BASE_POINT_ALPHA * alphaA})`,
+        );
+      }
+      if (alphaB > MIN_VISIBLE_ALPHA) {
+        this.plotBlock(
+          ctx,
+          this.projB,
+          offset,
+          pointsPerView,
+          cx,
+          cy,
+          scale,
+          pointPx,
+          `rgba(${COLOR_B_RGB}, ${BASE_POINT_ALPHA * alphaB})`,
+        );
       }
     }
   }

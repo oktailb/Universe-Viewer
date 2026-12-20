@@ -98,7 +98,7 @@ v3/
   - [ ] Vue **3D interactive** (projection stéréographique / gnomonique de $S^3$ et $H^3$, rotation libre).
 - [x] **Mode pédagogique A/B** :
   - [x] Split-screen synchronisé (même catalogue, même caméra, modèle A à gauche | modèle B à droite via `gl.scissor`).
-  - [x] Curseur de **morphing continu** A → B sur GPU + métriques d’écart relatif moyen/max (`compare_ab`) + superposition du catalogue isotrope (modèle A).
+  - [x] Curseur de **fondu d’opacité conservatif** A / B (sans déformation géométrique : A seul à `0`, les deux à 100 % à `0.5`, B seul à `1`) + métriques d’écart relatif moyen/max (`compare_ab`) + superposition du catalogue isotrope (modèle A).
 - [x] Panneau de contrôle auto-généré depuis `ParameterSpec` + import fichier catalogue (ASCII / CSV / VOTable) + i18n `v3/config/i18n/fr.json`. Restent le diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable et l’éditeur Sandbox.
 
 ### Phase 4 — Catalogues modernes, effets relativistes & écosystème

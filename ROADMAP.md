@@ -96,9 +96,9 @@ v3/
 - [ ] Vues cosmographiques complètes :
   - [ ] Les 6 projections 2D historiques (*Edge 1–3*, *Front 1–3*) synchronisées avec l’outil hypercube 4D.
   - [ ] Vue **3D interactive** (projection stéréographique / gnomonique de $S^3$ et $H^3$, rotation libre).
-- [ ] **Mode pédagogique A/B** :
-  - [ ] Split-screen synchronisé (même catalogue, même caméra, deux modèles différents).
-  - [x] Curseur de **morphing continu** A → B sur GPU + métriques d’écart relatif moyen/max (`compare_ab`). Reste la superposition du catalogue isotrope.
+- [x] **Mode pédagogique A/B** :
+  - [x] Split-screen synchronisé (même catalogue, même caméra, modèle A à gauche | modèle B à droite via `gl.scissor`).
+  - [x] Curseur de **morphing continu** A → B sur GPU + métriques d’écart relatif moyen/max (`compare_ab`) + superposition du catalogue isotrope (modèle A).
 - [x] Panneau de contrôle auto-généré depuis `ParameterSpec` + import fichier catalogue (ASCII / CSV / VOTable) + i18n `v3/config/i18n/fr.json`. Restent le diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable et l’éditeur Sandbox.
 
 ### Phase 4 — Catalogues modernes, effets relativistes & écosystème

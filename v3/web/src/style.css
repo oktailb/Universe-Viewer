@@ -84,6 +84,15 @@ input[type="range"] {
   width: 100%;
 }
 
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
 .param-list {
   display: flex;
   flex-direction: column;

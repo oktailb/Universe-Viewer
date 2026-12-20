@@ -23,11 +23,19 @@ const CLEAR_COLOR_RGBA: readonly [number, number, number, number] = [0.03, 0.04,
 const COLOR_MODEL_A: readonly [number, number, number] = [0.35, 0.78, 1.0];
 /** Model B accent color (amber). */
 const COLOR_MODEL_B: readonly [number, number, number] = [1.0, 0.65, 0.25];
+/** Isotropic reference overlay color (translucent emerald). */
+const COLOR_ISOTROPIC: readonly [number, number, number] = [0.25, 0.9, 0.55];
+const SPLIT_DIVIDER_CLEAR_RGBA: readonly [number, number, number, number] = [0.05, 0.06, 0.1, 1.0];
+
+export type ViewMode = "morph" | "split";
 
 export interface CosmographyRenderer {
   attach(canvas: HTMLCanvasElement): void;
   setPositionsA(positions: Float32Array): void;
   setPositionsB(positions: Float32Array): void;
+  setIsotropicPositions(positions: Float32Array): void;
+  setIsotropicVisible(visible: boolean): void;
+  setViewMode(mode: ViewMode): void;
   setMorphFactor(alpha: number): void;
   render(): void;
   dispose(): void;
@@ -160,7 +168,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private program: WebGLProgram | null = null;
   private bufA: WebGLBuffer | null = null;
   private bufB: WebGLBuffer | null = null;
+  private bufIso: WebGLBuffer | null = null;
   private vao: WebGLVertexArrayObject | null = null;
+  private vaoIso: WebGLVertexArrayObject | null = null;
   private uMvp: WebGLUniformLocation | null = null;
   private uMorph: WebGLUniformLocation | null = null;
   private uPointSize: WebGLUniformLocation | null = null;
@@ -168,6 +178,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   private posA: Float32Array = new Float32Array(0);
   private posB: Float32Array = new Float32Array(0);
+  private posIso: Float32Array = new Float32Array(0);
+  private isoVisible = false;
+  private viewMode: ViewMode = "morph";
   private morph = 0;
   private yaw = 0.6;
   private pitch = 0.35;
@@ -260,6 +273,15 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, POSITION_STRIDE, gl.FLOAT, false, 0, 0);
 
+    this.vaoIso = gl.createVertexArray();
+    this.bufIso = gl.createBuffer();
+    gl.bindVertexArray(this.vaoIso);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.bufIso);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, POSITION_STRIDE, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, POSITION_STRIDE, gl.FLOAT, false, 0, 0);
+
     gl.bindVertexArray(null);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -288,9 +310,108 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.render();
   }
 
+  setIsotropicPositions(positions: Float32Array): void {
+    this.posIso = positions;
+    if (this.gl && this.bufIso) {
+      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.bufIso);
+      this.gl.bufferData(this.gl.ARRAY_BUFFER, positions, this.gl.STATIC_DRAW);
+    }
+    this.render();
+  }
+
+  setIsotropicVisible(visible: boolean): void {
+    this.isoVisible = visible;
+    this.render();
+  }
+
+  setViewMode(mode: ViewMode): void {
+    this.viewMode = mode;
+    this.render();
+  }
+
   setMorphFactor(alpha: number): void {
     this.morph = Math.max(0, Math.min(1, alpha));
     this.render();
+  }
+
+  private drawGlPass(
+    gl: WebGL2RenderingContext,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    morphFactor: number,
+    color: readonly [number, number, number],
+    clearRgba: readonly [number, number, number, number],
+  ): void {
+    gl.viewport(x, y, width, height);
+    gl.scissor(x, y, width, height);
+    gl.clearColor(clearRgba[0], clearRgba[1], clearRgba[2], clearRgba[3]);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const aspect = width / Math.max(1, height);
+    const mvp = buildMvpMatrix(this.yaw, this.pitch, this.distance, aspect);
+    gl.useProgram(this.program);
+    gl.uniformMatrix4fv(this.uMvp, false, mvp);
+    gl.uniform1f(this.uPointSize, POINT_SIZE_PX);
+
+    if (this.isoVisible && this.posIso.length >= POSITION_STRIDE && this.vaoIso) {
+      gl.uniform1f(this.uMorph, 0);
+      gl.uniform3f(this.uColor, COLOR_ISOTROPIC[0], COLOR_ISOTROPIC[1], COLOR_ISOTROPIC[2]);
+      gl.bindVertexArray(this.vaoIso);
+      gl.drawArrays(gl.POINTS, 0, Math.floor(this.posIso.length / POSITION_STRIDE));
+    }
+
+    const count = Math.min(this.posA.length, this.posB.length) / POSITION_STRIDE;
+    if (count > 0 && this.vao) {
+      gl.uniform1f(this.uMorph, morphFactor);
+      gl.uniform3f(this.uColor, color[0], color[1], color[2]);
+      gl.bindVertexArray(this.vao);
+      gl.drawArrays(gl.POINTS, 0, Math.floor(count));
+    }
+    gl.bindVertexArray(null);
+  }
+
+  private drawCanvas2dPass(
+    ctx: CanvasRenderingContext2D,
+    ox: number,
+    width: number,
+    height: number,
+    morphFactor: number,
+    color: readonly [number, number, number],
+    bg: string,
+  ): void {
+    ctx.fillStyle = bg;
+    ctx.fillRect(ox, 0, width, height);
+    const scale = Math.min(width, height) / (2 * this.distance);
+    const cx = ox + width / 2;
+    const cy = height / 2;
+    const cyaw = Math.cos(this.yaw);
+    const syaw = Math.sin(this.yaw);
+
+    if (this.isoVisible && this.posIso.length >= POSITION_STRIDE) {
+      ctx.fillStyle = `rgba(${Math.round(COLOR_ISOTROPIC[0] * 255)}, ${Math.round(COLOR_ISOTROPIC[1] * 255)}, ${Math.round(COLOR_ISOTROPIC[2] * 255)}, 0.55)`;
+      const isoCount = Math.floor(this.posIso.length / POSITION_STRIDE);
+      for (let i = 0; i < isoCount; i += 1) {
+        const idx = i * POSITION_STRIDE;
+        const rx = this.posIso[idx] * cyaw - this.posIso[idx + 1] * syaw;
+        ctx.fillRect(cx + rx * scale, cy - this.posIso[idx + 2] * scale, 2, 2);
+      }
+    }
+
+    const count = Math.min(this.posA.length, this.posB.length) / POSITION_STRIDE;
+    if (count <= 0) {
+      return;
+    }
+    ctx.fillStyle = `rgba(${Math.round(color[0] * 255)}, ${Math.round(color[1] * 255)}, ${Math.round(color[2] * 255)}, 0.8)`;
+    for (let i = 0; i < count; i += 1) {
+      const idx = i * POSITION_STRIDE;
+      const x = this.posA[idx] * (1 - morphFactor) + this.posB[idx] * morphFactor;
+      const y = this.posA[idx + 1] * (1 - morphFactor) + this.posB[idx + 1] * morphFactor;
+      const z = this.posA[idx + 2] * (1 - morphFactor) + this.posB[idx + 2] * morphFactor;
+      const rx = x * cyaw - y * syaw;
+      ctx.fillRect(cx + rx * scale, cy - z * scale, 2, 2);
+    }
   }
 
   render(): void {
@@ -299,60 +420,67 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       return;
     }
 
-    const r = COLOR_MODEL_A[0] * (1 - this.morph) + COLOR_MODEL_B[0] * this.morph;
-    const g = COLOR_MODEL_A[1] * (1 - this.morph) + COLOR_MODEL_B[1] * this.morph;
-    const b = COLOR_MODEL_A[2] * (1 - this.morph) + COLOR_MODEL_B[2] * this.morph;
+    const morphedColor: readonly [number, number, number] = [
+      COLOR_MODEL_A[0] * (1 - this.morph) + COLOR_MODEL_B[0] * this.morph,
+      COLOR_MODEL_A[1] * (1 - this.morph) + COLOR_MODEL_B[1] * this.morph,
+      COLOR_MODEL_A[2] * (1 - this.morph) + COLOR_MODEL_B[2] * this.morph,
+    ];
 
     if (this.gl && this.program && this.vao) {
       const gl = this.gl;
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.clearColor(
-        CLEAR_COLOR_RGBA[0],
-        CLEAR_COLOR_RGBA[1],
-        CLEAR_COLOR_RGBA[2],
-        CLEAR_COLOR_RGBA[3],
-      );
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-      const count = Math.min(this.posA.length, this.posB.length) / POSITION_STRIDE;
-      if (count <= 0) {
-        return;
+      gl.enable(gl.SCISSOR_TEST);
+      if (this.viewMode === "split") {
+        const half = Math.floor(canvas.width / 2);
+        this.drawGlPass(gl, 0, 0, half, canvas.height, 0, COLOR_MODEL_A, CLEAR_COLOR_RGBA);
+        this.drawGlPass(
+          gl,
+          half,
+          0,
+          canvas.width - half,
+          canvas.height,
+          1,
+          COLOR_MODEL_B,
+          SPLIT_DIVIDER_CLEAR_RGBA,
+        );
+      } else {
+        this.drawGlPass(
+          gl,
+          0,
+          0,
+          canvas.width,
+          canvas.height,
+          this.morph,
+          morphedColor,
+          CLEAR_COLOR_RGBA,
+        );
       }
-
-      const aspect = canvas.width / Math.max(1, canvas.height);
-      const mvp = buildMvpMatrix(this.yaw, this.pitch, this.distance, aspect);
-      gl.useProgram(this.program);
-      gl.uniformMatrix4fv(this.uMvp, false, mvp);
-      gl.uniform1f(this.uMorph, this.morph);
-      gl.uniform1f(this.uPointSize, POINT_SIZE_PX);
-      gl.uniform3f(this.uColor, r, g, b);
-      gl.bindVertexArray(this.vao);
-      gl.drawArrays(gl.POINTS, 0, Math.floor(count));
-      gl.bindVertexArray(null);
+      gl.disable(gl.SCISSOR_TEST);
       return;
     }
 
     if (this.ctx2d) {
-      const ctx = this.ctx2d;
-      ctx.fillStyle = "#080a12";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      const count = Math.min(this.posA.length, this.posB.length) / POSITION_STRIDE;
-      if (count <= 0) {
-        return;
-      }
-      ctx.fillStyle = `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, 0.8)`;
-      const scale = Math.min(canvas.width, canvas.height) / (2 * this.distance);
-      const cx = canvas.width / 2;
-      const cy = canvas.height / 2;
-      const cyaw = Math.cos(this.yaw);
-      const syaw = Math.sin(this.yaw);
-      for (let i = 0; i < count; i += 1) {
-        const idx = i * POSITION_STRIDE;
-        const x = this.posA[idx] * (1 - this.morph) + this.posB[idx] * this.morph;
-        const y = this.posA[idx + 1] * (1 - this.morph) + this.posB[idx + 1] * this.morph;
-        const z = this.posA[idx + 2] * (1 - this.morph) + this.posB[idx + 2] * this.morph;
-        const rx = x * cyaw - y * syaw;
-        ctx.fillRect(cx + rx * scale, cy - z * scale, 2, 2);
+      if (this.viewMode === "split") {
+        const half = Math.floor(canvas.width / 2);
+        this.drawCanvas2dPass(this.ctx2d, 0, half, canvas.height, 0, COLOR_MODEL_A, "#080a12");
+        this.drawCanvas2dPass(
+          this.ctx2d,
+          half,
+          canvas.width - half,
+          canvas.height,
+          1,
+          COLOR_MODEL_B,
+          "#0d1019",
+        );
+      } else {
+        this.drawCanvas2dPass(
+          this.ctx2d,
+          0,
+          canvas.width,
+          canvas.height,
+          this.morph,
+          morphedColor,
+          "#080a12",
+        );
       }
     }
   }
@@ -368,7 +496,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     if (this.gl) {
       this.gl.deleteBuffer(this.bufA);
       this.gl.deleteBuffer(this.bufB);
+      this.gl.deleteBuffer(this.bufIso);
       this.gl.deleteVertexArray(this.vao);
+      this.gl.deleteVertexArray(this.vaoIso);
       this.gl.deleteProgram(this.program);
     }
     this.canvas = null;

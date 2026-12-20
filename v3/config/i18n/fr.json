@@ -63,6 +63,10 @@
     "ui.morph.label": "Morphing A → B",
     "ui.ab.mean_diff": "Écart relatif moyen : {value}",
     "ui.ab.max_diff": "Écart relatif max : {value}",
-    "ui.ab.na": "n/d"
+    "ui.ab.na": "n/d",
+    "ui.view.mode.label": "Mode d'affichage A/B",
+    "ui.view.mode.morph": "Morphing continu (A → B)",
+    "ui.view.mode.split": "Écran scindé synchronisé (A | B)",
+    "ui.isotropic.toggle.label": "Superposer un cône isotrope (modèle A)"
   }
 }

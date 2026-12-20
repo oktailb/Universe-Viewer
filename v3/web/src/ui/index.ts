@@ -4,6 +4,7 @@
  */
 
 import { t } from "../i18n.js";
+import type { ViewMode } from "../renderer/index.js";
 
 export type ModelSlot = "A" | "B";
 
@@ -31,6 +32,8 @@ export interface UiCallbacks {
   onModelChange: (slot: ModelSlot, modelId: string) => void;
   onParameterChange: (slot: ModelSlot, paramId: string, value: number) => void;
   onMorphChange: (alpha: number) => void;
+  onViewModeChange: (mode: ViewMode) => void;
+  onIsotropicToggle: (enabled: boolean) => void;
 }
 
 export interface UniverseUiController {
@@ -85,6 +88,23 @@ export class DomUniverseUiController implements UniverseUiController {
 
     const morphGroup = document.createElement("section");
     morphGroup.className = "panel-group";
+    const viewModeLabel = document.createElement("label");
+    viewModeLabel.textContent = t("ui.view.mode.label");
+    const viewModeSelect = document.createElement("select");
+    viewModeSelect.dataset.testid = "view-mode-select";
+    for (const [value, key] of [
+      ["morph", "ui.view.mode.morph"],
+      ["split", "ui.view.mode.split"],
+    ] as const) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = t(key);
+      viewModeSelect.append(opt);
+    }
+    viewModeSelect.addEventListener("change", () => {
+      this.callbacks.onViewModeChange(viewModeSelect.value as ViewMode);
+    });
+
     const morphLabel = document.createElement("label");
     morphLabel.textContent = t("ui.morph.label");
     const morphInput = document.createElement("input");
@@ -97,12 +117,33 @@ export class DomUniverseUiController implements UniverseUiController {
     morphInput.addEventListener("input", () => {
       this.callbacks.onMorphChange(Number(morphInput.value));
     });
+
+    const isoRow = document.createElement("label");
+    isoRow.className = "checkbox-row";
+    const isoCheckbox = document.createElement("input");
+    isoCheckbox.type = "checkbox";
+    isoCheckbox.dataset.testid = "isotropic-toggle";
+    isoCheckbox.addEventListener("change", () => {
+      this.callbacks.onIsotropicToggle(isoCheckbox.checked);
+    });
+    const isoText = document.createElement("span");
+    isoText.textContent = t("ui.isotropic.toggle.label");
+    isoRow.append(isoCheckbox, isoText);
+
     this.meanDiffEl = document.createElement("p");
     this.maxDiffEl = document.createElement("p");
     this.meanDiffEl.dataset.testid = "ab-mean-diff";
     this.maxDiffEl.dataset.testid = "ab-max-diff";
     this.setComparisonReport(null);
-    morphGroup.append(morphLabel, morphInput, this.meanDiffEl, this.maxDiffEl);
+    morphGroup.append(
+      viewModeLabel,
+      viewModeSelect,
+      morphLabel,
+      morphInput,
+      isoRow,
+      this.meanDiffEl,
+      this.maxDiffEl,
+    );
 
     const slotAGroup = this.createSlotSection("A", t("ui.slot.a.label"));
     const slotBGroup = this.createSlotSection("B", t("ui.slot.b.label"));

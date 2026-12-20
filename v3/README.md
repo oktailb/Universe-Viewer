@@ -10,7 +10,35 @@ Voir la feuille de route complète dans [../ROADMAP.md](../ROADMAP.md) et les r�
 - `crates/uv-wasm/` — Bindings WebAssembly (`wasm-bindgen`) + tests `wasm-bindgen-test`.
 - `web/` — Interface Web TypeScript + Vite, tests unitaires **Vitest** et tests fonctionnels E2E **Playwright**.
 - `validation/` — Générateur de fixtures de référence via `astropy.cosmology`.
-- `scripts/uv.ps1` & `Justfile` — Commandes unifiées pour tester, lancer l'app et construire une release.
+- `scripts/uv.sh` (Linux/macOS), `scripts/uv.ps1` (Windows) & `Justfile` — Commandes unifiées pour tester, lancer l'app et construire une release.
+
+## Démarrage rapide (Linux / macOS, depuis `v3/`)
+
+```bash
+# 1. Vérification complète Rust (fmt + clippy + tests actifs + wasm32)
+./scripts/uv.sh check
+
+# 2. Exécuter les tests complets sur v3/data/ (marqués #[ignore])
+./scripts/uv.sh test --ignored
+
+# 3. Lancer la campagne de tests de mutation (cargo-mutants)
+./scripts/uv.sh mutants
+
+# 4. Générer les fixtures de référence numériques Astropy (crée un venv isolé dans validation/.venv)
+./scripts/uv.sh astropy
+
+# 5. Compiler uv-wasm (dev ou --release)
+./scripts/uv.sh wasm
+
+# 6. Lancer l'application Web en local (recompile uv-wasm si wasm-pack est installé)
+./scripts/uv.sh dev
+
+# 7. Lancer les tests frontend + fonctionnels E2E dans Chromium
+./scripts/uv.sh e2e
+
+# 8. Construire une archive de release publiable (v3/dist/universe-viewer-v3-web.zip)
+./scripts/uv.sh release
+```
 
 ## Démarrage rapide (Windows PowerShell, depuis `v3/`)
 

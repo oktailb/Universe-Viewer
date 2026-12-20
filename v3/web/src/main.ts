@@ -8,7 +8,7 @@
 
 import "./style.css";
 import { t } from "./i18n.js";
-import { WebGl2CosmographyRenderer } from "./renderer/index.js";
+import { WebGl2CosmographyRenderer, type ViewMode } from "./renderer/index.js";
 import {
   DomUniverseUiController,
   type ComparisonReportDto,
@@ -20,6 +20,15 @@ const FORMAT_ASCII = "ascii_legacy";
 const FORMAT_CSV = "csv";
 const FORMAT_VOTABLE = "votable_xml";
 
+/** Default isotropic cone overlay settings (radians / redshift / seed). */
+const DEFAULT_ISO_COUNT = 2500;
+const DEFAULT_ISO_Z_MIN = 0.1;
+const DEFAULT_ISO_Z_MAX = 3.5;
+const DEFAULT_ISO_CENTER_RA_RAD = 0.0;
+const DEFAULT_ISO_CENTER_DEC_RAD = 0.0;
+const DEFAULT_ISO_HALF_ANGLE_RAD = Math.PI;
+const DEFAULT_ISO_SEED = 42n;
+
 interface WasmSessionHandle {
   list_model_ids(): string[];
   get_slot_model_id(slot: string): string;
@@ -29,6 +38,16 @@ interface WasmSessionHandle {
   load_catalog(raw: string, format: string): number;
   object_count(): number;
   compute_positions_f32(slot: string): Float32Array;
+  generate_isotropic_cone_f32(
+    slot: string,
+    count: number,
+    zMin: number,
+    zMax: number,
+    centerRaRad: number,
+    centerDecRad: number,
+    halfAngleRad: number,
+    seed: bigint,
+  ): Float32Array;
   compare_ab(): ComparisonReportDto;
 }
 
@@ -77,11 +96,30 @@ export async function bootstrap(): Promise<void> {
 
   let session: WasmSessionHandle | null = null;
   let ui: DomUniverseUiController | null = null;
+  let isoEnabled = false;
+
+  const refreshIsotropic = (): void => {
+    if (!session || !isoEnabled) {
+      return;
+    }
+    const isoPositions = session.generate_isotropic_cone_f32(
+      "A",
+      DEFAULT_ISO_COUNT,
+      DEFAULT_ISO_Z_MIN,
+      DEFAULT_ISO_Z_MAX,
+      DEFAULT_ISO_CENTER_RA_RAD,
+      DEFAULT_ISO_CENTER_DEC_RAD,
+      DEFAULT_ISO_HALF_ANGLE_RAD,
+      DEFAULT_ISO_SEED,
+    );
+    renderer.setIsotropicPositions(isoPositions);
+  };
 
   const refreshScene = (): void => {
     if (!session || !ui) {
       return;
     }
+    refreshIsotropic();
     const count = session.object_count();
     ui.setCatalogCount(count);
     if (count === 0) {
@@ -135,6 +173,16 @@ export async function bootstrap(): Promise<void> {
     },
     onMorphChange: (alpha: number) => {
       renderer.setMorphFactor(alpha);
+    },
+    onViewModeChange: (mode: ViewMode) => {
+      renderer.setViewMode(mode);
+    },
+    onIsotropicToggle: (enabled: boolean) => {
+      isoEnabled = enabled;
+      renderer.setIsotropicVisible(enabled);
+      if (enabled) {
+        refreshIsotropic();
+      }
     },
   });
 

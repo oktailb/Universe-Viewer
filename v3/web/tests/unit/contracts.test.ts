@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { activeLocale, t } from "../../src/i18n.js";
+import { inferCatalogFormat } from "../../src/main.js";
 import type { ModelSlot, ParameterSpecDto } from "../../src/ui/index.js";
 
 describe("Frontend contracts", () => {
@@ -6,7 +8,7 @@ describe("Frontend contracts", () => {
     const slots: ModelSlot[] = ["A", "B"];
     const spec: ParameterSpecDto = {
       id: "Om0",
-      label: "Densité de matière",
+      label: "param.om0.label",
       symbol: "Ω_m",
       default_value: 0.315,
       min: 0.0,
@@ -17,5 +19,18 @@ describe("Frontend contracts", () => {
     expect(slots).toEqual(["A", "B"]);
     expect(spec.default_value).toBeGreaterThanOrEqual(spec.min);
     expect(spec.default_value).toBeLessThanOrEqual(spec.max);
+  });
+
+  it("resolves i18n keys and interpolates parameters from fr.json", () => {
+    expect(activeLocale()).toBe("fr");
+    expect(t("ui.wasm.status.ready", { version: "0.1.0" })).toContain("0.1.0");
+    expect(t("missing.key.fallback")).toBe("missing.key.fallback");
+  });
+
+  it("infers catalog formats from file extensions", () => {
+    expect(inferCatalogFormat("Burbridge-p.txt")).toBe("ascii_legacy");
+    expect(inferCatalogFormat("sdss.CSV")).toBe("csv");
+    expect(inferCatalogFormat("Burbridge.xml")).toBe("votable_xml");
+    expect(inferCatalogFormat("gaia.vot")).toBe("votable_xml");
   });
 });

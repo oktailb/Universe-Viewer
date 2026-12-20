@@ -9,9 +9,12 @@
     <main id="app" data-testid="uv-app">
       <header>
         <h1>Universe Viewer V3</h1>
-        <p id="wasm-status" data-testid="wasm-status">Initialisation…</p>
+        <p id="wasm-status" data-testid="wasm-status"></p>
       </header>
-      <canvas id="viewport" data-testid="uv-viewport" width="800" height="600"></canvas>
+      <aside id="controls" data-testid="uv-controls"></aside>
+      <div class="viewport-wrap">
+        <canvas id="viewport" data-testid="uv-viewport" width="960" height="720"></canvas>
+      </div>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

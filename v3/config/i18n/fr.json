@@ -49,6 +49,20 @@
     "error.wasm.unknown_model": "Modèle inconnu dans le registre : {model_id}",
     "error.wasm.unknown_format": "Format de catalogue non pris en charge : {format}",
     "error.wasm.no_catalog": "Aucun catalogue chargé en mémoire",
-    "error.wasm.serialize": "Erreur de sérialisation vers JavaScript"
+    "error.wasm.serialize": "Erreur de sérialisation vers JavaScript",
+    "ui.app.title": "Universe Viewer V3",
+    "ui.wasm.status.loading": "Initialisation…",
+    "ui.wasm.status.ready": "Moteur uv-wasm v{version} prêt.",
+    "ui.wasm.status.missing": "Module WASM non compilé (lancez `npm run build:wasm`).",
+    "ui.wasm.status.error": "Erreur d'initialisation WASM : {detail}",
+    "ui.catalog.import.label": "Charger un catalogue (ASCII / CSV / VOTable)",
+    "ui.catalog.loaded": "{count} objets chargés.",
+    "ui.catalog.empty": "Aucun catalogue chargé.",
+    "ui.slot.a.label": "Modèle A",
+    "ui.slot.b.label": "Modèle B",
+    "ui.morph.label": "Morphing A → B",
+    "ui.ab.mean_diff": "Écart relatif moyen : {value}",
+    "ui.ab.max_diff": "Écart relatif max : {value}",
+    "ui.ab.na": "n/d"
   }
 }

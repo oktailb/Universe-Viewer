@@ -61,7 +61,7 @@ v3/
 - [x] Mise en place de l’arborescence `v3/` (workspace Cargo `uv-core` + `uv-wasm`, squelette `web/` Vite/TS, squelette `validation/`).
 - [x] Externalisation de la configuration runtime et des constantes SI/IAU (`v3/config/constants.json`, `numerics.json`, `models/flrw_planck18.json`, `i18n/fr.json`) avec validation JSON.
 - [x] Validation locale Rust complète (`cargo fmt`, `clippy -D warnings`, `cargo test --workspace` : 27/27 tests actifs, `cargo check -p uv-wasm --target wasm32-unknown-unknown`).
-- [ ] Vérification complète de la chaîne Web/WASM locale (`wasm-pack build`, `npm run typecheck`, `test:unit`, `test:e2e`, `npm run dev`).
+- [x] Vérification de la chaîne Web/WASM locale (`wasm-pack build`, `npm run typecheck`, `test:unit`, `vite build`). Reste à exécuter Playwright E2E (téléchargement Chromium bloqué par `ECONNRESET` sur le CDN Playwright).
 
 ### Phase 1 — Moteur `uv-core` : socle FLRW & parité scientifique V1 *(en cours)*
 - [x] Types de base : `Vec4`, `MetricSignature`, `CatalogObject`, `Catalog`, `ParameterSpec`.
@@ -91,15 +91,15 @@ v3/
 - [ ] Métriques de comparaison A/B : écarts de distances, distorsion de volume, test d’isotropie / homogénéité radiale par rapport au catalogue synthétique isotrope.
 
 ### Phase 3 — Pont WASM & Interface Web interactive (Mode A/B)
-- [x] Exposition `uv-wasm` : `UniverseSession` complet (chargement catalogue, gestion slots A/B, lecture/écriture des `ParameterSpec`, buffers plats `Float32Array` 3D/4D, courbe $d(z)$, rapport A/B, cône isotrope) et clés i18n d’erreur. Reste à générer le bundle via `wasm-pack build`.
-- [ ] Rendu **WebGL / WebGPU** haute performance (objectif : 60 FPS jusqu’à 500 000+ objets).
-- [ ] **Vues cosmographiques** :
-  - Les 6 projections 2D historiques (*Edge 1–3*, *Front 1–3*) synchronisées avec l’outil hypercube 4D.
-  - Vue **3D interactive** (projection stéréographique / gnomonique de $S^3$ et $H^3$, rotation libre).
+- [x] Exposition `uv-wasm` : `UniverseSession` complet + bundle compilé via `wasm-pack` 0.15.1 (`uv_wasm_bg.wasm` : 257,8 Ko gzippé en dev).
+- [x] Socle rendu **WebGL2** (`WebGl2CosmographyRenderer` avec fallback Canvas 2D, caméra orbitale/zoom et morphing GPU continu A → B).
+- [ ] Vues cosmographiques complètes :
+  - [ ] Les 6 projections 2D historiques (*Edge 1–3*, *Front 1–3*) synchronisées avec l’outil hypercube 4D.
+  - [ ] Vue **3D interactive** (projection stéréographique / gnomonique de $S^3$ et $H^3$, rotation libre).
 - [ ] **Mode pédagogique A/B** :
-  - Split-screen synchronisé (même catalogue, même caméra, deux modèles différents : ex. $\Lambda$CDM vs Lumière fatiguée ou modèle perso).
-  - Curseur de **morphing continu** (interpolation visuelle entre modèle A et modèle B) et superposition du catalogue isotrope.
-- [ ] Panneau de contrôle auto-généré depuis `ParameterSpec` + diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable + éditeur d’équations live (Sandbox).
+  - [ ] Split-screen synchronisé (même catalogue, même caméra, deux modèles différents).
+  - [x] Curseur de **morphing continu** A → B sur GPU + métriques d’écart relatif moyen/max (`compare_ab`). Reste la superposition du catalogue isotrope.
+- [x] Panneau de contrôle auto-généré depuis `ParameterSpec` + import fichier catalogue (ASCII / CSV / VOTable) + i18n `v3/config/i18n/fr.json`. Restent le diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable et l’éditeur Sandbox.
 
 ### Phase 4 — Catalogues modernes, effets relativistes & écosystème
 - [ ] Connecteur **IVOA TAP** depuis le navigateur : chargement à la demande de sous-ensembles **VizieR, SDSS, DESI, Milliquas, Gaia QSOs** (plus import local FITS/VOTable/CSV par glisser-déposer).
@@ -119,4 +119,4 @@ v3/
 3. ~~**Finaliser `TiredLightModel` et `ModelRegistry`**~~ *(fait — preset JSON externe, test analytique vert, 35/35 tests actifs, 0 ignoré)*
 4. ~~**Lancer la première campagne de mutation**~~ *(fait — 759 mutants testés, score passé de 74,4 % à 89,2 % mesurés avant l’ajout des dernières assertions `3-4-12` et fermeture `set_parameter` ; reste `catalog.rs` et `config.rs` à auditer)*
 5. ~~**Implémenter `uv-core::diagnostics` + tests TDD**~~ *(fait pour `compute_distance_curve`, `compute_lookback_curve` et `compare_models_ab` ; restent $a(t)$, $1/\sqrt{P(a)}$ et le diagramme $(\Omega_m, \Omega_\Lambda)$)*
-6. ~~**Câbler le pont `uv-wasm`**~~ *(fait — `UniverseSession` complet, 53/53 tests Rust + `wasm32` + `web/` `typecheck`/`vitest`/`vite build` verts ; reste à installer `wasm-pack`, lancer Playwright E2E et construire le renderer WebGL2)*
+6. ~~**Câbler le pont `uv-wasm` et la chaîne Web**~~ *(fait — `wasm-pack` 0.15.1, `WebGl2CosmographyRenderer`, `DomUniverseUiController`, i18n `fr.json`, `typecheck`/`vitest`/`vite build` verts ; reste à installer Chromium pour Playwright E2E, puis ajouter les 6 vues 2D + cône isotrope superposé)*

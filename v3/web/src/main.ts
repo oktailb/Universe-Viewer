@@ -36,8 +36,10 @@ const DEFAULT_ISO_SEED = 42n;
 interface WasmSessionHandle {
   list_model_ids(): string[];
   get_slot_model_id(slot: string): string;
+  get_slot_geometry(slot: string): string;
   set_slot_model(slot: string, modelId: string): void;
   get_model_parameters(slot: string): ParameterSpecDto[];
+  get_model_parameter(slot: string, paramId: string): number;
   set_model_parameter(slot: string, paramId: string, value: number): void;
   load_catalog(raw: string, format: string): number;
   object_count(): number;
@@ -111,60 +113,120 @@ export async function bootstrap(): Promise<void> {
   let isoEnabled = false;
   let activeViewMode: ViewMode = "morph";
   let frameDeg: ObserverFrameDeg = { raDeg: 0, decDeg: 0, betaDeg: 0 };
+  const paramSpecs: Record<ModelSlot, ParameterSpecDto[]> = { A: [], B: [] };
 
-  const refreshSixViews = (): void => {
-    if (!session || activeViewMode !== "six" || session.object_count() === 0) {
-      return;
-    }
-    const ra = frameDeg.raDeg * DEG_TO_RAD;
-    const dec = frameDeg.decDeg * DEG_TO_RAD;
-    const beta = frameDeg.betaDeg * DEG_TO_RAD;
-    sixViews.setProjections(
-      session.compute_six_projections_f32("A", ra, dec, beta),
-      session.compute_six_projections_f32("B", ra, dec, beta),
-    );
-  };
+  // Dirty flags prevent redundant WASM recomputation when only one slot or the view mode changes.
+  let dirtyA = true;
+  let dirtyB = true;
+  let dirtyCompare = true;
+  let dirtyIso = false;
+  let dirtySixA = true;
+  let dirtySixB = true;
+  let cachedSixA: Float32Array = new Float32Array(0);
+  let cachedSixB: Float32Array = new Float32Array(0);
+  let rafHandle: number | null = null;
 
-  const refreshIsotropic = (): void => {
-    if (!session || !isoEnabled) {
-      return;
-    }
-    const isoPositions = session.generate_isotropic_cone_f32(
-      "A",
-      DEFAULT_ISO_COUNT,
-      DEFAULT_ISO_Z_MIN,
-      DEFAULT_ISO_Z_MAX,
-      DEFAULT_ISO_CENTER_RA_RAD,
-      DEFAULT_ISO_CENTER_DEC_RAD,
-      DEFAULT_ISO_HALF_ANGLE_RAD,
-      DEFAULT_ISO_SEED,
-    );
-    renderer.setIsotropicPositions(isoPositions);
-  };
-
-  const refreshScene = (): void => {
+  const syncCurvatureBadge = (): void => {
     if (!session || !ui) {
       return;
     }
-    refreshIsotropic();
+    ui.setCurvatureInfo(session.get_slot_geometry("A"), session.get_slot_geometry("B"));
+  };
+
+  const syncSlotValues = (slot: ModelSlot): void => {
+    if (!session || !ui) {
+      return;
+    }
+    const values: Record<string, number> = {};
+    for (const spec of paramSpecs[slot]) {
+      values[spec.id] = session.get_model_parameter(slot, spec.id);
+    }
+    ui.syncParameterValues(slot, values);
+  };
+
+  const flushScene = (): void => {
+    rafHandle = null;
+    if (!session || !ui) {
+      return;
+    }
+    syncCurvatureBadge();
     const count = session.object_count();
     ui.setCatalogCount(count);
+
+    if (isoEnabled && dirtyIso) {
+      const isoPositions = session.generate_isotropic_cone_f32(
+        "A",
+        DEFAULT_ISO_COUNT,
+        DEFAULT_ISO_Z_MIN,
+        DEFAULT_ISO_Z_MAX,
+        DEFAULT_ISO_CENTER_RA_RAD,
+        DEFAULT_ISO_CENTER_DEC_RAD,
+        DEFAULT_ISO_HALF_ANGLE_RAD,
+        DEFAULT_ISO_SEED,
+      );
+      renderer.setIsotropicPositions(isoPositions);
+      dirtyIso = false;
+    }
+
     if (count === 0) {
       ui.setComparisonReport(null);
       sixViews.setProjections(new Float32Array(0), new Float32Array(0));
+      dirtyA = false;
+      dirtyB = false;
+      dirtyCompare = false;
+      dirtySixA = false;
+      dirtySixB = false;
       return;
     }
-    renderer.setPositionsA(session.compute_positions_f32("A"));
-    renderer.setPositionsB(session.compute_positions_f32("B"));
-    ui.setComparisonReport(session.compare_ab());
-    refreshSixViews();
+
+    if (activeViewMode === "six") {
+      const ra = frameDeg.raDeg * DEG_TO_RAD;
+      const dec = frameDeg.decDeg * DEG_TO_RAD;
+      const beta = frameDeg.betaDeg * DEG_TO_RAD;
+      if (dirtySixA || dirtySixB) {
+        if (dirtySixA) {
+          cachedSixA = session.compute_six_projections_f32("A", ra, dec, beta);
+          dirtySixA = false;
+        }
+        if (dirtySixB) {
+          cachedSixB = session.compute_six_projections_f32("B", ra, dec, beta);
+          dirtySixB = false;
+        }
+        sixViews.setProjections(cachedSixA, cachedSixB);
+      }
+    } else {
+      if (dirtyA) {
+        renderer.setPositionsA(session.compute_positions_f32("A"));
+        dirtyA = false;
+      }
+      if (dirtyB) {
+        renderer.setPositionsB(session.compute_positions_f32("B"));
+        dirtyB = false;
+      }
+    }
+
+    if (dirtyCompare) {
+      ui.setComparisonReport(session.compare_ab());
+      dirtyCompare = false;
+    }
+  };
+
+  // Coalesce high-frequency slider/drag events to at most one WASM recomputation per animation frame.
+  const scheduleRefresh = (): void => {
+    if (rafHandle !== null) {
+      return;
+    }
+    rafHandle = window.requestAnimationFrame(flushScene);
   };
 
   const syncSlotParameters = (slot: ModelSlot): void => {
     if (!session || !ui) {
       return;
     }
-    ui.setModelParameters(slot, session.get_model_parameters(slot));
+    const specs = session.get_model_parameters(slot);
+    paramSpecs[slot] = specs;
+    ui.setModelParameters(slot, specs);
+    syncSlotValues(slot);
   };
 
   ui = new DomUniverseUiController({
@@ -178,7 +240,12 @@ export async function bootstrap(): Promise<void> {
         }
         try {
           session.load_catalog(raw, inferCatalogFormat(file.name));
-          refreshScene();
+          dirtyA = true;
+          dirtyB = true;
+          dirtyCompare = true;
+          dirtySixA = true;
+          dirtySixB = true;
+          scheduleRefresh();
         } catch (err) {
           statusEl.textContent = t(String(err));
           statusEl.dataset.state = "error";
@@ -191,14 +258,34 @@ export async function bootstrap(): Promise<void> {
       }
       session.set_slot_model(slot, modelId);
       syncSlotParameters(slot);
-      refreshScene();
+      if (slot === "A") {
+        dirtyA = true;
+        dirtySixA = true;
+        dirtyIso = isoEnabled;
+      } else {
+        dirtyB = true;
+        dirtySixB = true;
+      }
+      dirtyCompare = true;
+      scheduleRefresh();
     },
     onParameterChange: (slot: ModelSlot, paramId: string, value: number) => {
       if (!session) {
         return;
       }
       session.set_model_parameter(slot, paramId, value);
-      refreshScene();
+      // Keep linked closure parameters (e.g. Ω_k, Ω_Λ) synchronized with WASM state.
+      syncSlotValues(slot);
+      if (slot === "A") {
+        dirtyA = true;
+        dirtySixA = true;
+        dirtyIso = isoEnabled;
+      } else {
+        dirtyB = true;
+        dirtySixB = true;
+      }
+      dirtyCompare = true;
+      scheduleRefresh();
     },
     onMorphChange: (alpha: number) => {
       renderer.setMorphFactor(alpha);
@@ -214,18 +301,21 @@ export async function bootstrap(): Promise<void> {
         sixViewsRoot.hidden = !isSix;
       }
       renderer.setViewMode(mode);
-      refreshSixViews();
+      scheduleRefresh();
     },
     onIsotropicToggle: (enabled: boolean) => {
       isoEnabled = enabled;
       renderer.setIsotropicVisible(enabled);
       if (enabled) {
-        refreshIsotropic();
+        dirtyIso = true;
+        scheduleRefresh();
       }
     },
     onFrameChange: (nextFrame: ObserverFrameDeg) => {
       frameDeg = nextFrame;
-      refreshSixViews();
+      dirtySixA = true;
+      dirtySixB = true;
+      scheduleRefresh();
     },
   });
 
@@ -265,6 +355,7 @@ export async function bootstrap(): Promise<void> {
     );
     syncSlotParameters("A");
     syncSlotParameters("B");
+    syncCurvatureBadge();
   } catch (err) {
     statusEl.textContent = t("ui.wasm.status.error", { detail: String(err) });
     statusEl.dataset.state = "error";

@@ -112,6 +112,33 @@ input[type="range"] {
   color: var(--text);
 }
 
+.param-input-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.param-number {
+  width: 92px;
+  flex-shrink: 0;
+  padding: 0.15rem 0.3rem;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.curvature-badge {
+  font-size: 0.75rem;
+  color: var(--text) !important;
+  background: rgba(89, 199, 255, 0.1);
+  border: 1px solid rgba(89, 199, 255, 0.3);
+  border-radius: 4px;
+  padding: 0.25rem 0.45rem;
+}
+
 .viewport-wrap {
   display: flex;
   align-items: center;

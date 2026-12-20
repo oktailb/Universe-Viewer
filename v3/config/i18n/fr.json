@@ -80,6 +80,10 @@
     "ui.view.edge3": "Edge 3 — (R, T)",
     "ui.view.front1": "Front 1 — (P, R)",
     "ui.view.front2": "Front 2 — (P, Q)",
-    "ui.view.front3": "Front 3 — (Q, R)"
+    "ui.view.front3": "Front 3 — (Q, R)",
+    "ui.curvature.flat": "plat (ℝ³, t = 0)",
+    "ui.curvature.closed": "fermé (S³, k > 0)",
+    "ui.curvature.open": "ouvert (H³, k < 0)",
+    "ui.curvature.badge": "Géométrie A : {geomA} · B : {geomB}"
   }
 }

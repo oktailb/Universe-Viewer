@@ -7,7 +7,7 @@ use wasm_bindgen::prelude::*;
 
 use uv_core::catalog::{Catalog, CatalogFormat, parse_catalog};
 use uv_core::diagnostics::{ComparisonReport, Curve2D, compare_models_ab, compute_distance_curve};
-use uv_core::geometry::{ObserverFrame, ProjectionBasis, ViewKind};
+use uv_core::geometry::{MetricSignature, ObserverFrame, ProjectionBasis, ViewKind};
 use uv_core::model::{CosmologyModel, ModelRegistry, ParameterSpec};
 use uv_core::numerics::{IsotropicConeConfig, generate_isotropic_catalog};
 
@@ -104,6 +104,22 @@ impl UniverseSession {
     /// Reads declarative parameter specifications for the model bound to `slot`.
     pub fn model_parameters_for(&self, slot: &str) -> Result<&[ParameterSpec], &'static str> {
         Ok(self.slot_model(slot)?.parameters())
+    }
+
+    /// Reads the live value of a parameter on `slot` (native-testable core).
+    pub fn get_model_parameter_key(&self, slot: &str, param_id: &str) -> Result<f64, &'static str> {
+        let model = self.slot_model(slot)?;
+        model.get_parameter(param_id).map_err(|err| err.i18n_key())
+    }
+
+    /// Returns the geometry signature tag (`"flat"`, `"closed"`, or `"open"`) for `slot`.
+    pub fn slot_geometry_key(&self, slot: &str) -> Result<&'static str, &'static str> {
+        let sig = self.slot_model(slot)?.metric_signature();
+        Ok(match sig {
+            MetricSignature::Flat3D => "flat",
+            MetricSignature::Euclidean4D => "closed",
+            MetricSignature::Minkowski31 => "open",
+        })
     }
 
     /// Updates a parameter on the model bound to `slot` (native-testable core).
@@ -281,6 +297,19 @@ impl UniverseSession {
     pub fn get_model_parameters(&self, slot: &str) -> Result<JsValue, JsValue> {
         let specs = self.model_parameters_for(slot).map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(specs).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Reads the live value of a single parameter on `slot`.
+    pub fn get_model_parameter(&self, slot: &str, param_id: &str) -> Result<f64, JsValue> {
+        self.get_model_parameter_key(slot, param_id)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Returns the geometry signature tag (`"flat"`, `"closed"`, or `"open"`) for `slot`.
+    pub fn get_slot_geometry(&self, slot: &str) -> Result<String, JsValue> {
+        self.slot_geometry_key(slot)
+            .map(ToString::to_string)
+            .map_err(JsValue::from_str)
     }
 
     /// Updates a parameter value on the model bound to `slot`.

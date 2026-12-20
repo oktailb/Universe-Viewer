@@ -53,6 +53,8 @@ export interface UniverseUiController {
   mount(root: HTMLElement): void;
   setAvailableModels(modelIds: string[], selectedA: string, selectedB: string): void;
   setModelParameters(slot: ModelSlot, specs: ParameterSpecDto[]): void;
+  syncParameterValues(slot: ModelSlot, values: Record<string, number>): void;
+  setCurvatureInfo(geomA: string, geomB: string): void;
   setCatalogCount(count: number): void;
   setComparisonReport(report: ComparisonReportDto | null): void;
   applyFrameDelta(
@@ -93,6 +95,14 @@ export class DomUniverseUiController implements UniverseUiController {
   private catalogStatus: HTMLElement | null = null;
   private meanDiffEl: HTMLElement | null = null;
   private maxDiffEl: HTMLElement | null = null;
+  private curvatureEl: HTMLElement | null = null;
+  private readonly paramControls: Record<
+    ModelSlot,
+    Map<string, { slider: HTMLInputElement; numberInput: HTMLInputElement }>
+  > = {
+    A: new Map(),
+    B: new Map(),
+  };
   private frame: ObserverFrameDeg = { raDeg: 0, decDeg: 0, betaDeg: 0 };
   private locks: ObserverLocks = { ra: false, dec: false, beta: false };
   private raInput: HTMLInputElement | null = null;
@@ -175,6 +185,9 @@ export class DomUniverseUiController implements UniverseUiController {
 
     this.meanDiffEl = document.createElement("p");
     this.maxDiffEl = document.createElement("p");
+    this.curvatureEl = document.createElement("p");
+    this.curvatureEl.className = "curvature-badge";
+    this.curvatureEl.dataset.testid = "curvature-badge";
     this.meanDiffEl.dataset.testid = "ab-mean-diff";
     this.maxDiffEl.dataset.testid = "ab-max-diff";
     this.setComparisonReport(null);
@@ -184,6 +197,7 @@ export class DomUniverseUiController implements UniverseUiController {
       morphLabel,
       morphInput,
       isoRow,
+      this.curvatureEl,
       this.meanDiffEl,
       this.maxDiffEl,
     );
@@ -376,6 +390,7 @@ export class DomUniverseUiController implements UniverseUiController {
       return;
     }
     container.innerHTML = "";
+    this.paramControls[slot].clear();
     for (const spec of specs) {
       const row = document.createElement("div");
       row.className = "param-row";
@@ -384,26 +399,70 @@ export class DomUniverseUiController implements UniverseUiController {
       const unitSuffix = spec.unit ? ` (${t(spec.unit)})` : "";
       const title = document.createElement("span");
       title.textContent = `${spec.symbol} — ${t(spec.label)}${unitSuffix}`;
-      const valueEl = document.createElement("span");
-      valueEl.className = "param-value";
-      valueEl.textContent = String(spec.default_value);
-      header.append(title, valueEl);
+      header.append(title);
 
-      const input = document.createElement("input");
-      input.type = "range";
-      input.min = String(spec.min);
-      input.max = String(spec.max);
-      input.step = String(spec.step);
-      input.value = String(spec.default_value);
-      input.addEventListener("input", () => {
-        const val = Number(input.value);
-        valueEl.textContent = String(val);
-        this.callbacks.onParameterChange(slot, spec.id, val);
-      });
+      const inputRow = document.createElement("div");
+      inputRow.className = "param-input-row";
 
-      row.append(header, input);
+      const slider = document.createElement("input");
+      slider.type = "range";
+      slider.min = String(spec.min);
+      slider.max = String(spec.max);
+      slider.step = String(spec.step);
+      slider.value = String(spec.default_value);
+
+      const numberInput = document.createElement("input");
+      numberInput.type = "number";
+      numberInput.className = "param-number";
+      numberInput.min = String(spec.min);
+      numberInput.max = String(spec.max);
+      numberInput.step = "any";
+      numberInput.value = String(spec.default_value);
+      numberInput.dataset.testid = `param-input-${slot}-${spec.id}`;
+
+      const applyValue = (rawVal: number): void => {
+        if (!Number.isFinite(rawVal)) {
+          return;
+        }
+        const clamped = Math.max(spec.min, Math.min(spec.max, rawVal));
+        slider.value = String(clamped);
+        numberInput.value = String(clamped);
+        this.callbacks.onParameterChange(slot, spec.id, clamped);
+      };
+
+      slider.addEventListener("input", () => applyValue(Number(slider.value)));
+      numberInput.addEventListener("change", () => applyValue(Number(numberInput.value)));
+
+      inputRow.append(slider, numberInput);
+      row.append(header, inputRow);
       container.append(row);
+      this.paramControls[slot].set(spec.id, { slider, numberInput });
     }
+  }
+
+  syncParameterValues(slot: ModelSlot, values: Record<string, number>): void {
+    const map = this.paramControls[slot];
+    for (const [id, val] of Object.entries(values)) {
+      const ctrl = map.get(id);
+      if (!ctrl) {
+        continue;
+      }
+      ctrl.slider.value = String(val);
+      // Avoid overwriting the exact text while the user is actively typing in this input.
+      if (document.activeElement !== ctrl.numberInput) {
+        ctrl.numberInput.value = Number(val.toPrecision(7)).toString();
+      }
+    }
+  }
+
+  setCurvatureInfo(geomA: string, geomB: string): void {
+    if (!this.curvatureEl) {
+      return;
+    }
+    this.curvatureEl.textContent = t("ui.curvature.badge", {
+      geomA: t(`ui.curvature.${geomA}`),
+      geomB: t(`ui.curvature.${geomB}`),
+    });
   }
 
   setCatalogCount(count: number): void {

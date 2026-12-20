@@ -78,9 +78,19 @@ fn session_updates_parameters_curves_and_isotropic_cone() {
     let before = session.compute_positions_xyz_key("A").unwrap();
 
     assert!(!session.model_parameters_for("A").unwrap().is_empty());
+    assert_eq!(session.slot_geometry_key("A").unwrap(), "flat");
+    assert_eq!(session.slot_geometry_key("B").unwrap(), "flat");
     session
         .set_model_parameter_key("A", "H0", CUSTOM_H0)
         .unwrap();
+    assert_eq!(
+        session.get_model_parameter_key("A", "H0").unwrap(),
+        CUSTOM_H0
+    );
+    session.set_model_parameter_key("A", "Ok0", -0.3).unwrap();
+    assert_eq!(session.slot_geometry_key("A").unwrap(), "closed");
+    session.set_model_parameter_key("A", "Ok0", 0.0).unwrap();
+    assert_eq!(session.slot_geometry_key("A").unwrap(), "flat");
     let after = session.compute_positions_xyz_key("A").unwrap();
     assert!(after[0] < before[0]);
 

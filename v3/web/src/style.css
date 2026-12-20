@@ -385,11 +385,115 @@ input[type="range"] {
 }
 
 .sandbox-window {
-  width: 340px;
+  width: 420px;
+  max-height: calc(100vh - 5rem);
   top: 3.6rem;
   left: 19rem;
   right: auto;
   bottom: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.sandbox-body {
+  overflow-y: auto;
+  max-height: calc(100vh - 8rem);
+}
+
+.sandbox-geom-row {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.sandbox-geom-row select {
+  flex: 1;
+}
+
+.sandbox-ok0-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.sandbox-ok0-wrap[hidden] {
+  display: none;
+}
+
+.sandbox-details {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0.35rem 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.sandbox-details summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  color: var(--accent);
+  user-select: none;
+}
+
+.sandbox-sub-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.sandbox-params-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 0.25rem;
+}
+
+.sandbox-param-row {
+  display: grid;
+  grid-template-columns: 1.1fr 0.8fr 0.9fr 0.8fr 0.8fr 0.8fr auto;
+  gap: 0.25rem;
+  align-items: center;
+}
+
+.sandbox-param-row input {
+  width: 100%;
+  min-width: 0;
+  padding: 0.2rem 0.25rem;
+  font-size: 0.72rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+.sandbox-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.25rem;
+}
+
+.sandbox-mini-btn {
+  font-size: 0.72rem;
+  padding: 0.2rem 0.45rem;
+}
+
+.sandbox-json-area {
+  width: 100%;
+  margin-top: 0.25rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.35rem;
+  resize: vertical;
 }
 
 .sandbox-expr {

@@ -87,8 +87,8 @@ v3/
   - **Modèle effectif MOND / gravité modifiée** (paramétrisation effective de l’expansion / distances).
   - **Topologies compactes** (tore $T^3$, espace dodécaédrique de Poincaré — visualisation d’images multiples).
 - [x] **Moteur Sandbox (évaluateur d’équations)** :
-  - Parseur récursif descendant & AST pur Rust (`uv-core::sandbox`) + `CustomEquationModel` (`uv-core::models::custom`) sans nouvelle dépendance externe, permettant de définir $E(z)$ ou $d(z)$ à la volée.
-  - Campagne `cargo-mutants` sur `sandbox.rs` et `models/custom.rs` : **387 tués + 4 timeouts / 400 mutants viables (96,8 % / 97,8 % avec timeouts)** ; les 8 mutants restants sur le parseur et le seuil de Taylor sont équivalents.
+  - Parseur récursif descendant & AST pur Rust (`uv-core::sandbox`) + `CustomEquationModel` (`uv-core::models::custom`) sans nouvelle dépendance externe : `let x = …; …`, comparaisons (`< <= > >= == !=`), `if` court-circuité, `min`/`max`/`clamp`, `log10`/`floor`/`ceil`/`sign`, surcharges de $E(z)$, $d(z)$, $d_L(z)$, $d_A(z)$, $t_L(z)$, $V_C(z)$ et plongement 4D libre $(x, y, z, t)$ avec variables `d, z, ra, dec, mag, c, H0` et paramètres utilisateurs.
+  - Campagne `cargo-mutants` sur `sandbox.rs` et `models/custom.rs` : **525 tués + 9 timeouts / 561 mutants viables (93,6 % / 95,2 % avec timeouts)** mesurés avant l’ajout des dernières assertions sur `clamp(5,3,3)`, comparaisons `pos != 2`, axes `embed_*` isolés et observables nuls (les mutants restants sont équivalents/défensifs).
 - [ ] Métriques de comparaison A/B : écarts de distances, distorsion de volume, test d’isotropie / homogénéité radiale par rapport au catalogue synthétique isotrope.
 
 ### Phase 3 — Pont WASM & Interface Web interactive (Mode A/B)
@@ -100,7 +100,7 @@ v3/
 - [x] **Mode pédagogique A/B** :
   - [x] Split-screen synchronisé (même catalogue, même caméra, modèle A à gauche | modèle B à droite via `gl.scissor`).
   - [x] Curseur de **fondu d’opacité conservatif** A / B (sans déformation géométrique : A seul à `0`, les deux à 100 % à `0.5`, B seul à `1`) + métriques d’écart relatif moyen/max (`compare_ab`) + superposition du catalogue isotrope (modèle A).
-- [x] Panneau de contrôle auto-généré depuis `ParameterSpec` (sliders + saisie numérique exacte + synchronisation de fermeture + badge géométrie) + diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable + **fenêtre flottante Sandbox** (`E(z)` / `d(z)` compilés live dans WASM) + import fichier catalogue (ASCII / CSV / VOTable) + i18n `v3/config/i18n/fr.json`.
+- [x] Panneau de contrôle auto-généré depuis `ParameterSpec` (sliders + saisie numérique exacte + synchronisation de fermeture + badge géométrie) + diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable + **fenêtre flottante Sandbox complète** (géométrie/$\Omega_k$, `E(z)`/`d(z)`, surcharges `d_L`/`d_A`/`t_L`/`V_C`, plongement 4D libre, paramètres libres auto-générés, import/export JSON et 4 exemples prêts à tester) + import fichier catalogue (ASCII / CSV / VOTable) + i18n `v3/config/i18n/fr.json`.
 
 ### Phase 4 — Catalogues modernes, effets relativistes & écosystème
 - [ ] Connecteur **IVOA TAP** depuis le navigateur : chargement à la demande de sous-ensembles **VizieR, SDSS, DESI, Milliquas, Gaia QSOs** (plus import local FITS/VOTable/CSV par glisser-déposer).

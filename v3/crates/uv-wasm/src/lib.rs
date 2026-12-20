@@ -7,6 +7,7 @@ use wasm_bindgen::prelude::*;
 
 use serde::Serialize;
 use uv_core::catalog::{Catalog, CatalogFormat, parse_catalog};
+use uv_core::config::CustomModelConfig;
 use uv_core::diagnostics::{
     ComparisonReport, Curve2D, OmegaPlaneCurves, compare_models_ab, compute_distance_curve,
     compute_omega_plane_curves,
@@ -104,6 +105,7 @@ pub struct UniverseSession {
     slot_a_id: String,
     slot_b_id: String,
     catalog: Option<Catalog>,
+    last_sandbox_config: Option<CustomModelConfig>,
 }
 
 impl UniverseSession {
@@ -151,6 +153,7 @@ impl UniverseSession {
         let program = EquationProgram::compile(EquationSource {
             hubble_expr: hubble_expr.map(str::to_string),
             distance_expr: distance_expr.map(str::to_string),
+            ..EquationSource::default()
         })
         .map_err(|err| err.i18n_key())?;
         let spec = ParameterSpec {
@@ -169,6 +172,7 @@ impl UniverseSession {
             vec![spec],
             program,
         );
+        self.last_sandbox_config = Some(model.to_config());
         let model_id = model.id().to_string();
         self.registry.register(Box::new(model));
         match slot {
@@ -177,6 +181,42 @@ impl UniverseSession {
             _ => return Err(ERR_INVALID_SLOT),
         }
         Ok(())
+    }
+
+    /// Compiles and registers a full [`CustomModelConfig`] JSON document and binds it to `slot`.
+    pub fn set_sandbox_config_json_key(
+        &mut self,
+        slot: &str,
+        config_json: &str,
+    ) -> Result<(), &'static str> {
+        if slot != SLOT_A && slot != SLOT_B {
+            return Err(ERR_INVALID_SLOT);
+        }
+        let model = CustomEquationModel::from_json(config_json).map_err(|err| err.i18n_key())?;
+        self.last_sandbox_config = Some(model.to_config());
+        let model_id = model.id().to_string();
+        self.registry.register(Box::new(model));
+        match slot {
+            SLOT_A => self.slot_a_id = model_id,
+            SLOT_B => self.slot_b_id = model_id,
+            _ => return Err(ERR_INVALID_SLOT),
+        }
+        Ok(())
+    }
+
+    /// Exports the latest Sandbox model configuration as JSON with live tuned parameter values.
+    pub fn export_sandbox_config_json_key(&self) -> Result<Option<String>, &'static str> {
+        let Some(mut cfg) = self.last_sandbox_config.clone() else {
+            return Ok(None);
+        };
+        if let Some(model) = self.registry.get(&cfg.id) {
+            for spec in &mut cfg.parameters {
+                if let Ok(val) = model.get_parameter(&spec.id) {
+                    spec.default_value = val;
+                }
+            }
+        }
+        cfg.to_json_pretty().map(Some).map_err(|err| err.i18n_key())
     }
 
     /// Reads declarative parameter specifications for the model bound to `slot`.
@@ -469,6 +509,7 @@ impl UniverseSession {
             slot_a_id: DEFAULT_MODEL_A_ID.to_string(),
             slot_b_id: DEFAULT_MODEL_B_ID.to_string(),
             catalog: None,
+            last_sandbox_config: None,
         }
     }
 
@@ -544,6 +585,22 @@ impl UniverseSession {
         h0: f64,
     ) -> Result<(), JsValue> {
         self.set_sandbox_model_key(slot, hubble_expr.as_deref(), distance_expr.as_deref(), h0)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Compiles and binds a full [`CustomModelConfig`] JSON document to `slot`.
+    pub fn set_sandbox_config_json(
+        &mut self,
+        slot: &str,
+        config_json: &str,
+    ) -> Result<(), JsValue> {
+        self.set_sandbox_config_json_key(slot, config_json)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Exports the latest Sandbox configuration JSON (including live parameter values).
+    pub fn get_sandbox_config_json(&self) -> Result<Option<String>, JsValue> {
+        self.export_sandbox_config_json_key()
             .map_err(JsValue::from_str)
     }
 

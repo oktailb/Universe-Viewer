@@ -1,16 +1,22 @@
 //! Sandbox engine: safe compilation and runtime evaluation of user-defined equations.
 //!
 //! Pure Rust recursive-descent parser and AST evaluator with zero external dependencies,
-//! enabling runtime overrides of $E(z) = H(z)/H_0$ or $d(z)$ without recompiling Rust/WASM.
+//! enabling runtime overrides of $E(z) = H(z)/H_0$, $d(z)$, observables ($d_L, d_A, t_L, V_C$),
+//! and 4D embedding coordinates $(x, y, z, t)$ without recompiling Rust/WASM.
 //!
 //! # Supported grammar
+//! - Sequential local bindings: `let name = expr; body`
+//! - Comparison operators (returning `1.0` or `0.0`): `<`, `<=`, `>`, `>=`, `==`, `!=`
 //! - Binary operators: `+`, `-`, `*`, `/`, `^` (right-associative power)
 //! - Unary operators: `+`, `-`
 //! - Parentheses: `(...)`
 //! - Built-in constants: `pi`, `e`
 //! - Built-in unary functions: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
-//!   `sinh`, `cosh`, `tanh`, `exp`, `ln`, `sqrt`, `abs`
-//! - Runtime variables supplied via `EvalContext` (e.g. `z`, `H0`, `c`, custom parameters)
+//!   `sinh`, `cosh`, `tanh`, `exp`, `ln`, `log10`, `sqrt`, `abs`, `floor`, `ceil`, `sign`
+//! - Built-in multi-argument functions: `min(a, b)`, `max(a, b)`, `clamp(x, lo, hi)`,
+//!   and short-circuiting conditional `if(cond, then_expr, else_expr)` (`cond > 0` selects `then_expr`)
+//! - Runtime variables supplied via `BTreeMap<String, f64>` (e.g. `z`, `d`, `ra`, `dec`, `mag`,
+//!   `H0`, `c`, and any custom model parameters)
 
 use std::collections::BTreeMap;
 
@@ -19,6 +25,10 @@ use thiserror::Error;
 
 /// Maximum AST nesting depth preventing stack overflow on untrusted expressions.
 const MAX_PARSE_DEPTH: usize = 64;
+/// Argument count expected by binary built-ins (`min`, `max`).
+const BINARY_FN_ARITY: usize = 2;
+/// Argument count expected by ternary built-ins (`clamp`, `if`).
+const TERNARY_FN_ARITY: usize = 3;
 
 /// Structured sandbox compilation/evaluation errors exposing stable English i18n keys.
 #[derive(Debug, Error)]
@@ -59,9 +69,35 @@ impl SandboxError {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EquationSource {
     /// Optional expression for the dimensionless Hubble function $E(z) = H(z)/H_0$.
+    #[serde(default)]
     pub hubble_expr: Option<String>,
-    /// Optional closed-form expression for distance $d(z)$ (in Mpc).
+    /// Optional closed-form expression for radial comoving distance $d(z)$ (in Mpc).
+    #[serde(default)]
     pub distance_expr: Option<String>,
+    /// Optional override for luminosity distance $d_L(z)$ (in Mpc; receives `d`, `z`, `c`, params).
+    #[serde(default)]
+    pub luminosity_distance_expr: Option<String>,
+    /// Optional override for angular diameter distance $d_A(z)$ (in Mpc; receives `d`, `z`, `c`, params).
+    #[serde(default)]
+    pub angular_diameter_distance_expr: Option<String>,
+    /// Optional override for lookback time $t_L(z)$ (in Gyr; receives `d`, `z`, `c`, params).
+    #[serde(default)]
+    pub lookback_time_expr: Option<String>,
+    /// Optional override for full-sky comoving volume $V_C(z)$ (in $\mathrm{Mpc}^3$; receives `d`, `z`, `c`, params).
+    #[serde(default)]
+    pub comoving_volume_expr: Option<String>,
+    /// Optional override for the 4D embedding $x$ coordinate (Mpc; receives `d`, `z`, `ra`, `dec`, `mag`, `c`, params).
+    #[serde(default)]
+    pub embed_x_expr: Option<String>,
+    /// Optional override for the 4D embedding $y$ coordinate (Mpc).
+    #[serde(default)]
+    pub embed_y_expr: Option<String>,
+    /// Optional override for the 4D embedding $z$ coordinate (Mpc).
+    #[serde(default)]
+    pub embed_z_expr: Option<String>,
+    /// Optional override for the 4D embedding $t$ coordinate (Mpc).
+    #[serde(default)]
+    pub embed_t_expr: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +112,12 @@ enum BinaryOp {
     Mul,
     Div,
     Pow,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,8 +133,12 @@ enum BuiltinFn {
     Tanh,
     Exp,
     Ln,
+    Log10,
     Sqrt,
     Abs,
+    Floor,
+    Ceil,
+    Sign,
 }
 
 impl BuiltinFn {
@@ -109,8 +155,12 @@ impl BuiltinFn {
             "tanh" => Some(Self::Tanh),
             "exp" => Some(Self::Exp),
             "ln" => Some(Self::Ln),
+            "log10" => Some(Self::Log10),
             "sqrt" => Some(Self::Sqrt),
             "abs" => Some(Self::Abs),
+            "floor" => Some(Self::Floor),
+            "ceil" => Some(Self::Ceil),
+            "sign" => Some(Self::Sign),
             _ => None,
         }
     }
@@ -128,8 +178,20 @@ impl BuiltinFn {
             Self::Tanh => x.tanh(),
             Self::Exp => x.exp(),
             Self::Ln => x.ln(),
+            Self::Log10 => x.log10(),
             Self::Sqrt => x.sqrt(),
             Self::Abs => x.abs(),
+            Self::Floor => x.floor(),
+            Self::Ceil => x.ceil(),
+            Self::Sign => {
+                if x > 0.0 {
+                    1.0
+                } else if x < 0.0 {
+                    -1.0
+                } else {
+                    0.0
+                }
+            }
         }
     }
 }
@@ -151,6 +213,23 @@ enum Expr {
         func: BuiltinFn,
         arg: Box<Expr>,
     },
+    Min(Box<Expr>, Box<Expr>),
+    Max(Box<Expr>, Box<Expr>),
+    Clamp(Box<Expr>, Box<Expr>, Box<Expr>),
+    If {
+        cond: Box<Expr>,
+        then_branch: Box<Expr>,
+        else_branch: Box<Expr>,
+    },
+    Let {
+        name: String,
+        value: Box<Expr>,
+        body: Box<Expr>,
+    },
+}
+
+fn bool_to_f64(flag: bool) -> f64 {
+    if flag { 1.0 } else { 0.0 }
 }
 
 impl Expr {
@@ -180,9 +259,43 @@ impl Expr {
                     BinaryOp::Mul => a * b,
                     BinaryOp::Div => a / b,
                     BinaryOp::Pow => a.powf(b),
+                    BinaryOp::Lt => bool_to_f64(a < b),
+                    BinaryOp::Le => bool_to_f64(a <= b),
+                    BinaryOp::Gt => bool_to_f64(a > b),
+                    BinaryOp::Ge => bool_to_f64(a >= b),
+                    BinaryOp::Eq => bool_to_f64(a == b),
+                    BinaryOp::Ne => bool_to_f64(a != b),
                 }
             }
             Self::Call { func, arg } => func.eval(arg.eval(vars)?),
+            Self::Min(a, b) => a.eval(vars)?.min(b.eval(vars)?),
+            Self::Max(a, b) => a.eval(vars)?.max(b.eval(vars)?),
+            Self::Clamp(x, lo, hi) => {
+                let xv = x.eval(vars)?;
+                let lov = lo.eval(vars)?;
+                let hiv = hi.eval(vars)?;
+                if lov > hiv {
+                    return Err(SandboxError::Eval("invalid_clamp_bounds".to_string()));
+                }
+                xv.clamp(lov, hiv)
+            }
+            Self::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                if cond.eval(vars)? > 0.0 {
+                    then_branch.eval(vars)?
+                } else {
+                    else_branch.eval(vars)?
+                }
+            }
+            Self::Let { name, value, body } => {
+                let bound = value.eval(vars)?;
+                let mut inner = vars.clone();
+                inner.insert(name.clone(), bound);
+                body.eval(&inner)?
+            }
         };
         if !value.is_finite() {
             return Err(SandboxError::Eval("non_finite".to_string()));
@@ -217,6 +330,10 @@ impl<'a> Parser<'a> {
         self.bytes.get(self.pos).copied()
     }
 
+    fn peek_next(&self, offset: usize) -> Option<u8> {
+        self.bytes.get(self.pos + offset).copied()
+    }
+
     fn enter(&mut self) -> Result<(), SandboxError> {
         if self.depth >= MAX_PARSE_DEPTH {
             return Err(SandboxError::Syntax("max_depth".to_string()));
@@ -230,12 +347,94 @@ impl<'a> Parser<'a> {
     }
 
     fn parse(mut self) -> Result<Expr, SandboxError> {
-        let expr = self.parse_add_sub()?;
+        let expr = self.parse_let_or_comparison()?;
         self.skip_ws();
         if self.pos < self.bytes.len() {
             return Err(SandboxError::Syntax("unexpected_trailing".to_string()));
         }
         Ok(expr)
+    }
+
+    fn starts_with_let_keyword(&mut self) -> bool {
+        self.skip_ws();
+        let rest = &self.bytes[self.pos..];
+        rest.starts_with(b"let") && rest.get(3).is_some_and(|b| b.is_ascii_whitespace())
+    }
+
+    fn parse_let_or_comparison(&mut self) -> Result<Expr, SandboxError> {
+        self.enter()?;
+        let res = if self.starts_with_let_keyword() {
+            self.pos += 3;
+            self.skip_ws();
+            let name = self.read_ident()?;
+            if self.peek() != Some(b'=') {
+                Err(SandboxError::Syntax("expected_equals".to_string()))
+            } else {
+                self.pos += 1;
+                let value = self.parse_comparison()?;
+                if self.peek() != Some(b';') {
+                    Err(SandboxError::Syntax("expected_semicolon".to_string()))
+                } else {
+                    self.pos += 1;
+                    let body = self.parse_let_or_comparison()?;
+                    Ok(Expr::Let {
+                        name,
+                        value: Box::new(value),
+                        body: Box::new(body),
+                    })
+                }
+            }
+        } else {
+            self.parse_comparison()
+        };
+        self.leave();
+        res
+    }
+
+    fn parse_comparison(&mut self) -> Result<Expr, SandboxError> {
+        let mut lhs = self.parse_add_sub()?;
+        loop {
+            self.skip_ws();
+            let op = match (self.bytes.get(self.pos), self.peek_next(1)) {
+                (Some(b'<'), Some(b'=')) => {
+                    self.pos += 2;
+                    Some(BinaryOp::Le)
+                }
+                (Some(b'>'), Some(b'=')) => {
+                    self.pos += 2;
+                    Some(BinaryOp::Ge)
+                }
+                (Some(b'='), Some(b'=')) => {
+                    self.pos += 2;
+                    Some(BinaryOp::Eq)
+                }
+                (Some(b'!'), Some(b'=')) => {
+                    self.pos += 2;
+                    Some(BinaryOp::Ne)
+                }
+                (Some(b'<'), _) => {
+                    self.pos += 1;
+                    Some(BinaryOp::Lt)
+                }
+                (Some(b'>'), _) => {
+                    self.pos += 1;
+                    Some(BinaryOp::Gt)
+                }
+                _ => None,
+            };
+            match op {
+                Some(op) => {
+                    let rhs = self.parse_add_sub()?;
+                    lhs = Expr::Binary {
+                        op,
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
+                    };
+                }
+                None => break,
+            }
+        }
+        Ok(lhs)
     }
 
     fn parse_add_sub(&mut self) -> Result<Expr, SandboxError> {
@@ -334,7 +533,7 @@ impl<'a> Parser<'a> {
         let res = match self.peek() {
             Some(b'(') => {
                 self.pos += 1;
-                let inner = self.parse_add_sub()?;
+                let inner = self.parse_let_or_comparison()?;
                 if self.peek() != Some(b')') {
                     Err(SandboxError::Syntax("unclosed_paren".to_string()))
                 } else {
@@ -388,33 +587,112 @@ impl<'a> Parser<'a> {
         Ok(Expr::Number(val))
     }
 
-    fn parse_ident_or_call(&mut self) -> Result<Expr, SandboxError> {
+    fn read_ident(&mut self) -> Result<String, SandboxError> {
         let start = self.pos;
+        if !matches!(
+            self.bytes.get(self.pos),
+            Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
+        ) {
+            return Err(SandboxError::Syntax("invalid_ident".to_string()));
+        }
         while matches!(
             self.bytes.get(self.pos),
             Some(b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')
         ) {
             self.pos += 1;
         }
-        let name = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| SandboxError::Syntax("invalid_ident".to_string()))?;
+        std::str::from_utf8(&self.bytes[start..self.pos])
+            .map(str::to_string)
+            .map_err(|_| SandboxError::Syntax("invalid_ident".to_string()))
+    }
 
-        if matches!(self.peek(), Some(b'(')) {
-            let func = BuiltinFn::from_name(name)
-                .ok_or_else(|| SandboxError::UnknownSymbol(name.to_string()))?;
+    fn parse_args(&mut self) -> Result<Vec<Expr>, SandboxError> {
+        // Assumes opening '(' has already been matched via `peek()`.
+        self.pos += 1;
+        let mut args = Vec::new();
+        if self.peek() == Some(b')') {
             self.pos += 1;
-            let arg = self.parse_add_sub()?;
-            if self.peek() != Some(b')') {
-                return Err(SandboxError::Syntax("unclosed_call".to_string()));
-            }
-            self.pos += 1;
-            Ok(Expr::Call {
-                func,
-                arg: Box::new(arg),
-            })
-        } else {
-            Ok(Expr::Var(name.to_string()))
+            return Ok(args);
         }
+        loop {
+            args.push(self.parse_let_or_comparison()?);
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b')') => {
+                    self.pos += 1;
+                    break;
+                }
+                _ => return Err(SandboxError::Syntax("unclosed_call".to_string())),
+            }
+        }
+        Ok(args)
+    }
+
+    fn parse_ident_or_call(&mut self) -> Result<Expr, SandboxError> {
+        let name = self.read_ident()?;
+        if !matches!(self.peek(), Some(b'(')) {
+            return Ok(Expr::Var(name));
+        }
+
+        let mut args = self.parse_args()?;
+        match name.as_str() {
+            "min" => {
+                if args.len() != BINARY_FN_ARITY {
+                    return Err(SandboxError::Syntax("invalid_arity".to_string()));
+                }
+                let b = args.pop().expect("arity verified");
+                let a = args.pop().expect("arity verified");
+                Ok(Expr::Min(Box::new(a), Box::new(b)))
+            }
+            "max" => {
+                if args.len() != BINARY_FN_ARITY {
+                    return Err(SandboxError::Syntax("invalid_arity".to_string()));
+                }
+                let b = args.pop().expect("arity verified");
+                let a = args.pop().expect("arity verified");
+                Ok(Expr::Max(Box::new(a), Box::new(b)))
+            }
+            "clamp" => {
+                if args.len() != TERNARY_FN_ARITY {
+                    return Err(SandboxError::Syntax("invalid_arity".to_string()));
+                }
+                let hi = args.pop().expect("arity verified");
+                let lo = args.pop().expect("arity verified");
+                let x = args.pop().expect("arity verified");
+                Ok(Expr::Clamp(Box::new(x), Box::new(lo), Box::new(hi)))
+            }
+            "if" => {
+                if args.len() != TERNARY_FN_ARITY {
+                    return Err(SandboxError::Syntax("invalid_arity".to_string()));
+                }
+                let else_branch = args.pop().expect("arity verified");
+                let then_branch = args.pop().expect("arity verified");
+                let cond = args.pop().expect("arity verified");
+                Ok(Expr::If {
+                    cond: Box::new(cond),
+                    then_branch: Box::new(then_branch),
+                    else_branch: Box::new(else_branch),
+                })
+            }
+            other => {
+                let func = BuiltinFn::from_name(other)
+                    .ok_or_else(|| SandboxError::UnknownSymbol(other.to_string()))?;
+                if args.len() != 1 {
+                    return Err(SandboxError::Syntax("invalid_arity".to_string()));
+                }
+                Ok(Expr::Call {
+                    func,
+                    arg: Box::new(args.pop().expect("arity verified")),
+                })
+            }
+        }
+    }
+}
+
+fn compile_optional(src: Option<&str>) -> Result<Option<Expr>, SandboxError> {
+    match src.map(str::trim) {
+        Some(s) if !s.is_empty() => Parser::new(s).parse().map(Some),
+        _ => Ok(None),
     }
 }
 
@@ -424,26 +702,53 @@ pub struct EquationProgram {
     source: EquationSource,
     hubble_ast: Option<Expr>,
     distance_ast: Option<Expr>,
+    luminosity_distance_ast: Option<Expr>,
+    angular_diameter_distance_ast: Option<Expr>,
+    lookback_time_ast: Option<Expr>,
+    comoving_volume_ast: Option<Expr>,
+    embed_x_ast: Option<Expr>,
+    embed_y_ast: Option<Expr>,
+    embed_z_ast: Option<Expr>,
+    embed_t_ast: Option<Expr>,
 }
 
 impl EquationProgram {
     /// Compiles user-provided equations into an executable AST.
+    ///
+    /// Requires at least one of `hubble_expr`, `distance_expr`, or any `embed_{x,y,z,t}_expr`.
     pub fn compile(source: EquationSource) -> Result<Self, SandboxError> {
-        let hubble_ast = match source.hubble_expr.as_deref().map(str::trim) {
-            Some(s) if !s.is_empty() => Some(Parser::new(s).parse()?),
-            _ => None,
-        };
-        let distance_ast = match source.distance_expr.as_deref().map(str::trim) {
-            Some(s) if !s.is_empty() => Some(Parser::new(s).parse()?),
-            _ => None,
-        };
-        if hubble_ast.is_none() && distance_ast.is_none() {
+        let hubble_ast = compile_optional(source.hubble_expr.as_deref())?;
+        let distance_ast = compile_optional(source.distance_expr.as_deref())?;
+        let luminosity_distance_ast = compile_optional(source.luminosity_distance_expr.as_deref())?;
+        let angular_diameter_distance_ast =
+            compile_optional(source.angular_diameter_distance_expr.as_deref())?;
+        let lookback_time_ast = compile_optional(source.lookback_time_expr.as_deref())?;
+        let comoving_volume_ast = compile_optional(source.comoving_volume_expr.as_deref())?;
+        let embed_x_ast = compile_optional(source.embed_x_expr.as_deref())?;
+        let embed_y_ast = compile_optional(source.embed_y_expr.as_deref())?;
+        let embed_z_ast = compile_optional(source.embed_z_expr.as_deref())?;
+        let embed_t_ast = compile_optional(source.embed_t_expr.as_deref())?;
+
+        let has_any_embed = embed_x_ast.is_some()
+            || embed_y_ast.is_some()
+            || embed_z_ast.is_some()
+            || embed_t_ast.is_some();
+
+        if hubble_ast.is_none() && distance_ast.is_none() && !has_any_embed {
             return Err(SandboxError::Syntax("empty_expression".to_string()));
         }
         Ok(Self {
             source,
             hubble_ast,
             distance_ast,
+            luminosity_distance_ast,
+            angular_diameter_distance_ast,
+            lookback_time_ast,
+            comoving_volume_ast,
+            embed_x_ast,
+            embed_y_ast,
+            embed_z_ast,
+            embed_t_ast,
         })
     }
 
@@ -452,19 +757,90 @@ impl EquationProgram {
         &self.source
     }
 
+    /// Returns `true` if a custom $E(z)$ expression is compiled.
+    pub fn has_hubble(&self) -> bool {
+        self.hubble_ast.is_some()
+    }
+
+    /// Returns `true` if a direct $d(z)$ expression is compiled.
+    pub fn has_distance(&self) -> bool {
+        self.distance_ast.is_some()
+    }
+
+    /// Returns `true` if at least one 4D embedding axis override is compiled.
+    pub fn has_any_embed(&self) -> bool {
+        self.embed_x_ast.is_some()
+            || self.embed_y_ast.is_some()
+            || self.embed_z_ast.is_some()
+            || self.embed_t_ast.is_some()
+    }
+
     /// Evaluates the compiled $E(z)$ expression if present.
     pub fn eval_hubble(&self, vars: &BTreeMap<String, f64>) -> Result<Option<f64>, SandboxError> {
-        match &self.hubble_ast {
-            Some(ast) => ast.eval(vars).map(Some),
-            None => Ok(None),
-        }
+        eval_opt(&self.hubble_ast, vars)
     }
 
     /// Evaluates the compiled $d(z)$ expression if present.
     pub fn eval_distance(&self, vars: &BTreeMap<String, f64>) -> Result<Option<f64>, SandboxError> {
-        match &self.distance_ast {
-            Some(ast) => ast.eval(vars).map(Some),
-            None => Ok(None),
-        }
+        eval_opt(&self.distance_ast, vars)
+    }
+
+    /// Evaluates the compiled $d_L(z)$ override expression if present.
+    pub fn eval_luminosity_distance(
+        &self,
+        vars: &BTreeMap<String, f64>,
+    ) -> Result<Option<f64>, SandboxError> {
+        eval_opt(&self.luminosity_distance_ast, vars)
+    }
+
+    /// Evaluates the compiled $d_A(z)$ override expression if present.
+    pub fn eval_angular_diameter_distance(
+        &self,
+        vars: &BTreeMap<String, f64>,
+    ) -> Result<Option<f64>, SandboxError> {
+        eval_opt(&self.angular_diameter_distance_ast, vars)
+    }
+
+    /// Evaluates the compiled $t_L(z)$ override expression if present.
+    pub fn eval_lookback_time(
+        &self,
+        vars: &BTreeMap<String, f64>,
+    ) -> Result<Option<f64>, SandboxError> {
+        eval_opt(&self.lookback_time_ast, vars)
+    }
+
+    /// Evaluates the compiled $V_C(z)$ override expression if present.
+    pub fn eval_comoving_volume(
+        &self,
+        vars: &BTreeMap<String, f64>,
+    ) -> Result<Option<f64>, SandboxError> {
+        eval_opt(&self.comoving_volume_ast, vars)
+    }
+
+    /// Evaluates the compiled 4D embedding $x$ override if present.
+    pub fn eval_embed_x(&self, vars: &BTreeMap<String, f64>) -> Result<Option<f64>, SandboxError> {
+        eval_opt(&self.embed_x_ast, vars)
+    }
+
+    /// Evaluates the compiled 4D embedding $y$ override if present.
+    pub fn eval_embed_y(&self, vars: &BTreeMap<String, f64>) -> Result<Option<f64>, SandboxError> {
+        eval_opt(&self.embed_y_ast, vars)
+    }
+
+    /// Evaluates the compiled 4D embedding $z$ override if present.
+    pub fn eval_embed_z(&self, vars: &BTreeMap<String, f64>) -> Result<Option<f64>, SandboxError> {
+        eval_opt(&self.embed_z_ast, vars)
+    }
+
+    /// Evaluates the compiled 4D embedding $t$ override if present.
+    pub fn eval_embed_t(&self, vars: &BTreeMap<String, f64>) -> Result<Option<f64>, SandboxError> {
+        eval_opt(&self.embed_t_ast, vars)
+    }
+}
+
+fn eval_opt(ast: &Option<Expr>, vars: &BTreeMap<String, f64>) -> Result<Option<f64>, SandboxError> {
+    match ast {
+        Some(expr) => expr.eval(vars).map(Some),
+        None => Ok(None),
     }
 }

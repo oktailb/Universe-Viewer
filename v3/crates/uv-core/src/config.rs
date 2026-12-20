@@ -256,6 +256,30 @@ pub struct CustomModelConfig {
     /// Optional closed-form expression for radial comoving distance $d(z)$, in Mpc.
     #[serde(default)]
     pub distance_expr: Option<String>,
+    /// Optional override for luminosity distance $d_L(z)$, in Mpc.
+    #[serde(default)]
+    pub luminosity_distance_expr: Option<String>,
+    /// Optional override for angular diameter distance $d_A(z)$, in Mpc.
+    #[serde(default)]
+    pub angular_diameter_distance_expr: Option<String>,
+    /// Optional override for lookback time $t_L(z)$, in Gyr.
+    #[serde(default)]
+    pub lookback_time_expr: Option<String>,
+    /// Optional override for full-sky comoving volume $V_C(z)$, in $\mathrm{Mpc}^3$.
+    #[serde(default)]
+    pub comoving_volume_expr: Option<String>,
+    /// Optional override for the 4D embedding $x$ coordinate, in Mpc.
+    #[serde(default)]
+    pub embed_x_expr: Option<String>,
+    /// Optional override for the 4D embedding $y$ coordinate, in Mpc.
+    #[serde(default)]
+    pub embed_y_expr: Option<String>,
+    /// Optional override for the 4D embedding $z$ coordinate, in Mpc.
+    #[serde(default)]
+    pub embed_z_expr: Option<String>,
+    /// Optional override for the 4D embedding $t$ coordinate, in Mpc.
+    #[serde(default)]
+    pub embed_t_expr: Option<String>,
     /// Optional quadrature override (defaults to `v3/config/numerics.json`).
     #[serde(default)]
     pub quadrature: Option<QuadratureConfig>,
@@ -277,6 +301,13 @@ impl CustomModelConfig {
         })?;
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// Serializes this [`CustomModelConfig`] as human-readable JSON for export and sharing.
+    pub fn to_json_pretty(&self) -> Result<String, ModelError> {
+        serde_json::to_string_pretty(self).map_err(|err| {
+            ModelError::invalid_config("error.config.parse", vec![("detail", err.to_string())])
+        })
     }
 
     /// Validates signature, curvature sign, expression presence, optional numerics/constants, and parameters.
@@ -329,15 +360,15 @@ impl CustomModelConfig {
                 ));
             }
         }
-        let has_hubble = self
-            .hubble_expr
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-        let has_distance = self
-            .distance_expr
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-        if !has_hubble && !has_distance {
+        let is_present =
+            |expr: &Option<String>| expr.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_any_primary = is_present(&self.hubble_expr)
+            || is_present(&self.distance_expr)
+            || is_present(&self.embed_x_expr)
+            || is_present(&self.embed_y_expr)
+            || is_present(&self.embed_z_expr)
+            || is_present(&self.embed_t_expr);
+        if !has_any_primary {
             return Err(ModelError::invalid_config(
                 "error.config.invalid_value",
                 vec![

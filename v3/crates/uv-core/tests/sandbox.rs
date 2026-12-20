@@ -41,6 +41,7 @@ fn eval_expr(expr: &str, vars: &[(&str, f64)]) -> f64 {
     let program = EquationProgram::compile(EquationSource {
         hubble_expr: Some(expr.to_string()),
         distance_expr: None,
+        ..EquationSource::default()
     })
     .unwrap_or_else(|e| panic!("failed to compile `{expr}`: {:?}", e));
     assert_eq!(program.source().hubble_expr.as_deref(), Some(expr));
@@ -125,6 +126,7 @@ fn parser_and_evaluator_reject_invalid_expressions_with_i18n_keys() {
     let ws_only = EquationProgram::compile(EquationSource {
         hubble_expr: Some("   ".to_string()),
         distance_expr: Some("\t".to_string()),
+        ..EquationSource::default()
     })
     .unwrap_err();
     assert_eq!(ws_only.i18n_key(), "error.sandbox.syntax");
@@ -133,6 +135,7 @@ fn parser_and_evaluator_reject_invalid_expressions_with_i18n_keys() {
         let err = EquationProgram::compile(EquationSource {
             hubble_expr: Some(bad.to_string()),
             distance_expr: None,
+            ..EquationSource::default()
         })
         .unwrap_err();
         let expected = if bad == "foo(1)" {
@@ -151,6 +154,7 @@ fn parser_and_evaluator_reject_invalid_expressions_with_i18n_keys() {
     let err = EquationProgram::compile(EquationSource {
         hubble_expr: Some(deep),
         distance_expr: None,
+        ..EquationSource::default()
     })
     .unwrap_err();
     assert_eq!(err.i18n_key(), "error.sandbox.syntax");
@@ -158,6 +162,7 @@ fn parser_and_evaluator_reject_invalid_expressions_with_i18n_keys() {
     let prog_var = EquationProgram::compile(EquationSource {
         hubble_expr: Some("unknown_var + 1".to_string()),
         distance_expr: None,
+        ..EquationSource::default()
     })
     .unwrap();
     let err = prog_var.eval_hubble(&BTreeMap::new()).unwrap_err();
@@ -169,6 +174,7 @@ fn parser_and_evaluator_reject_invalid_expressions_with_i18n_keys() {
         let prog = EquationProgram::compile(EquationSource {
             hubble_expr: None,
             distance_expr: Some(non_finite.to_string()),
+            ..EquationSource::default()
         })
         .unwrap();
         let err = prog.eval_distance(&BTreeMap::new()).unwrap_err();
@@ -183,6 +189,7 @@ fn parser_and_evaluator_reject_invalid_expressions_with_i18n_keys() {
     let overflow_lit = EquationProgram::compile(EquationSource {
         hubble_expr: Some("1e400".to_string()),
         distance_expr: None,
+        ..EquationSource::default()
     })
     .unwrap_err();
     assert_eq!(overflow_lit.i18n_key(), "error.sandbox.eval");
@@ -356,6 +363,7 @@ fn direct_distance_expression_matches_tired_light_and_supports_runtime_updates()
     let program = EquationProgram::compile(EquationSource {
         hubble_expr: None,
         distance_expr: Some("(c / H0) * ln(1 + z)".to_string()),
+        ..EquationSource::default()
     })
     .unwrap();
     let mut custom = CustomEquationModel::from_program(
@@ -605,6 +613,7 @@ fn sandbox_mutation_hardening_parser_and_custom_model_edges() {
     let only_dist = EquationProgram::compile(EquationSource {
         hubble_expr: Some("   ".to_string()),
         distance_expr: Some("10 * z".to_string()),
+        ..EquationSource::default()
     })
     .unwrap();
     let mut vars = BTreeMap::new();
@@ -615,6 +624,7 @@ fn sandbox_mutation_hardening_parser_and_custom_model_edges() {
     let only_hubble = EquationProgram::compile(EquationSource {
         hubble_expr: Some("1 + z".to_string()),
         distance_expr: Some("  ".to_string()),
+        ..EquationSource::default()
     })
     .unwrap();
     assert!(only_hubble.eval_distance(&vars).unwrap().is_none());
@@ -648,6 +658,7 @@ fn sandbox_mutation_hardening_parser_and_custom_model_edges() {
         EquationProgram::compile(EquationSource {
             hubble_expr: Some("1 + z".to_string()),
             distance_expr: None,
+            ..EquationSource::default()
         })
         .unwrap(),
     );
@@ -773,6 +784,7 @@ fn sandbox_mutation_hardening_parser_and_custom_model_edges() {
         EquationProgram::compile(EquationSource {
             hubble_expr: Some("0".to_string()),
             distance_expr: None,
+            ..EquationSource::default()
         })
         .unwrap(),
     );
@@ -788,6 +800,7 @@ fn sandbox_mutation_hardening_parser_and_custom_model_edges() {
         EquationProgram::compile(EquationSource {
             hubble_expr: None,
             distance_expr: Some("-5".to_string()),
+            ..EquationSource::default()
         })
         .unwrap(),
     );
@@ -803,6 +816,7 @@ fn sandbox_mutation_hardening_parser_and_custom_model_edges() {
         EquationProgram::compile(EquationSource {
             hubble_expr: None,
             distance_expr: Some("0".to_string()),
+            ..EquationSource::default()
         })
         .unwrap(),
     );
@@ -810,4 +824,337 @@ fn sandbox_mutation_hardening_parser_and_custom_model_edges() {
         zero_dist.observables_at(0.0).unwrap().comoving_distance_mpc,
         Some(0.0)
     );
+}
+
+#[test]
+fn extended_grammar_supports_let_comparisons_conditionals_and_multiarg_builtins() {
+    // Unary extensions.
+    assert!((eval_expr("log10(1000)", &[]) - 3.0).abs() < EXPR_ABS_TOL);
+    assert!((eval_expr("floor(2.9)", &[]) - 2.0).abs() < EXPR_ABS_TOL);
+    assert!((eval_expr("ceil(2.1)", &[]) - 3.0).abs() < EXPR_ABS_TOL);
+    assert!((eval_expr("sign(4.2)", &[]) - 1.0).abs() < EXPR_ABS_TOL);
+    assert!((eval_expr("sign(-4.2)", &[]) - (-1.0)).abs() < EXPR_ABS_TOL);
+    assert!((eval_expr("sign(0)", &[]) - 0.0).abs() < EXPR_ABS_TOL);
+
+    // Comparisons.
+    assert_eq!(eval_expr("1 < 2", &[]), 1.0);
+    assert_eq!(eval_expr("2 < 2", &[]), 0.0);
+    assert_eq!(eval_expr("2 <= 2", &[]), 1.0);
+    assert_eq!(eval_expr("3 <= 2", &[]), 0.0);
+    assert_eq!(eval_expr("3 > 2", &[]), 1.0);
+    assert_eq!(eval_expr("2 > 2", &[]), 0.0);
+    assert_eq!(eval_expr("2 >= 2", &[]), 1.0);
+    assert_eq!(eval_expr("1 >= 2", &[]), 0.0);
+    assert_eq!(eval_expr("2 == 2", &[]), 1.0);
+    assert_eq!(eval_expr("2 == 3", &[]), 0.0);
+    assert_eq!(eval_expr("2 != 3", &[]), 1.0);
+    assert_eq!(eval_expr("2 != 2", &[]), 0.0);
+
+    // Multi-arg builtins.
+    assert!((eval_expr("min(3, -1)", &[]) - (-1.0)).abs() < EXPR_ABS_TOL);
+    assert!((eval_expr("max(3, -1)", &[]) - 3.0).abs() < EXPR_ABS_TOL);
+    assert!((eval_expr("clamp(10, 0, 5)", &[]) - 5.0).abs() < EXPR_ABS_TOL);
+    assert!((eval_expr("clamp(-2, 0, 5)", &[]) - 0.0).abs() < EXPR_ABS_TOL);
+    assert!((eval_expr("clamp(3, 0, 5)", &[]) - 3.0).abs() < EXPR_ABS_TOL);
+
+    // Short-circuiting `if` must not evaluate the untaken branch (ln(0) would fail).
+    assert!((eval_expr("if(z > 0, ln(z), 0)", &[("z", 0.0)]) - 0.0).abs() < EXPR_ABS_TOL);
+    assert!((eval_expr("if(z > 0, ln(z), 0)", &[("z", 2.0)]) - 2.0_f64.ln()).abs() < EXPR_ABS_TOL);
+
+    // Sequential `let` bindings, scoping, and identifier starting with `let`.
+    assert!(
+        (eval_expr("let a = z + 1; let b = a * a; b + 2", &[("z", 2.0)]) - 11.0).abs()
+            < EXPR_ABS_TOL
+    );
+    assert!((eval_expr("letter + 1", &[("letter", 4.0)]) - 5.0).abs() < EXPR_ABS_TOL);
+    assert!((eval_expr("sin(let t = 0.5; t * 2)", &[]) - 1.0_f64.sin()).abs() < EXPR_ABS_TOL);
+
+    // Invalid clamp bounds and syntax/arity errors.
+    let bad_clamp = EquationProgram::compile(EquationSource {
+        hubble_expr: Some("clamp(1, 5, 2)".to_string()),
+        ..EquationSource::default()
+    })
+    .unwrap();
+    assert_eq!(
+        bad_clamp
+            .eval_hubble(&BTreeMap::new())
+            .unwrap_err()
+            .i18n_key(),
+        "error.sandbox.eval"
+    );
+
+    for bad in [
+        "min(1)",
+        "max(1, 2, 3)",
+        "clamp(1, 2)",
+        "if(1, 2)",
+        "sin()",
+        "sin(1, 2)",
+        "let 1 = 2; 3",
+        "let a 2; 3",
+        "let a = 2 3",
+        "min(1 2)",
+    ] {
+        let err = EquationProgram::compile(EquationSource {
+            hubble_expr: Some(bad.to_string()),
+            ..EquationSource::default()
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.i18n_key(),
+            "error.sandbox.syntax",
+            "expected syntax err for `{bad}`"
+        );
+    }
+}
+
+#[test]
+fn observable_overrides_reproduce_exact_non_etherington_tired_light_and_custom_vc_tl() {
+    let custom_cfg = CustomModelConfig {
+        id: "sandbox_custom".to_string(),
+        name_key: "model.sandbox.name".to_string(),
+        description_key: "model.sandbox.description".to_string(),
+        signature: "flat".to_string(),
+        curvature_ok0: None,
+        hubble_expr: None,
+        distance_expr: Some("(c / H0) * ln(1 + z)".to_string()),
+        luminosity_distance_expr: Some("sqrt(1 + z) * d".to_string()),
+        angular_diameter_distance_expr: Some("d".to_string()),
+        lookback_time_expr: Some("2.5 * z".to_string()),
+        comoving_volume_expr: Some("(4 / 3) * pi * d^3".to_string()),
+        embed_x_expr: None,
+        embed_y_expr: None,
+        embed_z_expr: None,
+        embed_t_expr: None,
+        quadrature: None,
+        small_chi_taylor_threshold: None,
+        constants: None,
+        parameters: vec![h0_spec()],
+    };
+    let model = CustomEquationModel::from_config(custom_cfg).unwrap();
+    let mut tl = TiredLightModel::new();
+    tl.set_parameter("H0", TEST_H0).unwrap();
+
+    let obs_c = model.observables_at(TEST_Z).unwrap();
+    let obs_tl = tl.observables_at(TEST_Z).unwrap();
+    assert_rel_close(
+        obs_c.comoving_distance_mpc.unwrap(),
+        obs_tl.comoving_distance_mpc.unwrap(),
+        ANALYTICAL_REL_TOL,
+        "exact TL d_C",
+    );
+    assert_rel_close(
+        obs_c.luminosity_distance_mpc.unwrap(),
+        obs_tl.luminosity_distance_mpc.unwrap(),
+        ANALYTICAL_REL_TOL,
+        "exact TL d_L (breaks Etherington)",
+    );
+    assert_rel_close(
+        obs_c.angular_diameter_distance_mpc.unwrap(),
+        obs_tl.angular_diameter_distance_mpc.unwrap(),
+        ANALYTICAL_REL_TOL,
+        "exact TL d_A (breaks Etherington)",
+    );
+    assert_rel_close(
+        obs_c.comoving_volume_mpc3.unwrap(),
+        obs_tl.comoving_volume_mpc3.unwrap(),
+        ANALYTICAL_REL_TOL,
+        "exact TL V_C",
+    );
+    assert_rel_close(
+        obs_c.lookback_time_gyr.unwrap(),
+        2.5 * TEST_Z,
+        ANALYTICAL_REL_TOL,
+        "custom t_L",
+    );
+
+    // Negative observable overrides must return InvalidDomain.
+    for (dl, da, vc) in [
+        (Some("-1"), None, None),
+        (None, Some("-1"), None),
+        (None, None, Some("-1")),
+    ] {
+        let bad = CustomEquationModel::from_program(
+            "model.sandbox.name".to_string(),
+            MetricSignature::Flat3D,
+            vec![h0_spec()],
+            EquationProgram::compile(EquationSource {
+                distance_expr: Some("10 * z".to_string()),
+                luminosity_distance_expr: dl.map(str::to_string),
+                angular_diameter_distance_expr: da.map(str::to_string),
+                comoving_volume_expr: vc.map(str::to_string),
+                ..EquationSource::default()
+            })
+            .unwrap(),
+        );
+        assert_eq!(
+            bad.observables_at(1.0).unwrap_err().i18n_key(),
+            "error.model.invalid_domain"
+        );
+    }
+}
+
+#[test]
+fn free_4d_embedding_overrides_and_json_roundtrip() {
+    let mut cfg = CustomModelConfig {
+        id: "sandbox_custom".to_string(),
+        name_key: "model.sandbox.name".to_string(),
+        description_key: "model.sandbox.description".to_string(),
+        signature: "flat".to_string(),
+        curvature_ok0: None,
+        hubble_expr: Some("(1 + z)^n".to_string()),
+        distance_expr: None,
+        luminosity_distance_expr: None,
+        angular_diameter_distance_expr: None,
+        lookback_time_expr: None,
+        comoving_volume_expr: None,
+        embed_x_expr: None,
+        embed_y_expr: None,
+        embed_z_expr: None,
+        embed_t_expr: Some("alpha * d * (1 + mag * 0.1)".to_string()),
+        quadrature: None,
+        small_chi_taylor_threshold: None,
+        constants: None,
+        parameters: vec![
+            h0_spec(),
+            ParameterSpec {
+                id: "n".to_string(),
+                label: "n".to_string(),
+                symbol: "n".to_string(),
+                unit: None,
+                default_value: 1.5,
+                min: 0.1,
+                max: 4.0,
+                step: 0.05,
+            },
+            ParameterSpec {
+                id: "alpha".to_string(),
+                label: "alpha".to_string(),
+                symbol: "α".to_string(),
+                unit: None,
+                default_value: 0.5,
+                min: -2.0,
+                max: 2.0,
+                step: 0.05,
+            },
+        ],
+    };
+    let mut model = CustomEquationModel::from_config(cfg.clone()).unwrap();
+    let obj = CatalogObject {
+        id: None,
+        ra_rad: TEST_RA_RAD,
+        dec_rad: TEST_DEC_RAD,
+        redshift: TEST_Z,
+        magnitude: Some(2.0),
+    };
+    let d_c = model
+        .observables_at(TEST_Z)
+        .unwrap()
+        .comoving_distance_mpc
+        .unwrap();
+    let p = model.embed_object(&obj).unwrap();
+    // x, y, z stay at the base flat embedding while t is overridden.
+    assert_rel_close(
+        p.x,
+        d_c * TEST_DEC_RAD.cos() * TEST_RA_RAD.cos(),
+        ANALYTICAL_REL_TOL,
+        "base x",
+    );
+    assert_rel_close(
+        p.t,
+        0.5 * d_c * 1.2,
+        ANALYTICAL_REL_TOL,
+        "custom t with mag",
+    );
+
+    // Mutate custom parameter and round-trip via to_config() / JSON.
+    model.set_parameter("alpha", 1.25).unwrap();
+    let json = model.to_config().to_json_pretty().unwrap();
+    let reloaded = CustomEquationModel::from_json(&json).unwrap();
+    assert_eq!(reloaded.get_parameter("alpha").unwrap(), 1.25);
+
+    // Embed-only model (no hubble_expr, no distance_expr).
+    cfg.hubble_expr = None;
+    cfg.embed_x_expr = Some("ra * 100".to_string());
+    cfg.embed_y_expr = Some("dec * 100".to_string());
+    cfg.embed_z_expr = Some("z * 1000".to_string());
+    cfg.embed_t_expr = Some("mag".to_string());
+    let embed_only = CustomEquationModel::from_config(cfg).unwrap();
+    let q = embed_only.embed_object(&obj).unwrap();
+    assert_rel_close(q.x, TEST_RA_RAD * 100.0, ANALYTICAL_REL_TOL, "embed-only x");
+    assert_rel_close(
+        q.y,
+        TEST_DEC_RAD * 100.0,
+        ANALYTICAL_REL_TOL,
+        "embed-only y",
+    );
+    assert_rel_close(q.z, TEST_Z * 1000.0, ANALYTICAL_REL_TOL, "embed-only z");
+    assert_rel_close(q.t, 2.0, ANALYTICAL_REL_TOL, "embed-only t");
+    assert_eq!(
+        embed_only
+            .observables_at(TEST_Z)
+            .unwrap()
+            .comoving_distance_mpc,
+        Some(0.0)
+    );
+}
+
+#[test]
+fn sandbox_extended_mutation_hardening() {
+    // 1. Clamp with equal lower and upper bounds is valid.
+    assert!((eval_expr("clamp(5, 3, 3)", &[]) - 3.0).abs() < EXPR_ABS_TOL);
+
+    // 2. Multi-char comparisons at pos != 2 (kills `pos += 2` -> `pos *= 2`).
+    assert_eq!(eval_expr("10 <= 20", &[]), 1.0);
+    assert_eq!(eval_expr("10 >= 20", &[]), 0.0);
+    assert_eq!(eval_expr("10 == 10", &[]), 1.0);
+    assert_eq!(eval_expr("10 != 20", &[]), 1.0);
+
+    // 3. Single-axis embed-only programs exercise every branch of `has_any_embed` / `has_distance`.
+    for (x, y, z, t) in [
+        (Some("1"), None, None, None),
+        (None, Some("1"), None, None),
+        (None, None, Some("1"), None),
+        (None, None, None, Some("1")),
+    ] {
+        let prog = EquationProgram::compile(EquationSource {
+            embed_x_expr: x.map(str::to_string),
+            embed_y_expr: y.map(str::to_string),
+            embed_z_expr: z.map(str::to_string),
+            embed_t_expr: t.map(str::to_string),
+            ..EquationSource::default()
+        })
+        .unwrap();
+        assert!(prog.has_any_embed());
+        assert!(!prog.has_hubble());
+        assert!(!prog.has_distance());
+    }
+
+    let dist_only = EquationProgram::compile(EquationSource {
+        distance_expr: Some("10 * z".to_string()),
+        ..EquationSource::default()
+    })
+    .unwrap();
+    assert!(dist_only.has_distance());
+    assert!(!dist_only.has_hubble());
+    assert!(!dist_only.has_any_embed());
+
+    // 4. Zero values for custom d_L, d_A, V_C overrides are valid (>= 0).
+    let zero_obs = CustomEquationModel::from_program(
+        "model.sandbox.name".to_string(),
+        MetricSignature::Flat3D,
+        vec![h0_spec()],
+        EquationProgram::compile(EquationSource {
+            distance_expr: Some("0".to_string()),
+            luminosity_distance_expr: Some("0".to_string()),
+            angular_diameter_distance_expr: Some("0".to_string()),
+            comoving_volume_expr: Some("0".to_string()),
+            ..EquationSource::default()
+        })
+        .unwrap(),
+    );
+    let obs = zero_obs.observables_at(0.0).unwrap();
+    assert_eq!(obs.luminosity_distance_mpc, Some(0.0));
+    assert_eq!(obs.angular_diameter_distance_mpc, Some(0.0));
+    assert_eq!(obs.comoving_volume_mpc3, Some(0.0));
 }

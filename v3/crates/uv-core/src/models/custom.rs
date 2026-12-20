@@ -47,6 +47,14 @@ pub const SANDBOX_MODEL_ID: &str = "sandbox_custom";
 const PARAM_H0: &str = "H0";
 /// Redshift variable name bound in equation evaluation contexts.
 const VAR_REDSHIFT: &str = "z";
+/// Comoving distance variable name bound in observable & embedding contexts (Mpc).
+const VAR_DISTANCE: &str = "d";
+/// Right ascension variable name bound in 4D embedding contexts (rad).
+const VAR_RA: &str = "ra";
+/// Declination variable name bound in 4D embedding contexts (rad).
+const VAR_DEC: &str = "dec";
+/// Apparent magnitude variable name bound in 4D embedding contexts (defaults to 0 when absent).
+const VAR_MAG: &str = "mag";
 /// Speed-of-light variable name bound in equation evaluation contexts (km/s).
 const VAR_SPEED_OF_LIGHT: &str = "c";
 
@@ -151,6 +159,14 @@ impl CustomEquationModel {
         let program = EquationProgram::compile(EquationSource {
             hubble_expr: config.hubble_expr,
             distance_expr: config.distance_expr,
+            luminosity_distance_expr: config.luminosity_distance_expr,
+            angular_diameter_distance_expr: config.angular_diameter_distance_expr,
+            lookback_time_expr: config.lookback_time_expr,
+            comoving_volume_expr: config.comoving_volume_expr,
+            embed_x_expr: config.embed_x_expr,
+            embed_y_expr: config.embed_y_expr,
+            embed_z_expr: config.embed_z_expr,
+            embed_t_expr: config.embed_t_expr,
         })
         .map_err(map_sandbox_error)?;
         let values = config
@@ -216,6 +232,52 @@ impl CustomEquationModel {
         Ok(())
     }
 
+    /// Exports the live model (including updated parameter values) as a [`CustomModelConfig`].
+    pub fn to_config(&self) -> CustomModelConfig {
+        let signature = match self.signature {
+            MetricSignature::Flat3D => "flat",
+            MetricSignature::Euclidean4D => "closed",
+            MetricSignature::Minkowski31 => "open",
+        };
+        let curvature_ok0 = match self.signature {
+            MetricSignature::Flat3D => None,
+            MetricSignature::Euclidean4D | MetricSignature::Minkowski31 => Some(self.curvature_ok0),
+        };
+        let src = self.program.source();
+        let parameters = self
+            .specs
+            .iter()
+            .map(|spec| {
+                let mut cloned = spec.clone();
+                if let Some(&val) = self.values.get(&spec.id) {
+                    cloned.default_value = val;
+                }
+                cloned
+            })
+            .collect();
+        CustomModelConfig {
+            id: self.id.clone(),
+            name_key: self.name_key.clone(),
+            description_key: self.description_key.clone(),
+            signature: signature.to_string(),
+            curvature_ok0,
+            hubble_expr: src.hubble_expr.clone(),
+            distance_expr: src.distance_expr.clone(),
+            luminosity_distance_expr: src.luminosity_distance_expr.clone(),
+            angular_diameter_distance_expr: src.angular_diameter_distance_expr.clone(),
+            lookback_time_expr: src.lookback_time_expr.clone(),
+            comoving_volume_expr: src.comoving_volume_expr.clone(),
+            embed_x_expr: src.embed_x_expr.clone(),
+            embed_y_expr: src.embed_y_expr.clone(),
+            embed_z_expr: src.embed_z_expr.clone(),
+            embed_t_expr: src.embed_t_expr.clone(),
+            quadrature: Some(self.quadrature),
+            small_chi_taylor_threshold: Some(self.small_chi_taylor_threshold),
+            constants: Some(self.constants),
+            parameters,
+        }
+    }
+
     /// Builds the runtime evaluation variable map containing `z`, `c`, and all model parameters.
     fn eval_vars(&self, z: f64) -> BTreeMap<String, f64> {
         let mut vars = self.values.clone();
@@ -224,6 +286,22 @@ impl CustomEquationModel {
             self.constants.speed_of_light_km_s,
         );
         vars.insert(VAR_REDSHIFT.to_string(), z);
+        vars
+    }
+
+    /// Builds an evaluation context enriched with radial comoving distance `d` (Mpc).
+    fn eval_vars_with_distance(&self, z: f64, d_c: f64) -> BTreeMap<String, f64> {
+        let mut vars = self.eval_vars(z);
+        vars.insert(VAR_DISTANCE.to_string(), d_c);
+        vars
+    }
+
+    /// Builds an evaluation context for 4D embedding overrides (`z`, `d`, `ra`, `dec`, `mag`, `c`, params).
+    fn eval_vars_for_object(&self, obj: &CatalogObject, d_c: f64) -> BTreeMap<String, f64> {
+        let mut vars = self.eval_vars_with_distance(obj.redshift, d_c);
+        vars.insert(VAR_RA.to_string(), obj.ra_rad);
+        vars.insert(VAR_DEC.to_string(), obj.dec_rad);
+        vars.insert(VAR_MAG.to_string(), obj.magnitude.unwrap_or(0.0));
         vars
     }
 
@@ -293,6 +371,9 @@ impl CustomEquationModel {
                 return Err(ModelError::InvalidDomain);
             }
             return Ok((d_c, false));
+        }
+        if !self.program.has_hubble() {
+            return Ok((0.0, false));
         }
         if z == 0.0 {
             return Ok((0.0, true));
@@ -427,45 +508,88 @@ impl CosmologyModel for CustomEquationModel {
             });
         }
         let (d_c, _) = self.comoving_distance_mpc(obj.redshift)?;
-        let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
-        let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
-        let ux = cos_dec * cos_ra;
-        let uy = cos_dec * sin_ra;
-        let uz = sin_dec;
+        let mut point = if self.program.has_hubble() || self.program.has_distance() {
+            let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
+            let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
+            let ux = cos_dec * cos_ra;
+            let uy = cos_dec * sin_ra;
+            let uz = sin_dec;
 
-        Ok(match self.signature {
-            MetricSignature::Flat3D => Vec4 {
-                x: d_c * ux,
-                y: d_c * uy,
-                z: d_c * uz,
+            match self.signature {
+                MetricSignature::Flat3D => Vec4 {
+                    x: d_c * ux,
+                    y: d_c * uy,
+                    z: d_c * uz,
+                    t: 0.0,
+                },
+                MetricSignature::Euclidean4D => {
+                    let r0 = self.curvature_radius_mpc()?.ok_or_else(|| {
+                        ModelError::numerical("error.model.missing_curvature_radius")
+                    })?;
+                    let (sin_chi, cos_chi) = (d_c / r0).sin_cos();
+                    Vec4 {
+                        x: r0 * sin_chi * ux,
+                        y: r0 * sin_chi * uy,
+                        z: r0 * sin_chi * uz,
+                        t: r0 * cos_chi,
+                    }
+                }
+                MetricSignature::Minkowski31 => {
+                    let r0 = self.curvature_radius_mpc()?.ok_or_else(|| {
+                        ModelError::numerical("error.model.missing_curvature_radius")
+                    })?;
+                    let chi = d_c / r0;
+                    let sinh_chi = chi.sinh();
+                    Vec4 {
+                        x: r0 * sinh_chi * ux,
+                        y: r0 * sinh_chi * uy,
+                        z: r0 * sinh_chi * uz,
+                        t: r0 * chi.cosh(),
+                    }
+                }
+            }
+        } else {
+            Vec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
                 t: 0.0,
-            },
-            MetricSignature::Euclidean4D => {
-                let r0 = self
-                    .curvature_radius_mpc()?
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                let (sin_chi, cos_chi) = (d_c / r0).sin_cos();
-                Vec4 {
-                    x: r0 * sin_chi * ux,
-                    y: r0 * sin_chi * uy,
-                    z: r0 * sin_chi * uz,
-                    t: r0 * cos_chi,
-                }
             }
-            MetricSignature::Minkowski31 => {
-                let r0 = self
-                    .curvature_radius_mpc()?
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                let chi = d_c / r0;
-                let sinh_chi = chi.sinh();
-                Vec4 {
-                    x: r0 * sinh_chi * ux,
-                    y: r0 * sinh_chi * uy,
-                    z: r0 * sinh_chi * uz,
-                    t: r0 * chi.cosh(),
-                }
+        };
+
+        if self.program.has_any_embed() {
+            let vars = self.eval_vars_for_object(obj, d_c);
+            if let Some(x) = self
+                .program
+                .eval_embed_x(&vars)
+                .map_err(map_sandbox_error)?
+            {
+                point.x = x;
             }
-        })
+            if let Some(y) = self
+                .program
+                .eval_embed_y(&vars)
+                .map_err(map_sandbox_error)?
+            {
+                point.y = y;
+            }
+            if let Some(z_coord) = self
+                .program
+                .eval_embed_z(&vars)
+                .map_err(map_sandbox_error)?
+            {
+                point.z = z_coord;
+            }
+            if let Some(t) = self
+                .program
+                .eval_embed_t(&vars)
+                .map_err(map_sandbox_error)?
+            {
+                point.t = t;
+            }
+        }
+
+        Ok(point)
     }
 
     fn geodesic_distance(&self, a: Vec4, b: Vec4) -> Result<f64, ModelError> {
@@ -507,29 +631,72 @@ impl CosmologyModel for CustomEquationModel {
             });
         }
         let (d_c, uses_hubble) = self.comoving_distance_mpc(z)?;
+        let obs_vars = self.eval_vars_with_distance(z, d_c);
         let d_m = self.transverse_comoving_distance_mpc(d_c)?;
         let one_plus_z = 1.0 + z;
-        let d_l = one_plus_z * d_m;
-        let d_a = d_m / one_plus_z;
-        let lookback_time_gyr = if uses_hubble {
-            if z == 0.0 {
-                Some(0.0)
-            } else {
-                let integral = integrate(
-                    |zp| {
-                        let e_z = self.eval_hubble(zp)?.ok_or(ModelError::InvalidDomain)?;
-                        Ok(1.0 / ((1.0 + zp) * e_z))
-                    },
-                    0.0,
-                    z,
-                    self.quadrature,
-                )?;
-                Some(self.hubble_time_gyr()? * integral)
+        let d_l = match self
+            .program
+            .eval_luminosity_distance(&obs_vars)
+            .map_err(map_sandbox_error)?
+        {
+            Some(v) => {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(ModelError::InvalidDomain);
+                }
+                v
             }
-        } else {
-            None
+            None => one_plus_z * d_m,
         };
-        let comoving_volume_mpc3 = self.comoving_volume_mpc3(d_c)?;
+        let d_a = match self
+            .program
+            .eval_angular_diameter_distance(&obs_vars)
+            .map_err(map_sandbox_error)?
+        {
+            Some(v) => {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(ModelError::InvalidDomain);
+                }
+                v
+            }
+            None => d_m / one_plus_z,
+        };
+        let lookback_time_gyr = match self
+            .program
+            .eval_lookback_time(&obs_vars)
+            .map_err(map_sandbox_error)?
+        {
+            Some(v) => Some(v),
+            None if uses_hubble => {
+                if z == 0.0 {
+                    Some(0.0)
+                } else {
+                    let integral = integrate(
+                        |zp| {
+                            let e_z = self.eval_hubble(zp)?.ok_or(ModelError::InvalidDomain)?;
+                            Ok(1.0 / ((1.0 + zp) * e_z))
+                        },
+                        0.0,
+                        z,
+                        self.quadrature,
+                    )?;
+                    Some(self.hubble_time_gyr()? * integral)
+                }
+            }
+            None => None,
+        };
+        let comoving_volume_mpc3 = match self
+            .program
+            .eval_comoving_volume(&obs_vars)
+            .map_err(map_sandbox_error)?
+        {
+            Some(v) => {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(ModelError::InvalidDomain);
+                }
+                v
+            }
+            None => self.comoving_volume_mpc3(d_c)?,
+        };
 
         Ok(Observables {
             comoving_distance_mpc: Some(d_c),

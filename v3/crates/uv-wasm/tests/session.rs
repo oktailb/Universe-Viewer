@@ -254,4 +254,30 @@ fn session_compiles_and_binds_sandbox_model() {
         .unwrap();
     let pos_tl = session.compute_positions_xyz_key("A").unwrap();
     assert!(pos_tl[0] > pos_eds[0]);
+
+    // Full JSON config with custom curvature, custom parameter, observable override, and export sync.
+    let json_cfg = r#"{
+      "id": "sandbox_custom",
+      "name_key": "model.sandbox.name",
+      "description_key": "model.sandbox.description",
+      "signature": "open",
+      "curvature_ok0": 1.0,
+      "hubble_expr": "(1 + z)^n",
+      "embed_t_expr": "0.1 * d",
+      "parameters": [
+        {"id": "H0", "label": "param.h0.label", "symbol": "H₀", "unit": "unit.km_s_mpc", "default_value": 70.0, "min": 10.0, "max": 200.0, "step": 0.1},
+        {"id": "n", "label": "n", "symbol": "n", "unit": null, "default_value": 1.0, "min": 0.1, "max": 4.0, "step": 0.1}
+      ]
+    }"#;
+    assert_eq!(
+        session
+            .set_sandbox_config_json_key("C", json_cfg)
+            .unwrap_err(),
+        "error.wasm.invalid_slot"
+    );
+    session.set_sandbox_config_json_key("A", json_cfg).unwrap();
+    assert_eq!(session.slot_geometry_key("A").unwrap(), "open");
+    session.set_model_parameter_key("A", "n", 2.0).unwrap();
+    let exported = session.export_sandbox_config_json_key().unwrap().unwrap();
+    assert!(exported.contains("\"default_value\": 2.0"));
 }

@@ -121,6 +121,7 @@ export async function bootstrap(): Promise<void> {
 
   let session: WasmSessionHandle | null = null;
   let ui: DomUniverseUiController | null = null;
+  let abEnabled = false;
   let isoEnabled = false;
   let activeViewMode: ViewMode = "morph";
   let frameDeg: ObserverFrameDeg = { raDeg: 0, decDeg: 0, betaDeg: 0 };
@@ -141,7 +142,11 @@ export async function bootstrap(): Promise<void> {
     if (!session || !ui) {
       return;
     }
-    ui.setCurvatureInfo(session.get_slot_geometry("A"), session.get_slot_geometry("B"));
+    if (abEnabled) {
+      ui.setCurvatureInfo(session.get_slot_geometry("A"), session.get_slot_geometry("B"));
+    } else {
+      ui.setCurvatureInfo(session.get_slot_geometry("A"));
+    }
   };
 
   const syncSlotValues = (slot: ModelSlot): void => {
@@ -197,29 +202,29 @@ export async function bootstrap(): Promise<void> {
       const ra = frameDeg.raDeg * DEG_TO_RAD;
       const dec = frameDeg.decDeg * DEG_TO_RAD;
       const beta = frameDeg.betaDeg * DEG_TO_RAD;
-      if (dirtySixA || dirtySixB) {
+      if (dirtySixA || (abEnabled && dirtySixB)) {
         if (dirtySixA) {
           cachedSixA = session.compute_six_projections_f32("A", ra, dec, beta);
           dirtySixA = false;
         }
-        if (dirtySixB) {
+        if (abEnabled && dirtySixB) {
           cachedSixB = session.compute_six_projections_f32("B", ra, dec, beta);
           dirtySixB = false;
         }
-        sixViews.setProjections(cachedSixA, cachedSixB);
+        sixViews.setProjections(cachedSixA, abEnabled ? cachedSixB : cachedSixA);
       }
     } else {
       if (dirtyA) {
         renderer.setPositionsA(session.compute_positions_f32("A"));
         dirtyA = false;
       }
-      if (dirtyB) {
+      if (abEnabled && dirtyB) {
         renderer.setPositionsB(session.compute_positions_f32("B"));
         dirtyB = false;
       }
     }
 
-    if (dirtyCompare) {
+    if (abEnabled && dirtyCompare) {
       ui.setComparisonReport(session.compare_ab());
       dirtyCompare = false;
     }
@@ -315,6 +320,19 @@ export async function bootstrap(): Promise<void> {
         sixViewsRoot.hidden = !isSix;
       }
       renderer.setViewMode(mode);
+      scheduleRefresh();
+    },
+    onAbToggle: (enabled: boolean) => {
+      abEnabled = enabled;
+      if (!enabled) {
+        renderer.setMorphFactor(0);
+        sixViews.setMorphFactor(0);
+        ui?.setComparisonReport(null);
+      } else {
+        dirtyB = true;
+        dirtySixB = true;
+        dirtyCompare = true;
+      }
       scheduleRefresh();
     },
     onIsotropicToggle: (enabled: boolean) => {

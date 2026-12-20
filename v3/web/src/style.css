@@ -153,6 +153,17 @@ input[type="range"] {
   border-radius: 4px;
 }
 
+.ab-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.ab-controls[hidden],
+.panel-group[hidden] {
+  display: none;
+}
+
 .curvature-badge {
   font-size: 0.75rem;
   color: var(--text) !important;

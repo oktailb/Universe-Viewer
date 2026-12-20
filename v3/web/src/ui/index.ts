@@ -46,6 +46,7 @@ export interface UiCallbacks {
   onParameterChange: (slot: ModelSlot, paramId: string, value: number) => void;
   onMorphChange: (alpha: number) => void;
   onViewModeChange: (mode: ViewMode) => void;
+  onAbToggle: (enabled: boolean) => void;
   onIsotropicToggle: (enabled: boolean) => void;
   onFrameChange: (frame: ObserverFrameDeg) => void;
   onOmegaPlanePick: (om0: number, ode0: number) => void;
@@ -58,7 +59,7 @@ export interface UniverseUiController {
   syncParameterValues(slot: ModelSlot, values: Record<string, number>): void;
   setOmegaPlaneCurves(curves: OmegaPlaneCurvesDto): void;
   setOmegaPlanePoint(om0: number, ode0: number): void;
-  setCurvatureInfo(geomA: string, geomB: string): void;
+  setCurvatureInfo(geomA: string, geomB?: string): void;
   setCatalogCount(count: number): void;
   setComparisonReport(report: ComparisonReportDto | null): void;
   applyFrameDelta(
@@ -96,6 +97,12 @@ export class DomUniverseUiController implements UniverseUiController {
   private slotBSelect: HTMLSelectElement | null = null;
   private slotAParams: HTMLElement | null = null;
   private slotBParams: HTMLElement | null = null;
+  private slotBSection: HTMLElement | null = null;
+  private abControlsEl: HTMLElement | null = null;
+  private viewModeSelect: HTMLSelectElement | null = null;
+  private splitOptionEl: HTMLOptionElement | null = null;
+  private morphOptionEl: HTMLOptionElement | null = null;
+  private morphInputEl: HTMLInputElement | null = null;
   private catalogStatus: HTMLElement | null = null;
   private meanDiffEl: HTMLElement | null = null;
   private maxDiffEl: HTMLElement | null = null;
@@ -149,20 +156,41 @@ export class DomUniverseUiController implements UniverseUiController {
     viewModeLabel.textContent = t("ui.view.mode.label");
     const viewModeSelect = document.createElement("select");
     viewModeSelect.dataset.testid = "view-mode-select";
-    for (const [value, key] of [
-      ["morph", "ui.view.mode.morph"],
-      ["split", "ui.view.mode.split"],
-      ["six", "ui.view.mode.six"],
-    ] as const) {
-      const opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = t(key);
-      viewModeSelect.append(opt);
-    }
+    const morphOpt = document.createElement("option");
+    morphOpt.value = "morph";
+    morphOpt.textContent = t("ui.view.mode.simple");
+    const splitOpt = document.createElement("option");
+    splitOpt.value = "split";
+    splitOpt.textContent = t("ui.view.mode.split");
+    splitOpt.hidden = true;
+    const sixOpt = document.createElement("option");
+    sixOpt.value = "six";
+    sixOpt.textContent = t("ui.view.mode.six");
+    viewModeSelect.append(morphOpt, splitOpt, sixOpt);
     viewModeSelect.addEventListener("change", () => {
       this.callbacks.onViewModeChange(viewModeSelect.value as ViewMode);
     });
+    this.viewModeSelect = viewModeSelect;
+    this.morphOptionEl = morphOpt;
+    this.splitOptionEl = splitOpt;
 
+    const abRow = document.createElement("label");
+    abRow.className = "checkbox-row";
+    const abCheckbox = document.createElement("input");
+    abCheckbox.type = "checkbox";
+    abCheckbox.checked = false;
+    abCheckbox.dataset.testid = "ab-toggle";
+    abCheckbox.addEventListener("change", () => {
+      this.applyAbVisibility(abCheckbox.checked);
+      this.callbacks.onAbToggle(abCheckbox.checked);
+    });
+    const abText = document.createElement("span");
+    abText.textContent = t("ui.ab.enable.label");
+    abRow.append(abCheckbox, abText);
+
+    const abControls = document.createElement("div");
+    abControls.className = "ab-controls";
+    abControls.hidden = true;
     const morphLabel = document.createElement("label");
     morphLabel.textContent = t("ui.morph.label");
     const morphInput = document.createElement("input");
@@ -175,6 +203,14 @@ export class DomUniverseUiController implements UniverseUiController {
     morphInput.addEventListener("input", () => {
       this.callbacks.onMorphChange(Number(morphInput.value));
     });
+    this.morphInputEl = morphInput;
+    this.meanDiffEl = document.createElement("p");
+    this.maxDiffEl = document.createElement("p");
+    this.meanDiffEl.dataset.testid = "ab-mean-diff";
+    this.maxDiffEl.dataset.testid = "ab-max-diff";
+    this.setComparisonReport(null);
+    abControls.append(morphLabel, morphInput, this.meanDiffEl, this.maxDiffEl);
+    this.abControlsEl = abControls;
 
     const isoRow = document.createElement("label");
     isoRow.className = "checkbox-row";
@@ -188,34 +224,48 @@ export class DomUniverseUiController implements UniverseUiController {
     isoText.textContent = t("ui.isotropic.toggle.label");
     isoRow.append(isoCheckbox, isoText);
 
-    this.meanDiffEl = document.createElement("p");
-    this.maxDiffEl = document.createElement("p");
     this.curvatureEl = document.createElement("p");
     this.curvatureEl.className = "curvature-badge";
     this.curvatureEl.dataset.testid = "curvature-badge";
-    this.meanDiffEl.dataset.testid = "ab-mean-diff";
-    this.maxDiffEl.dataset.testid = "ab-max-diff";
-    this.setComparisonReport(null);
-    morphGroup.append(
-      viewModeLabel,
-      viewModeSelect,
-      morphLabel,
-      morphInput,
-      isoRow,
-      this.curvatureEl,
-      this.meanDiffEl,
-      this.maxDiffEl,
-    );
+    morphGroup.append(viewModeLabel, viewModeSelect, abRow, abControls, isoRow, this.curvatureEl);
 
     const frameGroup = this.createFrameSection();
     const slotAGroup = this.createSlotSection("A", t("ui.slot.a.label"));
     const slotBGroup = this.createSlotSection("B", t("ui.slot.b.label"));
+    slotBGroup.section.hidden = true;
     this.slotASelect = slotAGroup.select;
     this.slotAParams = slotAGroup.params;
     this.slotBSelect = slotBGroup.select;
     this.slotBParams = slotBGroup.params;
+    this.slotBSection = slotBGroup.section;
 
     root.append(fileGroup, morphGroup, frameGroup, slotAGroup.section, slotBGroup.section);
+  }
+
+  private applyAbVisibility(enabled: boolean): void {
+    if (this.abControlsEl) {
+      this.abControlsEl.hidden = !enabled;
+    }
+    if (this.slotBSection) {
+      this.slotBSection.hidden = !enabled;
+    }
+    if (this.splitOptionEl) {
+      this.splitOptionEl.hidden = !enabled;
+    }
+    if (this.morphOptionEl) {
+      this.morphOptionEl.textContent = t(
+        enabled ? "ui.view.mode.morph" : "ui.view.mode.simple",
+      );
+    }
+    if (!enabled) {
+      if (this.morphInputEl) {
+        this.morphInputEl.value = String(MORPH_SLIDER_MIN);
+      }
+      if (this.viewModeSelect && this.viewModeSelect.value === "split") {
+        this.viewModeSelect.value = "morph";
+        this.callbacks.onViewModeChange("morph");
+      }
+    }
   }
 
   private createFrameSection(): HTMLElement {
@@ -478,14 +528,16 @@ export class DomUniverseUiController implements UniverseUiController {
     this.omegaPlane.setPoint(om0, ode0);
   }
 
-  setCurvatureInfo(geomA: string, geomB: string): void {
+  setCurvatureInfo(geomA: string, geomB?: string): void {
     if (!this.curvatureEl) {
       return;
     }
-    this.curvatureEl.textContent = t("ui.curvature.badge", {
-      geomA: t(`ui.curvature.${geomA}`),
-      geomB: t(`ui.curvature.${geomB}`),
-    });
+    this.curvatureEl.textContent = geomB
+      ? t("ui.curvature.badge", {
+          geomA: t(`ui.curvature.${geomA}`),
+          geomB: t(`ui.curvature.${geomB}`),
+        })
+      : `${t("ui.slot.a.label")} : ${t(`ui.curvature.${geomA}`)}`;
   }
 
   setCatalogCount(count: number): void {

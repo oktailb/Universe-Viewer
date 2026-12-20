@@ -9,13 +9,17 @@
     <main id="app" data-testid="uv-app">
       <header>
         <h1>Universe Viewer V3</h1>
-        <p id="wasm-status" data-testid="wasm-status"></p>
+        <div class="header-actions">
+          <button id="omega-toggle" type="button" class="header-btn" data-testid="omega-plane-toggle"></button>
+          <p id="wasm-status" data-testid="wasm-status"></p>
+        </div>
       </header>
       <aside id="controls" data-testid="uv-controls"></aside>
       <div class="viewport-wrap">
         <canvas id="viewport" data-testid="uv-viewport" width="960" height="720"></canvas>
         <div id="six-views" data-testid="six-views" hidden></div>
       </div>
+      <div id="omega-window" class="floating-window" data-testid="omega-plane-window" hidden></div>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

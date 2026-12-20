@@ -208,10 +208,6 @@ export class DomUniverseUiController implements UniverseUiController {
     );
 
     const frameGroup = this.createFrameSection();
-    const omegaGroup = document.createElement("div");
-    this.omegaPlane.mount(omegaGroup, (om0, ode0) => {
-      this.callbacks.onOmegaPlanePick(om0, ode0);
-    });
     const slotAGroup = this.createSlotSection("A", t("ui.slot.a.label"));
     const slotBGroup = this.createSlotSection("B", t("ui.slot.b.label"));
     this.slotASelect = slotAGroup.select;
@@ -219,7 +215,7 @@ export class DomUniverseUiController implements UniverseUiController {
     this.slotBSelect = slotBGroup.select;
     this.slotBParams = slotBGroup.params;
 
-    root.append(fileGroup, morphGroup, omegaGroup, frameGroup, slotAGroup.section, slotBGroup.section);
+    root.append(fileGroup, morphGroup, frameGroup, slotAGroup.section, slotBGroup.section);
   }
 
   private createFrameSection(): HTMLElement {
@@ -462,6 +458,16 @@ export class DomUniverseUiController implements UniverseUiController {
         ctrl.numberInput.value = Number(val.toPrecision(7)).toString();
       }
     }
+  }
+
+  mountOmegaWindow(root: HTMLElement, onClose: () => void): void {
+    this.omegaPlane.mount(
+      root,
+      (om0, ode0) => {
+        this.callbacks.onOmegaPlanePick(om0, ode0);
+      },
+      onClose,
+    );
   }
 
   setOmegaPlaneCurves(curves: OmegaPlaneCurvesDto): void {

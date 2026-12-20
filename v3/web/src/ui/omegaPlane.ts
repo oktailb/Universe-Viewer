@@ -56,13 +56,68 @@ export class OmegaPlaneWidget {
   private dragging = false;
   private onPick: ((om0: number, ode0: number) => void) | null = null;
 
-  mount(root: HTMLElement, onPick: (om0: number, ode0: number) => void): void {
+  mount(root: HTMLElement, onPick: (om0: number, ode0: number) => void, onClose?: () => void): void {
     this.onPick = onPick;
     root.innerHTML = "";
-    root.className = "panel-group";
 
-    const title = document.createElement("label");
+    const titleBar = document.createElement("div");
+    titleBar.className = "floating-titlebar";
+    const title = document.createElement("span");
     title.textContent = t("ui.omega_plane.title");
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "floating-close";
+    closeBtn.textContent = "×";
+    closeBtn.title = t("ui.omega_plane.close");
+    closeBtn.setAttribute("aria-label", t("ui.omega_plane.close"));
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (onClose) {
+        onClose();
+      } else {
+        root.hidden = true;
+      }
+    });
+    titleBar.append(title, closeBtn);
+
+    // Enable dragging the floating window by its title bar.
+    let moving = false;
+    let offsetX = 0;
+    let offsetY = 0;
+    titleBar.addEventListener("pointerdown", (e) => {
+      if ((e.target as HTMLElement).closest("button")) {
+        return;
+      }
+      moving = true;
+      const rect = root.getBoundingClientRect();
+      offsetX = e.clientX - rect.left;
+      offsetY = e.clientY - rect.top;
+      root.style.right = "auto";
+      root.style.bottom = "auto";
+      root.style.left = `${rect.left}px`;
+      root.style.top = `${rect.top}px`;
+      titleBar.setPointerCapture(e.pointerId);
+    });
+    titleBar.addEventListener("pointermove", (e) => {
+      if (!moving) {
+        return;
+      }
+      const maxX = Math.max(0, window.innerWidth - root.offsetWidth);
+      const maxY = Math.max(0, window.innerHeight - root.offsetHeight);
+      const nx = Math.max(0, Math.min(maxX, e.clientX - offsetX));
+      const ny = Math.max(0, Math.min(maxY, e.clientY - offsetY));
+      root.style.left = `${nx}px`;
+      root.style.top = `${ny}px`;
+    });
+    titleBar.addEventListener("pointerup", () => {
+      moving = false;
+    });
+    titleBar.addEventListener("pointercancel", () => {
+      moving = false;
+    });
+
+    const body = document.createElement("div");
+    body.className = "floating-body";
 
     const canvas = document.createElement("canvas");
     canvas.width = CANVAS_WIDTH_PX;
@@ -106,10 +161,29 @@ export class OmegaPlaneWidget {
       this.dragging = false;
     });
 
+    const legend = document.createElement("ul");
+    legend.className = "omega-legend";
+    for (const [color, key] of [
+      [FLAT_COLOR, "diagnostic.plane.flatness"],
+      [COAST_COLOR, "diagnostic.plane.coasting"],
+      [BOUNCE_COLOR, "diagnostic.plane.bounce"],
+      [RECOLLAPSE_COLOR, "diagnostic.plane.recollapse"],
+    ] as const) {
+      const li = document.createElement("li");
+      const swatch = document.createElement("span");
+      swatch.className = "omega-swatch";
+      swatch.style.background = color;
+      const text = document.createElement("span");
+      text.textContent = t(key);
+      li.append(swatch, text);
+      legend.append(li);
+    }
+
     const hint = document.createElement("p");
     hint.textContent = t("ui.omega_plane.hint");
 
-    root.append(title, canvas, hint);
+    body.append(canvas, legend, hint);
+    root.append(titleBar, body);
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.render();

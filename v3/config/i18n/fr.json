@@ -90,6 +90,8 @@
     "diagnostic.plane.bounce": "Frontière de rebond / sans Big Bang",
     "diagnostic.plane.recollapse": "Frontière de recontraction",
     "ui.omega_plane.title": "Plan interactif (Ω_m, Ω_Λ)",
-    "ui.omega_plane.hint": "Cliquer ou glisser pour régler le modèle A."
+    "ui.omega_plane.hint": "Cliquer ou glisser pour régler le modèle A.",
+    "ui.omega_plane.toggle": "Plan (Ω_m, Ω_Λ)",
+    "ui.omega_plane.close": "Fermer"
   }
 }

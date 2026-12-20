@@ -104,6 +104,10 @@ export async function bootstrap(): Promise<void> {
   const canvas = document.querySelector<HTMLCanvasElement>("[data-testid='uv-viewport']");
   const sixViewsRoot = document.querySelector<HTMLElement>("[data-testid='six-views']");
   const controlsRoot = document.querySelector<HTMLElement>("[data-testid='uv-controls']");
+  const omegaWindow = document.querySelector<HTMLElement>("[data-testid='omega-plane-window']");
+  const omegaToggle = document.querySelector<HTMLButtonElement>(
+    "[data-testid='omega-plane-toggle']",
+  );
   if (!statusEl) {
     return;
   }
@@ -360,6 +364,22 @@ export async function bootstrap(): Promise<void> {
 
   if (controlsRoot) {
     ui.mount(controlsRoot);
+  }
+
+  if (omegaToggle && omegaWindow) {
+    omegaToggle.textContent = t("ui.omega_plane.toggle");
+    const syncToggleState = (): void => {
+      omegaToggle.classList.toggle("active", !omegaWindow.hidden);
+    };
+    ui.mountOmegaWindow(omegaWindow, () => {
+      omegaWindow.hidden = true;
+      syncToggleState();
+    });
+    omegaToggle.addEventListener("click", () => {
+      omegaWindow.hidden = !omegaWindow.hidden;
+      syncToggleState();
+    });
+    syncToggleState();
   }
 
   try {

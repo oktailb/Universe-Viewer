@@ -42,6 +42,29 @@ header h1 {
   font-size: 1.15rem;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+
+.header-btn {
+  padding: 0.3rem 0.7rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.header-btn:hover,
+.header-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 #wasm-status {
   margin: 0;
   font-size: 0.85rem;
@@ -223,4 +246,87 @@ input[type="range"] {
   border: 1px solid var(--border);
   border-radius: 4px;
   cursor: crosshair;
+}
+
+.floating-window {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  width: 320px;
+  background: rgba(16, 20, 32, 0.94);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  z-index: 20;
+  overflow: hidden;
+}
+
+.floating-window[hidden] {
+  display: none;
+}
+
+.floating-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.45rem 0.65rem;
+  background: rgba(25, 32, 50, 0.95);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: move;
+  user-select: none;
+}
+
+.floating-close {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 0.2rem;
+}
+
+.floating-close:hover {
+  color: var(--text);
+}
+
+.floating-body {
+  padding: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.floating-body p {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.omega-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.25rem 0.5rem;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.omega-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.omega-swatch {
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  flex-shrink: 0;
 }

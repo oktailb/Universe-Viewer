@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { activeLocale, t } from "../../src/i18n.js";
 import { inferCatalogFormat } from "../../src/main.js";
-import { computeCrossfadeAlphas } from "../../src/renderer/index.js";
+import {
+  computeCrossfadeAlphas,
+  hexToRgb01,
+  hexToRgbaCss,
+} from "../../src/renderer/index.js";
 import type { ModelSlot, ParameterSpecDto } from "../../src/ui/index.js";
 
 describe("Frontend contracts", () => {
@@ -41,5 +45,11 @@ describe("Frontend contracts", () => {
     expect(computeCrossfadeAlphas(0.5)).toEqual({ alphaA: 1, alphaB: 1 });
     expect(computeCrossfadeAlphas(0.75)).toEqual({ alphaA: 0.5, alphaB: 1 });
     expect(computeCrossfadeAlphas(1)).toEqual({ alphaA: 0, alphaB: 1 });
+  });
+
+  it("converts hex display palette colors accurately", () => {
+    expect(hexToRgb01("#ff0080")).toEqual([1, 0, 128 / 255]);
+    expect(hexToRgbaCss("#00ff00", 0.5)).toBe("rgba(0, 255, 0, 0.5)");
+    expect(hexToRgb01("invalid")).toEqual([1, 1, 1]);
   });
 });

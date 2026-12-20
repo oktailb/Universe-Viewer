@@ -58,7 +58,39 @@ const COLOR_MODEL_A: readonly [number, number, number] = [0.35, 0.78, 1.0];
 const COLOR_MODEL_B: readonly [number, number, number] = [1.0, 0.65, 0.25];
 /** Isotropic reference overlay color (translucent emerald). */
 const COLOR_ISOTROPIC: readonly [number, number, number] = [0.25, 0.9, 0.55];
-const SPLIT_DIVIDER_CLEAR_RGBA: readonly [number, number, number, number] = [0.05, 0.06, 0.1, 1.0];
+
+export interface DisplayPalette {
+  modelA: string;
+  modelB: string;
+  background: string;
+  hypercube: string;
+}
+
+export const DEFAULT_DISPLAY_PALETTE: DisplayPalette = {
+  modelA: "#59c7ff",
+  modelB: "#ffa640",
+  background: "#080a12",
+  hypercube: "#ff5ca8",
+};
+
+/** Parses a `#rrggbb` hex string into `[r, g, b]` floats in `[0, 1]`. */
+export function hexToRgb01(hex: string): [number, number, number] {
+  const clean = hex.replace("#", "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return [1, 1, 1];
+  }
+  return [
+    parseInt(clean.slice(0, 2), 16) / 255,
+    parseInt(clean.slice(2, 4), 16) / 255,
+    parseInt(clean.slice(4, 6), 16) / 255,
+  ];
+}
+
+/** Converts a `#rrggbb` hex string into an `rgba(r, g, b, a)` CSS color string. */
+export function hexToRgbaCss(hex: string, alpha: number): string {
+  const [r, g, b] = hexToRgb01(hex);
+  return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${alpha})`;
+}
 
 export type ViewMode = "morph" | "split" | "six";
 
@@ -70,6 +102,7 @@ export interface CosmographyRenderer {
   setIsotropicVisible(visible: boolean): void;
   setViewMode(mode: ViewMode): void;
   setMorphFactor(alpha: number): void;
+  setPalette(palette: DisplayPalette): void;
   render(): void;
   dispose(): void;
 }
@@ -212,6 +245,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private isoVisible = false;
   private viewMode: ViewMode = "morph";
   private morph = 0;
+  private colorA: [number, number, number] = [...COLOR_MODEL_A];
+  private colorB: [number, number, number] = [...COLOR_MODEL_B];
+  private clearColor: [number, number, number, number] = [...CLEAR_COLOR_RGBA];
+  private bgHex = DEFAULT_DISPLAY_PALETTE.background;
   private yaw = 0.6;
   private pitch = 0.35;
   private distance = DEFAULT_CAMERA_DISTANCE_MPC;
@@ -370,6 +407,15 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.render();
   }
 
+  setPalette(palette: DisplayPalette): void {
+    this.colorA = hexToRgb01(palette.modelA);
+    this.colorB = hexToRgb01(palette.modelB);
+    const bg = hexToRgb01(palette.background);
+    this.clearColor = [bg[0], bg[1], bg[2], 1.0];
+    this.bgHex = palette.background;
+    this.render();
+  }
+
   private drawGlPass(
     gl: WebGL2RenderingContext,
     x: number,
@@ -407,9 +453,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     if (alphaA > MIN_VISIBLE_ALPHA && countA > 0 && this.vaoA) {
       gl.uniform4f(
         this.uColor,
-        COLOR_MODEL_A[0],
-        COLOR_MODEL_A[1],
-        COLOR_MODEL_A[2],
+        this.colorA[0],
+        this.colorA[1],
+        this.colorA[2],
         BASE_POINT_ALPHA * alphaA,
       );
       gl.bindVertexArray(this.vaoA);
@@ -420,9 +466,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     if (alphaB > MIN_VISIBLE_ALPHA && countB > 0 && this.vaoB) {
       gl.uniform4f(
         this.uColor,
-        COLOR_MODEL_B[0],
-        COLOR_MODEL_B[1],
-        COLOR_MODEL_B[2],
+        this.colorB[0],
+        this.colorB[1],
+        this.colorB[2],
         BASE_POINT_ALPHA * alphaB,
       );
       gl.bindVertexArray(this.vaoB);
@@ -464,8 +510,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     if (this.isoVisible) {
       plot(this.posIso, COLOR_ISOTROPIC, BASE_POINT_ALPHA * 0.65);
     }
-    plot(this.posA, COLOR_MODEL_A, BASE_POINT_ALPHA * alphaA);
-    plot(this.posB, COLOR_MODEL_B, BASE_POINT_ALPHA * alphaB);
+    plot(this.posA, this.colorA, BASE_POINT_ALPHA * alphaA);
+    plot(this.posB, this.colorB, BASE_POINT_ALPHA * alphaB);
   }
 
   render(): void {
@@ -481,34 +527,22 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     }
 
     const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
+    const splitClear: readonly [number, number, number, number] = [
+      Math.min(1, this.clearColor[0] + 0.025),
+      Math.min(1, this.clearColor[1] + 0.025),
+      Math.min(1, this.clearColor[2] + 0.03),
+      1.0,
+    ];
 
     if (this.gl && this.program) {
       const gl = this.gl;
       gl.enable(gl.SCISSOR_TEST);
       if (this.viewMode === "split") {
         const half = Math.floor(canvas.width / 2);
-        this.drawGlPass(gl, 0, 0, half, canvas.height, 1, 0, CLEAR_COLOR_RGBA);
-        this.drawGlPass(
-          gl,
-          half,
-          0,
-          canvas.width - half,
-          canvas.height,
-          0,
-          1,
-          SPLIT_DIVIDER_CLEAR_RGBA,
-        );
+        this.drawGlPass(gl, 0, 0, half, canvas.height, 1, 0, this.clearColor);
+        this.drawGlPass(gl, half, 0, canvas.width - half, canvas.height, 0, 1, splitClear);
       } else {
-        this.drawGlPass(
-          gl,
-          0,
-          0,
-          canvas.width,
-          canvas.height,
-          alphaA,
-          alphaB,
-          CLEAR_COLOR_RGBA,
-        );
+        this.drawGlPass(gl, 0, 0, canvas.width, canvas.height, alphaA, alphaB, this.clearColor);
       }
       gl.disable(gl.SCISSOR_TEST);
       return;
@@ -517,10 +551,26 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     if (this.ctx2d) {
       if (this.viewMode === "split") {
         const half = Math.floor(canvas.width / 2);
-        this.drawCanvas2dPass(this.ctx2d, 0, half, canvas.height, 1, 0, "#080a12");
-        this.drawCanvas2dPass(this.ctx2d, half, canvas.width - half, canvas.height, 0, 1, "#0d1019");
+        this.drawCanvas2dPass(this.ctx2d, 0, half, canvas.height, 1, 0, this.bgHex);
+        this.drawCanvas2dPass(
+          this.ctx2d,
+          half,
+          canvas.width - half,
+          canvas.height,
+          0,
+          1,
+          this.bgHex,
+        );
       } else {
-        this.drawCanvas2dPass(this.ctx2d, 0, canvas.width, canvas.height, alphaA, alphaB, "#080a12");
+        this.drawCanvas2dPass(
+          this.ctx2d,
+          0,
+          canvas.width,
+          canvas.height,
+          alphaA,
+          alphaB,
+          this.bgHex,
+        );
       }
     }
   }

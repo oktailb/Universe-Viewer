@@ -8,7 +8,12 @@
  */
 
 import { t } from "../i18n.js";
-import { computeCrossfadeAlphas } from "./index.js";
+import {
+  DEFAULT_DISPLAY_PALETTE,
+  computeCrossfadeAlphas,
+  hexToRgbaCss,
+  type DisplayPalette,
+} from "./index.js";
 
 const SIX_VIEW_KEYS = [
   "ui.view.edge1",
@@ -27,15 +32,12 @@ const PLOT_PADDING_RATIO = 0.88;
 const POINT_SIZE_PX = 2;
 const MAX_DEVICE_PIXEL_RATIO = 3;
 const DRAG_SENSITIVITY_DEG_PER_PX = 0.45;
-const BG_COLOR = "#080a12";
 const AXIS_COLOR = "rgba(147, 161, 190, 0.25)";
-const COLOR_A_RGB = "89, 199, 255";
-const COLOR_B_RGB = "255, 166, 64";
-const COLOR_SELECTED_RGBA = "rgba(255, 92, 168, 0.96)";
-const SELECTION_RECT_FILL = "rgba(255, 92, 168, 0.16)";
-const SELECTION_RECT_STROKE = "rgba(255, 92, 168, 0.9)";
 const SELECTED_POINT_SIZE_BONUS_PX = 1;
 const BASE_POINT_ALPHA = 0.85;
+const SELECTION_POINT_ALPHA = 0.96;
+const SELECTION_FILL_ALPHA = 0.16;
+const SELECTION_STROKE_ALPHA = 0.9;
 const MIN_VISIBLE_ALPHA = 0.005;
 
 export type HypercubeAxis = "x" | "y" | "z" | "t";
@@ -87,6 +89,7 @@ export class SixViewsGridRenderer {
   private selectionMask: Uint8Array | null = null;
   private selectMode = false;
   private morph = 0;
+  private palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
   private dragging = false;
   private selectingViewIdx: number | null = null;
   private selStartX = 0;
@@ -242,6 +245,11 @@ export class SixViewsGridRenderer {
     this.render();
   }
 
+  setPalette(palette: DisplayPalette): void {
+    this.palette = { ...palette };
+    this.render();
+  }
+
   render(): void {
     const totalFloats = Math.min(this.projA.length, this.projB.length);
     const floatsPerView = Math.floor(totalFloats / VIEW_COUNT);
@@ -268,7 +276,7 @@ export class SixViewsGridRenderer {
 
       const w = canvas.width;
       const h = canvas.height;
-      ctx.fillStyle = BG_COLOR;
+      ctx.fillStyle = this.palette.background;
       ctx.fillRect(0, 0, w, h);
 
       // Draw centered axes aligned to physical pixels.
@@ -339,7 +347,7 @@ export class SixViewsGridRenderer {
           scaleX,
           scaleY,
           pointPx,
-          `rgba(${COLOR_A_RGB}, ${BASE_POINT_ALPHA * alphaA})`,
+          hexToRgbaCss(this.palette.modelA, BASE_POINT_ALPHA * alphaA),
         );
       }
       if (alphaB > MIN_VISIBLE_ALPHA) {
@@ -354,14 +362,14 @@ export class SixViewsGridRenderer {
           scaleX,
           scaleY,
           pointPx,
-          `rgba(${COLOR_B_RGB}, ${BASE_POINT_ALPHA * alphaB})`,
+          hexToRgbaCss(this.palette.modelB, BASE_POINT_ALPHA * alphaB),
         );
       }
 
       // Highlight objects inside the active 4D hypercube across ALL 6 views simultaneously.
       if (this.selectionMask && this.selectionMask.length >= pointsPerView) {
         const hiPx = pointPx + SELECTED_POINT_SIZE_BONUS_PX;
-        ctx.fillStyle = COLOR_SELECTED_RGBA;
+        ctx.fillStyle = hexToRgbaCss(this.palette.hypercube, SELECTION_POINT_ALPHA);
         for (let i = 0; i < pointsPerView; i += 1) {
           if (this.selectionMask[i] !== 1) {
             continue;
@@ -379,8 +387,8 @@ export class SixViewsGridRenderer {
         const y0 = Math.min(this.selStartY, this.selCurrY);
         const rw = Math.abs(this.selCurrX - this.selStartX);
         const rh = Math.abs(this.selCurrY - this.selStartY);
-        ctx.fillStyle = SELECTION_RECT_FILL;
-        ctx.strokeStyle = SELECTION_RECT_STROKE;
+        ctx.fillStyle = hexToRgbaCss(this.palette.hypercube, SELECTION_FILL_ALPHA);
+        ctx.strokeStyle = hexToRgbaCss(this.palette.hypercube, SELECTION_STROKE_ALPHA);
         ctx.lineWidth = Math.max(1, dpr);
         ctx.fillRect(x0, y0, rw, rh);
         ctx.strokeRect(x0, y0, rw, rh);

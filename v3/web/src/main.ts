@@ -8,7 +8,12 @@
 
 import "./style.css";
 import { t } from "./i18n.js";
-import { WebGl2CosmographyRenderer, type ViewMode } from "./renderer/index.js";
+import {
+  DEFAULT_DISPLAY_PALETTE,
+  WebGl2CosmographyRenderer,
+  type DisplayPalette,
+  type ViewMode,
+} from "./renderer/index.js";
 import { SixViewsGridRenderer, type AxisBoxSelection, type HypercubeAxis } from "./renderer/sixViews.js";
 import {
   DomUniverseUiController,
@@ -123,6 +128,8 @@ export async function bootstrap(): Promise<void> {
   const omegaToggle = document.querySelector<HTMLButtonElement>(
     "[data-testid='omega-plane-toggle']",
   );
+  const colorsWindow = document.querySelector<HTMLElement>("[data-testid='colors-window']");
+  const colorsToggle = document.querySelector<HTMLButtonElement>("[data-testid='colors-toggle']");
   if (!statusEl) {
     return;
   }
@@ -528,6 +535,77 @@ export async function bootstrap(): Promise<void> {
       syncToggleState();
     });
     syncToggleState();
+  }
+
+  if (colorsToggle && colorsWindow) {
+    const palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
+    const applyPalette = (): void => {
+      renderer.setPalette(palette);
+      sixViews.setPalette(palette);
+    };
+
+    colorsToggle.textContent = t("ui.colors.toggle");
+    const titleBar = document.createElement("div");
+    titleBar.className = "floating-titlebar";
+    const title = document.createElement("span");
+    title.textContent = t("ui.colors.title");
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "floating-close";
+    closeBtn.textContent = "×";
+    closeBtn.title = t("ui.omega_plane.close");
+    closeBtn.addEventListener("click", () => {
+      colorsWindow.hidden = true;
+      colorsToggle.classList.remove("active");
+    });
+    titleBar.append(title, closeBtn);
+
+    const body = document.createElement("div");
+    body.className = "floating-body";
+    const inputs: Partial<Record<keyof DisplayPalette, HTMLInputElement>> = {};
+    for (const [key, labelKey] of [
+      ["modelA", "ui.colors.model_a"],
+      ["modelB", "ui.colors.model_b"],
+      ["background", "ui.colors.background"],
+      ["hypercube", "ui.colors.hypercube"],
+    ] as const) {
+      const row = document.createElement("label");
+      row.className = "color-row";
+      const text = document.createElement("span");
+      text.textContent = t(labelKey);
+      const picker = document.createElement("input");
+      picker.type = "color";
+      picker.value = palette[key];
+      picker.dataset.testid = `color-picker-${key}`;
+      picker.addEventListener("input", () => {
+        palette[key] = picker.value;
+        applyPalette();
+      });
+      inputs[key] = picker;
+      row.append(text, picker);
+      body.append(row);
+    }
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "header-btn";
+    resetBtn.textContent = t("ui.colors.reset");
+    resetBtn.addEventListener("click", () => {
+      Object.assign(palette, DEFAULT_DISPLAY_PALETTE);
+      for (const k of Object.keys(DEFAULT_DISPLAY_PALETTE) as (keyof DisplayPalette)[]) {
+        const inp = inputs[k];
+        if (inp) inp.value = palette[k];
+      }
+      applyPalette();
+    });
+    body.append(resetBtn);
+    colorsWindow.append(titleBar, body);
+
+    colorsToggle.addEventListener("click", () => {
+      colorsWindow.hidden = !colorsWindow.hidden;
+      colorsToggle.classList.toggle("active", !colorsWindow.hidden);
+    });
+    applyPalette();
   }
 
   try {

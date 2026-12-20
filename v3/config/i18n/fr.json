@@ -102,6 +102,13 @@
     "ui.selection.z_range": "z ∈ [{zMin}, {zMax}] · Δz = {dz} · moy = {zMean}",
     "ui.selection.center": "Centrer sur la sélection",
     "ui.selection.clear": "Effacer",
-    "ui.selection.hint": "Trace une boîte sur une vue pour isoler des objets, puis affine sur une vue orthogonale."
+    "ui.selection.hint": "Trace une boîte sur une vue pour isoler des objets, puis affine sur une vue orthogonale.",
+    "ui.colors.toggle": "Couleurs",
+    "ui.colors.title": "Palette d'affichage",
+    "ui.colors.model_a": "Modèle A",
+    "ui.colors.model_b": "Modèle B",
+    "ui.colors.background": "Fond",
+    "ui.colors.hypercube": "Hypercube / sélection",
+    "ui.colors.reset": "Réinitialiser"
   }
 }

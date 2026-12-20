@@ -131,3 +131,60 @@ input[type="range"] {
 #viewport:active {
   cursor: grabbing;
 }
+
+.axis-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.lock-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  font-size: 0.75rem;
+  cursor: pointer;
+  white-space: nowrap;
+  width: auto;
+}
+
+.lock-toggle input[type="checkbox"] {
+  width: auto;
+}
+
+#six-views {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+#six-views[hidden] {
+  display: none;
+}
+
+.six-view-card {
+  margin: 0;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.six-view-card figcaption {
+  padding: 0.35rem 0.6rem;
+  font-size: 0.75rem;
+  color: var(--accent);
+  border-bottom: 1px solid var(--border);
+}
+
+.six-view-card canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  cursor: grab;
+}
+
+.six-view-card canvas:active {
+  cursor: grabbing;
+}

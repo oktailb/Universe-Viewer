@@ -9,12 +9,16 @@
 import "./style.css";
 import { t } from "./i18n.js";
 import { WebGl2CosmographyRenderer, type ViewMode } from "./renderer/index.js";
+import { SixViewsGridRenderer } from "./renderer/sixViews.js";
 import {
   DomUniverseUiController,
   type ComparisonReportDto,
   type ModelSlot,
+  type ObserverFrameDeg,
   type ParameterSpecDto,
 } from "./ui/index.js";
+
+const DEG_TO_RAD = Math.PI / 180;
 
 const FORMAT_ASCII = "ascii_legacy";
 const FORMAT_CSV = "csv";
@@ -38,6 +42,12 @@ interface WasmSessionHandle {
   load_catalog(raw: string, format: string): number;
   object_count(): number;
   compute_positions_f32(slot: string): Float32Array;
+  compute_six_projections_f32(
+    slot: string,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+  ): Float32Array;
   generate_isotropic_cone_f32(
     slot: string,
     count: number,
@@ -83,6 +93,7 @@ async function tryLoadWasm(): Promise<WasmModule | null> {
 export async function bootstrap(): Promise<void> {
   const statusEl = document.querySelector<HTMLElement>("[data-testid='wasm-status']");
   const canvas = document.querySelector<HTMLCanvasElement>("[data-testid='uv-viewport']");
+  const sixViewsRoot = document.querySelector<HTMLElement>("[data-testid='six-views']");
   const controlsRoot = document.querySelector<HTMLElement>("[data-testid='uv-controls']");
   if (!statusEl) {
     return;
@@ -90,6 +101,7 @@ export async function bootstrap(): Promise<void> {
 
   statusEl.textContent = t("ui.wasm.status.loading");
   const renderer = new WebGl2CosmographyRenderer();
+  const sixViews = new SixViewsGridRenderer();
   if (canvas) {
     renderer.attach(canvas);
   }
@@ -97,6 +109,21 @@ export async function bootstrap(): Promise<void> {
   let session: WasmSessionHandle | null = null;
   let ui: DomUniverseUiController | null = null;
   let isoEnabled = false;
+  let activeViewMode: ViewMode = "morph";
+  let frameDeg: ObserverFrameDeg = { raDeg: 0, decDeg: 0, betaDeg: 0 };
+
+  const refreshSixViews = (): void => {
+    if (!session || activeViewMode !== "six" || session.object_count() === 0) {
+      return;
+    }
+    const ra = frameDeg.raDeg * DEG_TO_RAD;
+    const dec = frameDeg.decDeg * DEG_TO_RAD;
+    const beta = frameDeg.betaDeg * DEG_TO_RAD;
+    sixViews.setProjections(
+      session.compute_six_projections_f32("A", ra, dec, beta),
+      session.compute_six_projections_f32("B", ra, dec, beta),
+    );
+  };
 
   const refreshIsotropic = (): void => {
     if (!session || !isoEnabled) {
@@ -124,11 +151,13 @@ export async function bootstrap(): Promise<void> {
     ui.setCatalogCount(count);
     if (count === 0) {
       ui.setComparisonReport(null);
+      sixViews.setProjections(new Float32Array(0), new Float32Array(0));
       return;
     }
     renderer.setPositionsA(session.compute_positions_f32("A"));
     renderer.setPositionsB(session.compute_positions_f32("B"));
     ui.setComparisonReport(session.compare_ab());
+    refreshSixViews();
   };
 
   const syncSlotParameters = (slot: ModelSlot): void => {
@@ -173,9 +202,19 @@ export async function bootstrap(): Promise<void> {
     },
     onMorphChange: (alpha: number) => {
       renderer.setMorphFactor(alpha);
+      sixViews.setMorphFactor(alpha);
     },
     onViewModeChange: (mode: ViewMode) => {
+      activeViewMode = mode;
+      const isSix = mode === "six";
+      if (canvas) {
+        canvas.hidden = isSix;
+      }
+      if (sixViewsRoot) {
+        sixViewsRoot.hidden = !isSix;
+      }
       renderer.setViewMode(mode);
+      refreshSixViews();
     },
     onIsotropicToggle: (enabled: boolean) => {
       isoEnabled = enabled;
@@ -184,7 +223,17 @@ export async function bootstrap(): Promise<void> {
         refreshIsotropic();
       }
     },
+    onFrameChange: (nextFrame: ObserverFrameDeg) => {
+      frameDeg = nextFrame;
+      refreshSixViews();
+    },
   });
+
+  if (sixViewsRoot) {
+    sixViews.mount(sixViewsRoot, (delta) => {
+      ui?.applyFrameDelta(delta.dRaDeg, delta.dDecDeg, delta.dBetaDeg);
+    });
+  }
 
   if (controlsRoot) {
     ui.mount(controlsRoot);

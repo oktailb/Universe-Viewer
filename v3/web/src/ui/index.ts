@@ -27,6 +27,18 @@ export interface ComparisonReportDto {
   max_relative_distance_diff: number | null;
 }
 
+export interface ObserverFrameDeg {
+  raDeg: number;
+  decDeg: number;
+  betaDeg: number;
+}
+
+export interface ObserverLocks {
+  ra: boolean;
+  dec: boolean;
+  beta: boolean;
+}
+
 export interface UiCallbacks {
   onCatalogFileSelected: (file: File) => void;
   onModelChange: (slot: ModelSlot, modelId: string) => void;
@@ -34,6 +46,7 @@ export interface UiCallbacks {
   onMorphChange: (alpha: number) => void;
   onViewModeChange: (mode: ViewMode) => void;
   onIsotropicToggle: (enabled: boolean) => void;
+  onFrameChange: (frame: ObserverFrameDeg) => void;
 }
 
 export interface UniverseUiController {
@@ -42,6 +55,7 @@ export interface UniverseUiController {
   setModelParameters(slot: ModelSlot, specs: ParameterSpecDto[]): void;
   setCatalogCount(count: number): void;
   setComparisonReport(report: ComparisonReportDto | null): void;
+  applyFrameDelta(dRaDeg: number, dDecDeg: number, dBetaDeg: number): void;
 }
 
 const MORPH_SLIDER_MIN = 0;
@@ -49,6 +63,20 @@ const MORPH_SLIDER_MAX = 1;
 const MORPH_SLIDER_STEP = 0.01;
 const PERCENT_FACTOR = 100;
 const PERCENT_DECIMALS = 2;
+const FULL_CIRCLE_DEG = 360;
+const MIN_DEC_DEG = -90;
+const MAX_DEC_DEG = 90;
+const ANGLE_STEP_DEG = 0.5;
+const ANGLE_DECIMALS = 1;
+
+function wrapDeg360(deg: number): number {
+  const w = deg % FULL_CIRCLE_DEG;
+  return w < 0 ? w + FULL_CIRCLE_DEG : w;
+}
+
+function clampDecDeg(deg: number): number {
+  return Math.max(MIN_DEC_DEG, Math.min(MAX_DEC_DEG, deg));
+}
 
 export class DomUniverseUiController implements UniverseUiController {
   private readonly callbacks: UiCallbacks;
@@ -59,6 +87,14 @@ export class DomUniverseUiController implements UniverseUiController {
   private catalogStatus: HTMLElement | null = null;
   private meanDiffEl: HTMLElement | null = null;
   private maxDiffEl: HTMLElement | null = null;
+  private frame: ObserverFrameDeg = { raDeg: 0, decDeg: 0, betaDeg: 0 };
+  private locks: ObserverLocks = { ra: false, dec: false, beta: false };
+  private raInput: HTMLInputElement | null = null;
+  private decInput: HTMLInputElement | null = null;
+  private betaInput: HTMLInputElement | null = null;
+  private raValEl: HTMLElement | null = null;
+  private decValEl: HTMLElement | null = null;
+  private betaValEl: HTMLElement | null = null;
 
   constructor(callbacks: UiCallbacks) {
     this.callbacks = callbacks;
@@ -95,6 +131,7 @@ export class DomUniverseUiController implements UniverseUiController {
     for (const [value, key] of [
       ["morph", "ui.view.mode.morph"],
       ["split", "ui.view.mode.split"],
+      ["six", "ui.view.mode.six"],
     ] as const) {
       const opt = document.createElement("option");
       opt.value = value;
@@ -145,6 +182,7 @@ export class DomUniverseUiController implements UniverseUiController {
       this.maxDiffEl,
     );
 
+    const frameGroup = this.createFrameSection();
     const slotAGroup = this.createSlotSection("A", t("ui.slot.a.label"));
     const slotBGroup = this.createSlotSection("B", t("ui.slot.b.label"));
     this.slotASelect = slotAGroup.select;
@@ -152,7 +190,118 @@ export class DomUniverseUiController implements UniverseUiController {
     this.slotBSelect = slotBGroup.select;
     this.slotBParams = slotBGroup.params;
 
-    root.append(fileGroup, morphGroup, slotAGroup.section, slotBGroup.section);
+    root.append(fileGroup, morphGroup, frameGroup, slotAGroup.section, slotBGroup.section);
+  }
+
+  private createFrameSection(): HTMLElement {
+    const section = document.createElement("section");
+    section.className = "panel-group";
+    section.dataset.testid = "frame-controls";
+
+    const title = document.createElement("label");
+    title.textContent = t("ui.frame.title");
+    section.append(title);
+
+    const buildAxis = (
+      axis: keyof ObserverLocks,
+      labelKey: string,
+      min: number,
+      max: number,
+      initial: number,
+    ): { input: HTMLInputElement; valEl: HTMLElement } => {
+      const row = document.createElement("div");
+      row.className = "param-row";
+
+      const header = document.createElement("div");
+      header.className = "param-header";
+      const name = document.createElement("span");
+      name.textContent = t(labelKey);
+      const valEl = document.createElement("span");
+      valEl.className = "param-value";
+      valEl.textContent = initial.toFixed(ANGLE_DECIMALS);
+      header.append(name, valEl);
+
+      const controls = document.createElement("div");
+      controls.className = "axis-row";
+      const input = document.createElement("input");
+      input.type = "range";
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(ANGLE_STEP_DEG);
+      input.value = String(initial);
+      input.dataset.testid = `frame-slider-${axis}`;
+
+      const lockLabel = document.createElement("label");
+      lockLabel.className = "lock-toggle";
+      lockLabel.title = t("ui.frame.lock");
+      const lockBox = document.createElement("input");
+      lockBox.type = "checkbox";
+      lockBox.dataset.testid = `frame-lock-${axis}`;
+      lockBox.addEventListener("change", () => {
+        this.locks[axis] = lockBox.checked;
+        input.disabled = lockBox.checked;
+      });
+      const lockIcon = document.createElement("span");
+      lockIcon.textContent = "🔒";
+      lockLabel.append(lockBox, lockIcon);
+
+      input.addEventListener("input", () => {
+        if (this.locks[axis]) {
+          return;
+        }
+        const val = Number(input.value);
+        if (axis === "ra") this.frame.raDeg = val;
+        if (axis === "dec") this.frame.decDeg = val;
+        if (axis === "beta") this.frame.betaDeg = val;
+        valEl.textContent = val.toFixed(ANGLE_DECIMALS);
+        this.callbacks.onFrameChange({ ...this.frame });
+      });
+
+      controls.append(input, lockLabel);
+      row.append(header, controls);
+      section.append(row);
+      return { input, valEl };
+    };
+
+    const ra = buildAxis("ra", "ui.frame.ra", 0, FULL_CIRCLE_DEG, this.frame.raDeg);
+    const dec = buildAxis("dec", "ui.frame.dec", MIN_DEC_DEG, MAX_DEC_DEG, this.frame.decDeg);
+    const beta = buildAxis("beta", "ui.frame.beta", 0, FULL_CIRCLE_DEG, this.frame.betaDeg);
+    this.raInput = ra.input;
+    this.raValEl = ra.valEl;
+    this.decInput = dec.input;
+    this.decValEl = dec.valEl;
+    this.betaInput = beta.input;
+    this.betaValEl = beta.valEl;
+
+    const hint = document.createElement("p");
+    hint.textContent = t("ui.frame.drag_hint");
+    section.append(hint);
+    return section;
+  }
+
+  applyFrameDelta(dRaDeg: number, dDecDeg: number, dBetaDeg: number): void {
+    let changed = false;
+    if (!this.locks.ra && dRaDeg !== 0) {
+      this.frame.raDeg = wrapDeg360(this.frame.raDeg + dRaDeg);
+      if (this.raInput) this.raInput.value = String(this.frame.raDeg);
+      if (this.raValEl) this.raValEl.textContent = this.frame.raDeg.toFixed(ANGLE_DECIMALS);
+      changed = true;
+    }
+    if (!this.locks.dec && dDecDeg !== 0) {
+      this.frame.decDeg = clampDecDeg(this.frame.decDeg + dDecDeg);
+      if (this.decInput) this.decInput.value = String(this.frame.decDeg);
+      if (this.decValEl) this.decValEl.textContent = this.frame.decDeg.toFixed(ANGLE_DECIMALS);
+      changed = true;
+    }
+    if (!this.locks.beta && dBetaDeg !== 0) {
+      this.frame.betaDeg = wrapDeg360(this.frame.betaDeg + dBetaDeg);
+      if (this.betaInput) this.betaInput.value = String(this.frame.betaDeg);
+      if (this.betaValEl) this.betaValEl.textContent = this.frame.betaDeg.toFixed(ANGLE_DECIMALS);
+      changed = true;
+    }
+    if (changed) {
+      this.callbacks.onFrameChange({ ...this.frame });
+    }
   }
 
   private createSlotSection(

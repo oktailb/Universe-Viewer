@@ -20,6 +20,9 @@ const CONE_Z_MIN: f64 = 0.2;
 const CONE_Z_MAX: f64 = 1.5;
 const CONE_HALF_ANGLE: f64 = 0.25;
 const CONE_SEED: u64 = 7;
+const PROJECTION_EPS: f32 = 1e-4;
+const SIX_VIEWS_COUNT: usize = 6;
+const STRIDE_XY: usize = 2;
 
 #[derive(Deserialize)]
 struct I18nCatalog {
@@ -103,6 +106,19 @@ fn session_updates_parameters_curves_and_isotropic_cone() {
         .unwrap();
     assert_eq!(cone.len(), CONE_COUNT * STRIDE_XYZ);
     assert!(cone.iter().all(|v| v.is_finite()));
+
+    // Six orthogonal projections: 6 blocks * 1 object * 2 floats = 12 floats.
+    // Object is along +X (ra=0, dec=0, z=1.5); with observer (0, 0, 0),
+    // Edge1 = (P, T) => (d, 0) and Front1 = (P, R) => (d, 0).
+    let six = session
+        .compute_six_projections_xy_key("A", 0.0, 0.0, 0.0)
+        .unwrap();
+    assert_eq!(six.len(), SIX_VIEWS_COUNT * STRIDE_XY);
+    assert!((six[0] - after[0]).abs() < PROJECTION_EPS);
+    assert!(six[1].abs() < PROJECTION_EPS);
+    // Front1 is view index 3 => offset 6.
+    assert!((six[3 * STRIDE_XY] - after[0]).abs() < PROJECTION_EPS);
+    assert!(six[3 * STRIDE_XY + 1].abs() < PROJECTION_EPS);
 }
 
 #[test]

@@ -94,7 +94,7 @@ v3/
 - [x] Exposition `uv-wasm` : `UniverseSession` complet + bundle compilé via `wasm-pack` 0.15.1 (`uv_wasm_bg.wasm` : 257,8 Ko gzippé en dev).
 - [x] Socle rendu **WebGL2** (`WebGl2CosmographyRenderer` avec fallback Canvas 2D, caméra orbitale/zoom et morphing GPU continu A → B).
 - [ ] Vues cosmographiques complètes :
-  - [ ] Les 6 projections 2D historiques (*Edge 1–3*, *Front 1–3*) synchronisées avec l’outil hypercube 4D.
+  - [x] Les 6 projections 2D historiques (*Edge 1–3*, *Front 1–3*) calculées en Rust/WASM (`ProjectionBasis`), avec sliders `(α, δ, β)` verrouillables + rotation directe au glisser. Reste la sélection par hypercube 4D.
   - [ ] Vue **3D interactive** (projection stéréographique / gnomonique de $S^3$ et $H^3$, rotation libre).
 - [x] **Mode pédagogique A/B** :
   - [x] Split-screen synchronisé (même catalogue, même caméra, modèle A à gauche | modèle B à droite via `gl.scissor`).

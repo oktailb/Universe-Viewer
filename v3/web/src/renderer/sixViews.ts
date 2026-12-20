@@ -1,0 +1,205 @@
+/**
+ * Renderer for the six historical orthogonal 2D projections (`Edge 1–3`, `Front 1–3`)
+ * arranged in a synchronized 3×2 grid.
+ *
+ * All projection math is computed in Rust/WASM via `uv_core::geometry::ProjectionBasis`.
+ * Dragging on any panel rotates the observer frame `(α, δ)` — or roll `β` while holding Shift —
+ * respecting axis locks synchronized with the UI sliders.
+ */
+
+import { t } from "../i18n.js";
+
+const SIX_VIEW_KEYS = [
+  "ui.view.edge1",
+  "ui.view.edge2",
+  "ui.view.edge3",
+  "ui.view.front1",
+  "ui.view.front2",
+  "ui.view.front3",
+] as const;
+
+const VIEW_COUNT = SIX_VIEW_KEYS.length;
+const STRIDE_XY = 2;
+const CANVAS_WIDTH_PX = 360;
+const CANVAS_HEIGHT_PX = 280;
+const PLOT_PADDING_RATIO = 0.88;
+const POINT_SIZE_PX = 2;
+const DRAG_SENSITIVITY_DEG_PER_PX = 0.45;
+const BG_COLOR = "#080a12";
+const AXIS_COLOR = "rgba(147, 161, 190, 0.25)";
+const COLOR_A_RGBA = "rgba(89, 199, 255, 0.82)";
+const COLOR_B_RGBA = "rgba(255, 166, 64, 0.55)";
+
+export interface FrameDeltaDeg {
+  dRaDeg: number;
+  dDecDeg: number;
+  dBetaDeg: number;
+}
+
+/**
+ * Renders 6 contiguous `[x, y, ...]` projection blocks per model onto a 3×2 canvas grid.
+ */
+export class SixViewsGridRenderer {
+  private readonly canvases: HTMLCanvasElement[] = [];
+  private readonly contexts: (CanvasRenderingContext2D | null)[] = [];
+  private projA: Float32Array = new Float32Array(0);
+  private projB: Float32Array = new Float32Array(0);
+  private morph = 0;
+  private dragging = false;
+  private lastX = 0;
+  private lastY = 0;
+  private onDragDelta: ((delta: FrameDeltaDeg) => void) | null = null;
+
+  mount(root: HTMLElement, onDragDelta: (delta: FrameDeltaDeg) => void): void {
+    this.onDragDelta = onDragDelta;
+    root.innerHTML = "";
+    this.canvases.length = 0;
+    this.contexts.length = 0;
+
+    for (let i = 0; i < VIEW_COUNT; i += 1) {
+      const card = document.createElement("figure");
+      card.className = "six-view-card";
+
+      const caption = document.createElement("figcaption");
+      caption.textContent = t(SIX_VIEW_KEYS[i]);
+
+      const canvas = document.createElement("canvas");
+      canvas.width = CANVAS_WIDTH_PX;
+      canvas.height = CANVAS_HEIGHT_PX;
+      canvas.dataset.testid = `six-view-${i}`;
+
+      canvas.addEventListener("pointerdown", (e) => {
+        this.dragging = true;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        canvas.setPointerCapture(e.pointerId);
+      });
+      canvas.addEventListener("pointermove", (e) => {
+        if (!this.dragging || !this.onDragDelta) {
+          return;
+        }
+        const dx = e.clientX - this.lastX;
+        const dy = e.clientY - this.lastY;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        if (e.shiftKey) {
+          this.onDragDelta({
+            dRaDeg: 0,
+            dDecDeg: 0,
+            dBetaDeg: dx * DRAG_SENSITIVITY_DEG_PER_PX,
+          });
+        } else {
+          this.onDragDelta({
+            dRaDeg: -dx * DRAG_SENSITIVITY_DEG_PER_PX,
+            dDecDeg: dy * DRAG_SENSITIVITY_DEG_PER_PX,
+            dBetaDeg: 0,
+          });
+        }
+      });
+      canvas.addEventListener("pointerup", () => {
+        this.dragging = false;
+      });
+      canvas.addEventListener("pointercancel", () => {
+        this.dragging = false;
+      });
+
+      card.append(caption, canvas);
+      root.append(card);
+      this.canvases.push(canvas);
+      this.contexts.push(canvas.getContext("2d"));
+    }
+
+    this.render();
+  }
+
+  setProjections(projA: Float32Array, projB: Float32Array): void {
+    this.projA = projA;
+    this.projB = projB;
+    this.render();
+  }
+
+  setMorphFactor(alpha: number): void {
+    this.morph = Math.max(0, Math.min(1, alpha));
+    this.render();
+  }
+
+  render(): void {
+    const totalFloats = Math.min(this.projA.length, this.projB.length);
+    const floatsPerView = Math.floor(totalFloats / VIEW_COUNT);
+    const pointsPerView = Math.floor(floatsPerView / STRIDE_XY);
+
+    for (let v = 0; v < VIEW_COUNT; v += 1) {
+      const ctx = this.contexts[v];
+      const canvas = this.canvases[v];
+      if (!ctx || !canvas) {
+        continue;
+      }
+
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.fillStyle = BG_COLOR;
+      ctx.fillRect(0, 0, w, h);
+
+      // Draw centered axes.
+      const cx = w / 2;
+      const cy = h / 2;
+      ctx.strokeStyle = AXIS_COLOR;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, cy);
+      ctx.lineTo(w, cy);
+      ctx.moveTo(cx, 0);
+      ctx.lineTo(cx, h);
+      ctx.stroke();
+
+      if (pointsPerView <= 0) {
+        continue;
+      }
+
+      const offset = v * floatsPerView;
+      let maxExtent = 1e-6;
+      for (let i = 0; i < pointsPerView; i += 1) {
+        const idx = offset + i * STRIDE_XY;
+        const ax = Math.abs(this.projA[idx]);
+        const ay = Math.abs(this.projA[idx + 1]);
+        const bx = Math.abs(this.projB[idx]);
+        const by = Math.abs(this.projB[idx + 1]);
+        if (ax > maxExtent) maxExtent = ax;
+        if (ay > maxExtent) maxExtent = ay;
+        if (bx > maxExtent) maxExtent = bx;
+        if (by > maxExtent) maxExtent = by;
+      }
+
+      const scale = (Math.min(w, h) / 2) * PLOT_PADDING_RATIO / maxExtent;
+
+      // Render morphed points or dual A/B overlay depending on morph slider.
+      if (this.morph <= 0.01) {
+        this.plotBlock(ctx, this.projA, offset, pointsPerView, cx, cy, scale, COLOR_A_RGBA);
+      } else if (this.morph >= 0.99) {
+        this.plotBlock(ctx, this.projB, offset, pointsPerView, cx, cy, scale, COLOR_B_RGBA);
+      } else {
+        this.plotBlock(ctx, this.projA, offset, pointsPerView, cx, cy, scale, COLOR_A_RGBA);
+        this.plotBlock(ctx, this.projB, offset, pointsPerView, cx, cy, scale, COLOR_B_RGBA);
+      }
+    }
+  }
+
+  private plotBlock(
+    ctx: CanvasRenderingContext2D,
+    buffer: Float32Array,
+    offset: number,
+    count: number,
+    cx: number,
+    cy: number,
+    scale: number,
+    color: string,
+  ): void {
+    ctx.fillStyle = color;
+    for (let i = 0; i < count; i += 1) {
+      const idx = offset + i * STRIDE_XY;
+      const sx = cx + buffer[idx] * scale;
+      const sy = cy - buffer[idx + 1] * scale;
+      ctx.fillRect(sx, sy, POINT_SIZE_PX, POINT_SIZE_PX);
+    }
+  }
+}

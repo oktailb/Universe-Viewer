@@ -27,7 +27,7 @@ const COLOR_MODEL_B: readonly [number, number, number] = [1.0, 0.65, 0.25];
 const COLOR_ISOTROPIC: readonly [number, number, number] = [0.25, 0.9, 0.55];
 const SPLIT_DIVIDER_CLEAR_RGBA: readonly [number, number, number, number] = [0.05, 0.06, 0.1, 1.0];
 
-export type ViewMode = "morph" | "split";
+export type ViewMode = "morph" | "split" | "six";
 
 export interface CosmographyRenderer {
   attach(canvas: HTMLCanvasElement): void;

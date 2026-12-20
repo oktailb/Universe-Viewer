@@ -67,6 +67,19 @@
     "ui.view.mode.label": "Mode d'affichage A/B",
     "ui.view.mode.morph": "Morphing continu (A → B)",
     "ui.view.mode.split": "Écran scindé synchronisé (A | B)",
-    "ui.isotropic.toggle.label": "Superposer un cône isotrope (modèle A)"
+    "ui.view.mode.six": "6 projections historiques (Edge / Front)",
+    "ui.isotropic.toggle.label": "Superposer un cône isotrope (modèle A)",
+    "ui.frame.title": "Repère de projection (α, δ, β)",
+    "ui.frame.ra": "α — Ascension droite (°)",
+    "ui.frame.dec": "δ — Déclinaison (°)",
+    "ui.frame.beta": "β — Rotation (°)",
+    "ui.frame.lock": "Verrouiller",
+    "ui.frame.drag_hint": "Glisser sur une vue pour pivoter (Maj + glisser pour β). Les axes verrouillés restent fixes.",
+    "ui.view.edge1": "Edge 1 — (P, T)",
+    "ui.view.edge2": "Edge 2 — (Q, T)",
+    "ui.view.edge3": "Edge 3 — (R, T)",
+    "ui.view.front1": "Front 1 — (P, R)",
+    "ui.view.front2": "Front 2 — (P, Q)",
+    "ui.view.front3": "Front 3 — (Q, R)"
   }
 }

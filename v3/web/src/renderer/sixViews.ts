@@ -186,20 +186,41 @@ export class SixViewsGridRenderer {
       }
 
       const offset = v * floatsPerView;
+      const isEdgeView = v < 3;
       let maxExtent = 1e-6;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let maxAbsX = 1e-6;
       for (let i = 0; i < pointsPerView; i += 1) {
         const idx = offset + i * STRIDE_XY;
-        const ax = Math.abs(this.projA[idx]);
-        const ay = Math.abs(this.projA[idx + 1]);
-        const bx = Math.abs(this.projB[idx]);
-        const by = Math.abs(this.projB[idx + 1]);
-        if (ax > maxExtent) maxExtent = ax;
-        if (ay > maxExtent) maxExtent = ay;
-        if (bx > maxExtent) maxExtent = bx;
-        if (by > maxExtent) maxExtent = by;
+        const ax = this.projA[idx];
+        const ay = this.projA[idx + 1];
+        const bx = this.projB[idx];
+        const by = this.projB[idx + 1];
+        if (Math.abs(ax) > maxAbsX) maxAbsX = Math.abs(ax);
+        if (Math.abs(bx) > maxAbsX) maxAbsX = Math.abs(bx);
+        if (ay < minY) minY = ay;
+        if (ay > maxY) maxY = ay;
+        if (by < minY) minY = by;
+        if (by > maxY) maxY = by;
+        const absA = Math.max(Math.abs(ax), Math.abs(ay));
+        const absB = Math.max(Math.abs(bx), Math.abs(by));
+        if (absA > maxExtent) maxExtent = absA;
+        if (absB > maxExtent) maxExtent = absB;
       }
 
-      const scale = ((Math.min(w, h) / 2) * PLOT_PADDING_RATIO) / maxExtent;
+      // On Edge views (P/Q/R, T), auto-frame vertically around the curved sheet midpoint
+      // so realistic small curvatures (|Ω_k| ≈ 0.05) stay clearly visible instead of
+      // collapsing to the top/bottom edge around t = ±R₀.
+      const spanY = maxY - minY;
+      const useEdgeAutoFrame = isEdgeView && Number.isFinite(spanY) && spanY > 1e-3;
+      const scaleX = useEdgeAutoFrame
+        ? ((w / 2) * PLOT_PADDING_RATIO) / maxAbsX
+        : ((Math.min(w, h) / 2) * PLOT_PADDING_RATIO) / maxExtent;
+      const scaleY = useEdgeAutoFrame
+        ? ((h / 2) * PLOT_PADDING_RATIO) / (0.5 * spanY)
+        : scaleX;
+      const yCenter = useEdgeAutoFrame ? 0.5 * (minY + maxY) : 0;
       const pointPx = Math.max(1, Math.round(POINT_SIZE_PX * dpr));
 
       const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
@@ -211,7 +232,9 @@ export class SixViewsGridRenderer {
           pointsPerView,
           cx,
           cy,
-          scale,
+          yCenter,
+          scaleX,
+          scaleY,
           pointPx,
           `rgba(${COLOR_A_RGB}, ${BASE_POINT_ALPHA * alphaA})`,
         );
@@ -224,7 +247,9 @@ export class SixViewsGridRenderer {
           pointsPerView,
           cx,
           cy,
-          scale,
+          yCenter,
+          scaleX,
+          scaleY,
           pointPx,
           `rgba(${COLOR_B_RGB}, ${BASE_POINT_ALPHA * alphaB})`,
         );
@@ -239,15 +264,17 @@ export class SixViewsGridRenderer {
     count: number,
     cx: number,
     cy: number,
-    scale: number,
+    yCenter: number,
+    scaleX: number,
+    scaleY: number,
     pointPx: number,
     color: string,
   ): void {
     ctx.fillStyle = color;
     for (let i = 0; i < count; i += 1) {
       const idx = offset + i * STRIDE_XY;
-      const sx = cx + buffer[idx] * scale;
-      const sy = cy - buffer[idx + 1] * scale;
+      const sx = cx + buffer[idx] * scaleX;
+      const sy = cy - (buffer[idx + 1] - yCenter) * scaleY;
       ctx.fillRect(sx, sy, pointPx, pointPx);
     }
   }

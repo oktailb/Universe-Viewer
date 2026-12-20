@@ -71,7 +71,7 @@ v3/
 - [x] Modèle **FLRW courbe ($\Lambda$CDM avec $\Omega_\Lambda, \Omega_m, \Omega_k, \Omega_r$ + extension $w_0 w_a$CDM)** :
   - [x] Distance comobile $d_C(z)$, $d_M(z)$, $d_L(z)$, $d_A(z)$, temps de regard en arrière $t_L(z)$, volume comobile total $V_C(z)$ (développement limité près de la platitude).
   - [x] Plongement 4D ($S^3, H^3, \mathbb{R}^3$), repère mobile $(\alpha, \delta, \beta)$, 6 projections 2D, sélection par hypercube 4D et distance géodésique entre 2 objets.
-  - [x] Courbes de diagnostic de base : `compute_distance_curve`, `compute_lookback_curve` et `compare_models_ab` (métrique symétrique A/B). Restent : $a(t)$, $1/\sqrt{P(a)}$ et diagramme $(\Omega_m, \Omega_\Lambda)$ (platitude, rebond, iso-âges, cellules causales corrigées).
+  - [x] Courbes de diagnostic et plan $(\Omega_m, \Omega_\Lambda)$ : `compute_distance_curve`, `compute_lookback_curve`, `compare_models_ab`, et frontières exactes `compute_omega_plane_curves` (platitude, $q_0 = 0$, rebond/sans Big Bang, recontraction). Restent : $a(t)$, $1/\sqrt{P(a)}$ et courbes iso-âges.
   - [x] Générateur isotrope rigoureux sur $S^2$ (base orthonormée 3D exacte, sans singularité polaire, reproductible par graine, configuration runtime).
 - [x] Parseurs de catalogues : ASCII historique (`Burbridge-p.txt` / virgules locales, 7 236 quasars), CSV (`,`/`;`, conversion deg→rad), **VOTable (XML)** conforme IVOA (`Burbridge.xml`, 7 237 entrées avec suffixes VizieR gérés).
 - [x] Suite de validation croisée Python (`validation/`) contre `astropy.cosmology` : `tests/fixtures/astropy_reference.json` généré (Astropy 8.0.3, 5 cas dont `flat_lcdm_planck18_like`, `open`, `closed` et `curved_w0wa_cdm`), `flrw_matches_astropy_reference_within_1e_8` vert (`1e-8`).
@@ -99,7 +99,7 @@ v3/
 - [x] **Mode pédagogique A/B** :
   - [x] Split-screen synchronisé (même catalogue, même caméra, modèle A à gauche | modèle B à droite via `gl.scissor`).
   - [x] Curseur de **fondu d’opacité conservatif** A / B (sans déformation géométrique : A seul à `0`, les deux à 100 % à `0.5`, B seul à `1`) + métriques d’écart relatif moyen/max (`compare_ab`) + superposition du catalogue isotrope (modèle A).
-- [x] Panneau de contrôle auto-généré depuis `ParameterSpec` + import fichier catalogue (ASCII / CSV / VOTable) + i18n `v3/config/i18n/fr.json`. Restent le diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable et l’éditeur Sandbox.
+- [x] Panneau de contrôle auto-généré depuis `ParameterSpec` (sliders + saisie numérique exacte + synchronisation de fermeture + badge géométrie) + diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable + import fichier catalogue (ASCII / CSV / VOTable) + i18n `v3/config/i18n/fr.json`. Reste l’éditeur Sandbox.
 
 ### Phase 4 — Catalogues modernes, effets relativistes & écosystème
 - [ ] Connecteur **IVOA TAP** depuis le navigateur : chargement à la demande de sous-ensembles **VizieR, SDSS, DESI, Milliquas, Gaia QSOs** (plus import local FITS/VOTable/CSV par glisser-déposer).

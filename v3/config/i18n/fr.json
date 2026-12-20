@@ -84,6 +84,12 @@
     "ui.curvature.flat": "plat (ℝ³, t = 0)",
     "ui.curvature.closed": "fermé (S³, k > 0)",
     "ui.curvature.open": "ouvert (H³, k < 0)",
-    "ui.curvature.badge": "Géométrie A : {geomA} · B : {geomB}"
+    "ui.curvature.badge": "Géométrie A : {geomA} · B : {geomB}",
+    "diagnostic.plane.flatness": "Platitude (Ω_k = 0)",
+    "diagnostic.plane.coasting": "Accélération nulle (q₀ = 0)",
+    "diagnostic.plane.bounce": "Frontière de rebond / sans Big Bang",
+    "diagnostic.plane.recollapse": "Frontière de recontraction",
+    "ui.omega_plane.title": "Plan interactif (Ω_m, Ω_Λ)",
+    "ui.omega_plane.hint": "Cliquer ou glisser pour régler le modèle A."
   }
 }

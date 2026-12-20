@@ -5,6 +5,7 @@
 
 import { t } from "../i18n.js";
 import type { ViewMode } from "../renderer/index.js";
+import { OmegaPlaneWidget, type OmegaPlaneCurvesDto } from "./omegaPlane.js";
 
 export type ModelSlot = "A" | "B";
 
@@ -47,6 +48,7 @@ export interface UiCallbacks {
   onViewModeChange: (mode: ViewMode) => void;
   onIsotropicToggle: (enabled: boolean) => void;
   onFrameChange: (frame: ObserverFrameDeg) => void;
+  onOmegaPlanePick: (om0: number, ode0: number) => void;
 }
 
 export interface UniverseUiController {
@@ -54,6 +56,8 @@ export interface UniverseUiController {
   setAvailableModels(modelIds: string[], selectedA: string, selectedB: string): void;
   setModelParameters(slot: ModelSlot, specs: ParameterSpecDto[]): void;
   syncParameterValues(slot: ModelSlot, values: Record<string, number>): void;
+  setOmegaPlaneCurves(curves: OmegaPlaneCurvesDto): void;
+  setOmegaPlanePoint(om0: number, ode0: number): void;
   setCurvatureInfo(geomA: string, geomB: string): void;
   setCatalogCount(count: number): void;
   setComparisonReport(report: ComparisonReportDto | null): void;
@@ -96,6 +100,7 @@ export class DomUniverseUiController implements UniverseUiController {
   private meanDiffEl: HTMLElement | null = null;
   private maxDiffEl: HTMLElement | null = null;
   private curvatureEl: HTMLElement | null = null;
+  private readonly omegaPlane = new OmegaPlaneWidget();
   private readonly paramControls: Record<
     ModelSlot,
     Map<string, { slider: HTMLInputElement; numberInput: HTMLInputElement }>
@@ -203,6 +208,10 @@ export class DomUniverseUiController implements UniverseUiController {
     );
 
     const frameGroup = this.createFrameSection();
+    const omegaGroup = document.createElement("div");
+    this.omegaPlane.mount(omegaGroup, (om0, ode0) => {
+      this.callbacks.onOmegaPlanePick(om0, ode0);
+    });
     const slotAGroup = this.createSlotSection("A", t("ui.slot.a.label"));
     const slotBGroup = this.createSlotSection("B", t("ui.slot.b.label"));
     this.slotASelect = slotAGroup.select;
@@ -210,7 +219,7 @@ export class DomUniverseUiController implements UniverseUiController {
     this.slotBSelect = slotBGroup.select;
     this.slotBParams = slotBGroup.params;
 
-    root.append(fileGroup, morphGroup, frameGroup, slotAGroup.section, slotBGroup.section);
+    root.append(fileGroup, morphGroup, omegaGroup, frameGroup, slotAGroup.section, slotBGroup.section);
   }
 
   private createFrameSection(): HTMLElement {
@@ -453,6 +462,14 @@ export class DomUniverseUiController implements UniverseUiController {
         ctrl.numberInput.value = Number(val.toPrecision(7)).toString();
       }
     }
+  }
+
+  setOmegaPlaneCurves(curves: OmegaPlaneCurvesDto): void {
+    this.omegaPlane.setCurves(curves);
+  }
+
+  setOmegaPlanePoint(om0: number, ode0: number): void {
+    this.omegaPlane.setPoint(om0, ode0);
   }
 
   setCurvatureInfo(geomA: string, geomB: string): void {

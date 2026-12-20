@@ -6,7 +6,10 @@
 use wasm_bindgen::prelude::*;
 
 use uv_core::catalog::{Catalog, CatalogFormat, parse_catalog};
-use uv_core::diagnostics::{ComparisonReport, Curve2D, compare_models_ab, compute_distance_curve};
+use uv_core::diagnostics::{
+    ComparisonReport, Curve2D, OmegaPlaneCurves, compare_models_ab, compute_distance_curve,
+    compute_omega_plane_curves,
+};
 use uv_core::geometry::{MetricSignature, ObserverFrame, ProjectionBasis, ViewKind};
 use uv_core::model::{CosmologyModel, ModelRegistry, ParameterSpec};
 use uv_core::numerics::{IsotropicConeConfig, generate_isotropic_catalog};
@@ -172,6 +175,15 @@ impl UniverseSession {
             out.push(p.t as f32);
         }
         Ok(out)
+    }
+
+    /// Samples boundary curves on the $(\Omega_m, \Omega_\Lambda)$ plane (native-testable core).
+    pub fn omega_plane_curves_key(
+        &self,
+        om_max: f64,
+        samples: usize,
+    ) -> Result<OmegaPlaneCurves, &'static str> {
+        compute_omega_plane_curves(om_max, samples).map_err(|err| err.i18n_key())
     }
 
     /// Computes an A/B comparison report between slot A and slot B (native-testable core).
@@ -352,6 +364,18 @@ impl UniverseSession {
     ) -> Result<Vec<f32>, JsValue> {
         self.compute_six_projections_xy_key(slot, ra_rad, dec_rad, beta_rad)
             .map_err(JsValue::from_str)
+    }
+
+    /// Samples classic boundary curves on the $(\Omega_m, \Omega_\Lambda)$ parameter plane.
+    pub fn compute_omega_plane_curves(
+        &self,
+        om_max: f64,
+        samples: usize,
+    ) -> Result<JsValue, JsValue> {
+        let curves = self
+            .omega_plane_curves_key(om_max, samples)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&curves).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 
     /// Runs a quantitative A/B comparison between slot A and slot B on the loaded catalog.

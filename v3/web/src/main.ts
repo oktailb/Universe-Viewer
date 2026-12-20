@@ -17,6 +17,11 @@ import {
   type ObserverFrameDeg,
   type ParameterSpecDto,
 } from "./ui/index.js";
+import {
+  OMEGA_PLANE_OM_MAX,
+  OMEGA_PLANE_SAMPLES,
+  type OmegaPlaneCurvesDto,
+} from "./ui/omegaPlane.js";
 
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -60,6 +65,8 @@ interface WasmSessionHandle {
     halfAngleRad: number,
     seed: bigint,
   ): Float32Array;
+  compute_distance_curve?(slot: string, zMax: number, samples: number): unknown;
+  compute_omega_plane_curves(omMax: number, samples: number): OmegaPlaneCurvesDto;
   compare_ab(): ComparisonReportDto;
 }
 
@@ -142,6 +149,9 @@ export async function bootstrap(): Promise<void> {
       values[spec.id] = session.get_model_parameter(slot, spec.id);
     }
     ui.syncParameterValues(slot, values);
+    if (slot === "A" && values.Om0 !== undefined && values.Ode0 !== undefined) {
+      ui.setOmegaPlanePoint(values.Om0, values.Ode0);
+    }
   };
 
   const flushScene = (): void => {
@@ -317,6 +327,23 @@ export async function bootstrap(): Promise<void> {
       dirtySixB = true;
       scheduleRefresh();
     },
+    onOmegaPlanePick: (om0: number, ode0: number) => {
+      if (!session) {
+        return;
+      }
+      try {
+        session.set_model_parameter("A", "Om0", om0);
+        session.set_model_parameter("A", "Ode0", ode0);
+        syncSlotValues("A");
+        dirtyA = true;
+        dirtySixA = true;
+        dirtyIso = isoEnabled;
+        dirtyCompare = true;
+        scheduleRefresh();
+      } catch {
+        // Ignore clicks on models that do not expose Om0 / Ode0 (e.g. tired light).
+      }
+    },
   });
 
   if (sixViewsRoot) {
@@ -355,6 +382,9 @@ export async function bootstrap(): Promise<void> {
     );
     syncSlotParameters("A");
     syncSlotParameters("B");
+    ui.setOmegaPlaneCurves(
+      session.compute_omega_plane_curves(OMEGA_PLANE_OM_MAX, OMEGA_PLANE_SAMPLES),
+    );
     syncCurvatureBadge();
   } catch (err) {
     statusEl.textContent = t("ui.wasm.status.error", { detail: String(err) });

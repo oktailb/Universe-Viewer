@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use uv_core::catalog::{Catalog, CatalogObject};
-use uv_core::diagnostics::{compare_models_ab, compute_distance_curve, compute_lookback_curve};
+use uv_core::diagnostics::{
+    compare_models_ab, compute_distance_curve, compute_lookback_curve, compute_omega_plane_curves,
+    omega_lambda_bounce, omega_lambda_recollapse,
+};
 use uv_core::geometry::{MetricSignature, Vec4};
 use uv_core::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
 use uv_core::models::flrw::FlrwModel;
@@ -211,11 +214,91 @@ fn compare_models_ab_is_symmetric_exact_and_handles_empty_or_zero_z() {
 }
 
 #[test]
+fn omega_plane_curves_satisfy_exact_friedmann_double_root_conditions() {
+    const PLANE_OM_MAX: f64 = 2.5;
+    const PLANE_SAMPLES: usize = 26;
+    const DOUBLE_ROOT_TOL: f64 = 1e-11;
+
+    // Exact anchor values from the depressed cubic.
+    rel_close(omega_lambda_bounce(0.0), 1.0);
+    rel_close(omega_lambda_bounce(0.5), 2.0);
+    rel_close(omega_lambda_bounce(1.0), 1.5 * 3.0_f64.sqrt());
+    rel_close(omega_lambda_recollapse(0.5), 0.0);
+    rel_close(omega_lambda_recollapse(1.0), 0.0);
+
+    // Verify Friedmann double root f(a*) = 0 and f'(a*) = 0 for both branches.
+    for om in [0.1, 0.3, 0.5, 0.7, 1.0, 1.5, 2.0] {
+        let ol = omega_lambda_bounce(om);
+        let ok = 1.0 - om - ol;
+        let a_star = (om / (2.0 * ol)).cbrt();
+        let f_val = ol * a_star.powi(3) + ok * a_star + om;
+        let fp_val = 3.0 * ol * a_star.powi(2) + ok;
+        assert!(f_val.abs() < DOUBLE_ROOT_TOL, "om={om}, f={f_val}");
+        assert!(fp_val.abs() < DOUBLE_ROOT_TOL, "om={om}, f'={fp_val}");
+    }
+
+    // Recollapse branch satisfies the lower double root for om > 1 (a* > 1, 0 < ol < 1).
+    for om in [1.2, 1.8, 2.5] {
+        let ol = omega_lambda_recollapse(om);
+        assert!(ol > 0.0 && ol < 1.0, "recollapse ol out of range: {ol}");
+        let ok = 1.0 - om - ol;
+        let a_star = (om / (2.0 * ol)).cbrt();
+        assert!(
+            a_star > 1.0,
+            "recollapse must occur at a* > 1, got {a_star}"
+        );
+        let f_val = ol * a_star.powi(3) + ok * a_star + om;
+        let fp_val = 3.0 * ol * a_star.powi(2) + ok;
+        assert!(
+            f_val.abs() < DOUBLE_ROOT_TOL,
+            "recollapse om={om}, f={f_val}"
+        );
+        assert!(
+            fp_val.abs() < DOUBLE_ROOT_TOL,
+            "recollapse om={om}, f'={fp_val}"
+        );
+    }
+
+    let curves = compute_omega_plane_curves(PLANE_OM_MAX, PLANE_SAMPLES).unwrap();
+    assert_eq!(curves.flatness.points.len(), PLANE_SAMPLES);
+    assert_eq!(curves.coasting.points.len(), PLANE_SAMPLES);
+    assert_eq!(curves.bounce.points.len(), PLANE_SAMPLES);
+    assert_eq!(curves.recollapse.points.len(), PLANE_SAMPLES);
+    assert_eq!(curves.flatness.label, "diagnostic.plane.flatness");
+    rel_close(curves.flatness.points[0].x, 0.0);
+    rel_close(curves.flatness.points[1].x, 0.1);
+    rel_close(curves.flatness.points.last().unwrap().x, PLANE_OM_MAX);
+    rel_close(curves.flatness.points.last().unwrap().y, 1.0 - PLANE_OM_MAX);
+    rel_close(curves.coasting.points.last().unwrap().y, 0.5 * PLANE_OM_MAX);
+
+    let min_plane = compute_omega_plane_curves(0.0, 2).unwrap();
+    assert_eq!(min_plane.flatness.points.len(), 2);
+    assert_eq!(min_plane.flatness.points[0].x, 0.0);
+
+    assert_eq!(
+        compute_omega_plane_curves(-1.0, PLANE_SAMPLES)
+            .unwrap_err()
+            .i18n_key(),
+        "error.model.out_of_range"
+    );
+    assert_eq!(
+        compute_omega_plane_curves(PLANE_OM_MAX, 1)
+            .unwrap_err()
+            .i18n_key(),
+        "error.diagnostics.invalid_samples"
+    );
+}
+
+#[test]
 fn diagnostics_i18n_keys_exist_in_fr_catalog() {
     let i18n: I18nCatalog = serde_json::from_str(I18N_FR_JSON).unwrap();
     for key in [
         "diagnostic.curve.distance",
         "diagnostic.curve.lookback_time",
+        "diagnostic.plane.flatness",
+        "diagnostic.plane.coasting",
+        "diagnostic.plane.bounce",
+        "diagnostic.plane.recollapse",
         "error.diagnostics.invalid_samples",
         "error.diagnostics.missing_distance",
         "error.diagnostics.missing_lookback_time",

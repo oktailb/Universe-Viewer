@@ -1,0 +1,17 @@
+# Configuration for `cargo-mutants` in Universe Viewer V3.
+# Run from `v3/` with: `cargo mutants -p uv-core -j 4`
+#
+# Note: unit/mutation tests rely strictly on small frozen fixtures under
+# `crates/uv-core/tests/fixtures/`. Keep heavy real datasets inside `v3/data/`
+# ignored by git (or fetched on demand) so `--gitignore` avoids copying them
+# into parallel temporary build trees.
+
+exclude_globs = [
+    # Placeholder modules awaiting TDD implementation
+    "crates/uv-core/src/diagnostics.rs",
+    "crates/uv-core/src/sandbox.rs",
+    "crates/uv-core/src/models/custom.rs",
+]
+minimum_test_timeout = 20
+gitignore = true
+copy_vcs = false

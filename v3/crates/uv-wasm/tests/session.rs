@@ -1,0 +1,138 @@
+//! Native integration tests for `uv_wasm::UniverseSession` core logic.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use uv_core::numerics::IsotropicConeConfig;
+use uv_wasm::UniverseSession;
+
+const I18N_FR_JSON: &str = include_str!("../../../config/i18n/fr.json");
+const SAMPLE_ASCII_FIXTURE: &str =
+    include_str!("../../uv-core/tests/fixtures/burbridge_dot_sample.txt");
+const SAMPLE_COUNT: usize = 10;
+const STRIDE_XYZ: usize = 3;
+const STRIDE_XYZT: usize = 4;
+const CUSTOM_H0: f64 = 75.0;
+const CURVE_Z_MAX: f64 = 3.0;
+const CURVE_SAMPLES: usize = 6;
+const CONE_COUNT: usize = 12;
+const CONE_Z_MIN: f64 = 0.2;
+const CONE_Z_MAX: f64 = 1.5;
+const CONE_HALF_ANGLE: f64 = 0.25;
+const CONE_SEED: u64 = 7;
+
+#[derive(Deserialize)]
+struct I18nCatalog {
+    messages: BTreeMap<String, String>,
+}
+
+#[test]
+fn session_loads_catalog_and_computes_ab_positions_and_report() {
+    let mut session = UniverseSession::new();
+    assert_eq!(session.list_model_ids(), vec!["flrw_lcdm", "tired_light"]);
+    assert_eq!(session.slot_model_id("A").unwrap(), "flrw_lcdm");
+    assert_eq!(session.slot_model_id("B").unwrap(), "tired_light");
+    assert_eq!(session.object_count(), 0);
+    assert_eq!(
+        session.compute_positions_xyz_key("A").unwrap_err(),
+        "error.wasm.no_catalog"
+    );
+
+    let loaded = session
+        .load_catalog_key(SAMPLE_ASCII_FIXTURE, "ascii_legacy")
+        .unwrap();
+    assert_eq!(loaded, SAMPLE_COUNT);
+    assert_eq!(session.object_count(), SAMPLE_COUNT);
+
+    let pos_a = session.compute_positions_xyz_key("A").unwrap();
+    let pos_b = session.compute_positions_xyz_key("B").unwrap();
+    let pos_a_4d = session.compute_positions_xyzt_key("A").unwrap();
+    assert_eq!(pos_a.len(), SAMPLE_COUNT * STRIDE_XYZ);
+    assert_eq!(pos_b.len(), SAMPLE_COUNT * STRIDE_XYZ);
+    assert_eq!(pos_a_4d.len(), SAMPLE_COUNT * STRIDE_XYZT);
+    assert!(pos_a.iter().all(|v| v.is_finite()));
+    assert!(pos_b.iter().all(|v| v.is_finite()));
+
+    let report = session.compare_ab_key().unwrap();
+    assert_eq!(report.model_a_id, "flrw_lcdm");
+    assert_eq!(report.model_b_id, "tired_light");
+    assert_eq!(report.object_count, SAMPLE_COUNT);
+    assert!(report.mean_relative_distance_diff.unwrap() > 0.0);
+
+    // Switching slot B to FLRW yields zero discrepancy in self-comparison.
+    session.set_slot_model_key("B", "flrw_lcdm").unwrap();
+    let same = session.compare_ab_key().unwrap();
+    assert_eq!(same.mean_relative_distance_diff, Some(0.0));
+    assert_eq!(same.max_relative_distance_diff, Some(0.0));
+}
+
+#[test]
+fn session_updates_parameters_curves_and_isotropic_cone() {
+    let mut session = UniverseSession::new();
+    session
+        .load_catalog_key("0.0 0.0 1.5\n", "ascii_legacy")
+        .unwrap();
+    let before = session.compute_positions_xyz_key("A").unwrap();
+
+    assert!(!session.model_parameters_for("A").unwrap().is_empty());
+    session
+        .set_model_parameter_key("A", "H0", CUSTOM_H0)
+        .unwrap();
+    let after = session.compute_positions_xyz_key("A").unwrap();
+    assert!(after[0] < before[0]);
+
+    let curve = session
+        .distance_curve_key("A", CURVE_Z_MAX, CURVE_SAMPLES)
+        .unwrap();
+    assert_eq!(curve.label, "diagnostic.curve.distance");
+    assert_eq!(curve.points.len(), CURVE_SAMPLES);
+
+    let cone = session
+        .generate_isotropic_xyz_key(
+            "B",
+            IsotropicConeConfig {
+                count: CONE_COUNT,
+                z_min: CONE_Z_MIN,
+                z_max: CONE_Z_MAX,
+                center_ra_rad: 0.5,
+                center_dec_rad: 0.2,
+                half_angle_rad: CONE_HALF_ANGLE,
+                seed: CONE_SEED,
+            },
+        )
+        .unwrap();
+    assert_eq!(cone.len(), CONE_COUNT * STRIDE_XYZ);
+    assert!(cone.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn session_emits_valid_i18n_error_keys() {
+    let mut session = UniverseSession::new();
+    assert_eq!(
+        session.slot_model_id("C").unwrap_err(),
+        "error.wasm.invalid_slot"
+    );
+    assert_eq!(
+        session.set_slot_model_key("A", "missing").unwrap_err(),
+        "error.wasm.unknown_model"
+    );
+    assert_eq!(
+        session.set_slot_model_key("C", "flrw_lcdm").unwrap_err(),
+        "error.wasm.invalid_slot"
+    );
+    assert_eq!(
+        session.load_catalog_key("", "fits").unwrap_err(),
+        "error.wasm.unknown_format"
+    );
+
+    let i18n: I18nCatalog = serde_json::from_str(I18N_FR_JSON).unwrap();
+    for key in [
+        "error.wasm.invalid_slot",
+        "error.wasm.unknown_model",
+        "error.wasm.unknown_format",
+        "error.wasm.no_catalog",
+        "error.wasm.serialize",
+    ] {
+        assert!(i18n.messages.contains_key(key), "missing i18n key: {key}");
+    }
+}

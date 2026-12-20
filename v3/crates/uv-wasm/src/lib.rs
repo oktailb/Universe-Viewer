@@ -1,9 +1,40 @@
 //! `uv-wasm` — WebAssembly bridge exposing `uv-core` to the TypeScript / WebGL frontend.
+//!
+//! All errors exposed to JavaScript carry stable English i18n keys matching
+//! `v3/config/i18n/` rather than hardcoded user-facing prose.
 
 use wasm_bindgen::prelude::*;
 
-use uv_core::catalog::Catalog;
-use uv_core::model::ModelRegistry;
+use uv_core::catalog::{Catalog, CatalogFormat, parse_catalog};
+use uv_core::diagnostics::{ComparisonReport, Curve2D, compare_models_ab, compute_distance_curve};
+use uv_core::model::{CosmologyModel, ModelRegistry, ParameterSpec};
+use uv_core::numerics::{IsotropicConeConfig, generate_isotropic_catalog};
+
+/// Slot identifier for model A in comparative A/B mode.
+const SLOT_A: &str = "A";
+/// Slot identifier for model B in comparative A/B mode.
+const SLOT_B: &str = "B";
+/// Default model ID assigned to slot A.
+const DEFAULT_MODEL_A_ID: &str = "flrw_lcdm";
+/// Default model ID assigned to slot B.
+const DEFAULT_MODEL_B_ID: &str = "tired_light";
+
+/// Accepted format string aliases for `load_catalog`.
+const FORMAT_ASCII: &str = "ascii_legacy";
+const FORMAT_CSV: &str = "csv";
+const FORMAT_VOTABLE: &str = "votable_xml";
+
+/// Flat float32 components per embedded 3D point `(x, y, z)`.
+const STRIDE_XYZ: usize = 3;
+/// Flat float32 components per embedded 4D point `(x, y, z, t)`.
+const STRIDE_XYZT: usize = 4;
+
+/// Stable i18n error keys emitted by the WASM bridge.
+const ERR_INVALID_SLOT: &str = "error.wasm.invalid_slot";
+const ERR_UNKNOWN_MODEL: &str = "error.wasm.unknown_model";
+const ERR_UNKNOWN_FORMAT: &str = "error.wasm.unknown_format";
+const ERR_NO_CATALOG: &str = "error.wasm.no_catalog";
+const ERR_SERIALIZE: &str = "error.wasm.serialize";
 
 /// Returns the `uv-wasm` crate version (used for WASM ↔ JS smoke tests).
 #[wasm_bindgen]
@@ -11,31 +42,266 @@ pub fn crate_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Parses a catalog format token passed from JavaScript.
+fn parse_format_key(format: &str) -> Result<CatalogFormat, &'static str> {
+    match format.trim().to_ascii_lowercase().as_str() {
+        FORMAT_ASCII => Ok(CatalogFormat::AsciiLegacy),
+        FORMAT_CSV => Ok(CatalogFormat::Csv),
+        FORMAT_VOTABLE => Ok(CatalogFormat::VoTableXml),
+        _ => Err(ERR_UNKNOWN_FORMAT),
+    }
+}
+
 /// Cosmography session stored in WASM memory (loaded catalog plus A/B comparison models).
 #[wasm_bindgen]
 pub struct UniverseSession {
-    _registry: ModelRegistry,
-    _catalog: Option<Catalog>,
+    registry: ModelRegistry,
+    slot_a_id: String,
+    slot_b_id: String,
+    catalog: Option<Catalog>,
+}
+
+impl UniverseSession {
+    /// Resolves a slot label (`"A"` or `"B"`) to its currently bound model ID.
+    pub fn slot_model_id(&self, slot: &str) -> Result<&str, &'static str> {
+        match slot {
+            SLOT_A => Ok(&self.slot_a_id),
+            SLOT_B => Ok(&self.slot_b_id),
+            _ => Err(ERR_INVALID_SLOT),
+        }
+    }
+
+    fn slot_model(&self, slot: &str) -> Result<&dyn CosmologyModel, &'static str> {
+        let id = self.slot_model_id(slot)?;
+        self.registry.get(id).ok_or(ERR_UNKNOWN_MODEL)
+    }
+
+    /// Assigns a registered model ID to slot `"A"` or `"B"` (native-testable core).
+    pub fn set_slot_model_key(&mut self, slot: &str, model_id: &str) -> Result<(), &'static str> {
+        if self.registry.get(model_id).is_none() {
+            return Err(ERR_UNKNOWN_MODEL);
+        }
+        match slot {
+            SLOT_A => self.slot_a_id = model_id.to_string(),
+            SLOT_B => self.slot_b_id = model_id.to_string(),
+            _ => return Err(ERR_INVALID_SLOT),
+        }
+        Ok(())
+    }
+
+    /// Reads declarative parameter specifications for the model bound to `slot`.
+    pub fn model_parameters_for(&self, slot: &str) -> Result<&[ParameterSpec], &'static str> {
+        Ok(self.slot_model(slot)?.parameters())
+    }
+
+    /// Updates a parameter on the model bound to `slot` (native-testable core).
+    pub fn set_model_parameter_key(
+        &mut self,
+        slot: &str,
+        param_id: &str,
+        value: f64,
+    ) -> Result<(), &'static str> {
+        let id = self.slot_model_id(slot)?.to_string();
+        let model = self.registry.get_mut(&id).ok_or(ERR_UNKNOWN_MODEL)?;
+        model
+            .set_parameter(param_id, value)
+            .map_err(|err| err.i18n_key())
+    }
+
+    /// Parses and stores a catalog in session memory (native-testable core).
+    pub fn load_catalog_key(&mut self, raw: &str, format: &str) -> Result<usize, &'static str> {
+        let fmt = parse_format_key(format)?;
+        let catalog = parse_catalog(raw, fmt).map_err(|err| err.i18n_key())?;
+        let count = catalog.objects.len();
+        self.catalog = Some(catalog);
+        Ok(count)
+    }
+
+    /// Computes flat `[x, y, z, ...]` positions (Mpc, `f32`) for GPU upload (native-testable core).
+    pub fn compute_positions_xyz_key(&self, slot: &str) -> Result<Vec<f32>, &'static str> {
+        let model = self.slot_model(slot)?;
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        let mut out = Vec::with_capacity(catalog.objects.len() * STRIDE_XYZ);
+        for obj in &catalog.objects {
+            let p = model.embed_object(obj).map_err(|err| err.i18n_key())?;
+            out.push(p.x as f32);
+            out.push(p.y as f32);
+            out.push(p.z as f32);
+        }
+        Ok(out)
+    }
+
+    /// Computes flat `[x, y, z, t, ...]` 4D embedding positions (Mpc, `f32`) (native-testable core).
+    pub fn compute_positions_xyzt_key(&self, slot: &str) -> Result<Vec<f32>, &'static str> {
+        let model = self.slot_model(slot)?;
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        let mut out = Vec::with_capacity(catalog.objects.len() * STRIDE_XYZT);
+        for obj in &catalog.objects {
+            let p = model.embed_object(obj).map_err(|err| err.i18n_key())?;
+            out.push(p.x as f32);
+            out.push(p.y as f32);
+            out.push(p.z as f32);
+            out.push(p.t as f32);
+        }
+        Ok(out)
+    }
+
+    /// Computes an A/B comparison report between slot A and slot B (native-testable core).
+    pub fn compare_ab_key(&self) -> Result<ComparisonReport, &'static str> {
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        let model_a = self.slot_model(SLOT_A)?;
+        let model_b = self.slot_model(SLOT_B)?;
+        compare_models_ab(catalog, model_a, model_b).map_err(|err| err.i18n_key())
+    }
+
+    /// Samples the distance curve $d(z)$ for the model bound to `slot` (native-testable core).
+    pub fn distance_curve_key(
+        &self,
+        slot: &str,
+        z_max: f64,
+        samples: usize,
+    ) -> Result<Curve2D, &'static str> {
+        let model = self.slot_model(slot)?;
+        compute_distance_curve(model, z_max, samples).map_err(|err| err.i18n_key())
+    }
+
+    /// Generates an isotropic synthetic cone for `slot` and returns flat `[x, y, z, ...]` (`f32`).
+    pub fn generate_isotropic_xyz_key(
+        &self,
+        slot: &str,
+        config: IsotropicConeConfig,
+    ) -> Result<Vec<f32>, &'static str> {
+        let model = self.slot_model(slot)?;
+        let objs = generate_isotropic_catalog(model, config).map_err(|err| err.i18n_key())?;
+        let mut out = Vec::with_capacity(objs.len() * STRIDE_XYZ);
+        for obj in &objs {
+            let p = model.embed_object(obj).map_err(|err| err.i18n_key())?;
+            out.push(p.x as f32);
+            out.push(p.y as f32);
+            out.push(p.z as f32);
+        }
+        Ok(out)
+    }
 }
 
 #[wasm_bindgen]
 impl UniverseSession {
+    /// Creates a new session preloaded with default built-in models (A: FLRW, B: tired light).
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
         Self {
-            _registry: ModelRegistry::new(),
-            _catalog: None,
+            registry: ModelRegistry::with_default_models(),
+            slot_a_id: DEFAULT_MODEL_A_ID.to_string(),
+            slot_b_id: DEFAULT_MODEL_B_ID.to_string(),
+            catalog: None,
         }
     }
 
-    /// Loads a raw catalog (ASCII, CSV, or IVOA VOTable) into WASM memory.
-    pub fn load_catalog(&mut self, _raw: &str, _format: &str) -> Result<usize, JsValue> {
-        todo!("Delegate to uv_core::catalog::parse_catalog and return the object count")
+    /// Lists all registered model identifiers.
+    pub fn list_model_ids(&self) -> Vec<String> {
+        self.registry
+            .list_ids()
+            .into_iter()
+            .map(ToString::to_string)
+            .collect()
     }
 
-    /// Returns 4D or projected positions as a flat `Float32Array` buffer for GPU upload.
-    pub fn compute_positions_f32(&self, _model_slot: &str) -> Result<Vec<f32>, JsValue> {
-        todo!("Compute positions for model slot A or B and return a flat GPU buffer")
+    /// Returns the number of objects in the currently loaded catalog (`0` if empty).
+    pub fn object_count(&self) -> usize {
+        self.catalog.as_ref().map_or(0, |c| c.objects.len())
+    }
+
+    /// Assigns a registered model identifier to slot `"A"` or `"B"`.
+    pub fn set_slot_model(&mut self, slot: &str, model_id: &str) -> Result<(), JsValue> {
+        self.set_slot_model_key(slot, model_id)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Returns the model identifier currently assigned to slot `"A"` or `"B"`.
+    pub fn get_slot_model_id(&self, slot: &str) -> Result<String, JsValue> {
+        self.slot_model_id(slot)
+            .map(ToString::to_string)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Returns the declarative parameter schema (`ParameterSpec[]`) for `slot`.
+    pub fn get_model_parameters(&self, slot: &str) -> Result<JsValue, JsValue> {
+        let specs = self.model_parameters_for(slot).map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(specs).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Updates a parameter value on the model bound to `slot`.
+    pub fn set_model_parameter(
+        &mut self,
+        slot: &str,
+        param_id: &str,
+        value: f64,
+    ) -> Result<(), JsValue> {
+        self.set_model_parameter_key(slot, param_id, value)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Loads a raw catalog (`"ascii_legacy"`, `"csv"`, or `"votable_xml"`) into WASM memory.
+    pub fn load_catalog(&mut self, raw: &str, format: &str) -> Result<usize, JsValue> {
+        self.load_catalog_key(raw, format)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Returns flat `[x, y, z, ...]` positions (Mpc) as a `Float32Array` buffer for GPU rendering.
+    pub fn compute_positions_f32(&self, slot: &str) -> Result<Vec<f32>, JsValue> {
+        self.compute_positions_xyz_key(slot)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Returns flat `[x, y, z, t, ...]` 4D embedding positions (Mpc) as a `Float32Array` buffer.
+    pub fn compute_positions_4d_f32(&self, slot: &str) -> Result<Vec<f32>, JsValue> {
+        self.compute_positions_xyzt_key(slot)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Runs a quantitative A/B comparison between slot A and slot B on the loaded catalog.
+    pub fn compare_ab(&self) -> Result<JsValue, JsValue> {
+        let report = self.compare_ab_key().map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Samples the distance curve $d(z)$ (Mpc) for the model bound to `slot`.
+    pub fn compute_distance_curve(
+        &self,
+        slot: &str,
+        z_max: f64,
+        samples: usize,
+    ) -> Result<JsValue, JsValue> {
+        let curve = self
+            .distance_curve_key(slot, z_max, samples)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Generates an isotropic synthetic cone for `slot` and returns flat `[x, y, z, ...]` (`f32`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_isotropic_cone_f32(
+        &self,
+        slot: &str,
+        count: usize,
+        z_min: f64,
+        z_max: f64,
+        center_ra_rad: f64,
+        center_dec_rad: f64,
+        half_angle_rad: f64,
+        seed: u64,
+    ) -> Result<Vec<f32>, JsValue> {
+        let config = IsotropicConeConfig {
+            count,
+            z_min,
+            z_max,
+            center_ra_rad,
+            center_dec_rad,
+            half_angle_rad,
+            seed,
+        };
+        self.generate_isotropic_xyz_key(slot, config)
+            .map_err(JsValue::from_str)
     }
 }
 

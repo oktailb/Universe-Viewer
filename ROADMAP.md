@@ -91,7 +91,7 @@ v3/
 - [ ] Métriques de comparaison A/B : écarts de distances, distorsion de volume, test d’isotropie / homogénéité radiale par rapport au catalogue synthétique isotrope.
 
 ### Phase 3 — Pont WASM & Interface Web interactive (Mode A/B)
-- [ ] Exposition `uv-wasm` : passage de buffers plats (`Float32Array` / mémoire WASM partagée) pour éviter les copies JS↔WASM sur gros catalogues.
+- [x] Exposition `uv-wasm` : `UniverseSession` complet (chargement catalogue, gestion slots A/B, lecture/écriture des `ParameterSpec`, buffers plats `Float32Array` 3D/4D, courbe $d(z)$, rapport A/B, cône isotrope) et clés i18n d’erreur. Reste à générer le bundle via `wasm-pack build`.
 - [ ] Rendu **WebGL / WebGPU** haute performance (objectif : 60 FPS jusqu’à 500 000+ objets).
 - [ ] **Vues cosmographiques** :
   - Les 6 projections 2D historiques (*Edge 1–3*, *Front 1–3*) synchronisées avec l’outil hypercube 4D.
@@ -119,4 +119,4 @@ v3/
 3. ~~**Finaliser `TiredLightModel` et `ModelRegistry`**~~ *(fait — preset JSON externe, test analytique vert, 35/35 tests actifs, 0 ignoré)*
 4. ~~**Lancer la première campagne de mutation**~~ *(fait — 759 mutants testés, score passé de 74,4 % à 89,2 % mesurés avant l’ajout des dernières assertions `3-4-12` et fermeture `set_parameter` ; reste `catalog.rs` et `config.rs` à auditer)*
 5. ~~**Implémenter `uv-core::diagnostics` + tests TDD**~~ *(fait pour `compute_distance_curve`, `compute_lookback_curve` et `compare_models_ab` ; restent $a(t)$, $1/\sqrt{P(a)}$ et le diagramme $(\Omega_m, \Omega_\Lambda)$)*
-6. **Câbler le pont `uv-wasm` et la chaîne Web** : implémenter `UniverseSession::{load_catalog, compute_positions_f32}`, exécuter `wasm-pack build` + Vitest + Playwright E2E, puis démarrer le renderer WebGL2 (vues 2D/3D + morphing A/B).
+6. ~~**Câbler le pont `uv-wasm`**~~ *(fait — `UniverseSession` complet, 53/53 tests Rust + `wasm32` + `web/` `typecheck`/`vitest`/`vite build` verts ; reste à installer `wasm-pack`, lancer Playwright E2E et construire le renderer WebGL2)*

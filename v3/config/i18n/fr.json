@@ -44,6 +44,11 @@
     "diagnostic.curve.lookback_time": "Temps de regard en arrière t_L(z)",
     "error.diagnostics.invalid_samples": "Le nombre d'échantillons doit être supérieur ou égal à 2",
     "error.diagnostics.missing_distance": "Le modèle '{model_id}' ne fournit pas de distance comobile",
-    "error.diagnostics.missing_lookback_time": "Le modèle '{model_id}' ne fournit pas de temps de regard en arrière"
+    "error.diagnostics.missing_lookback_time": "Le modèle '{model_id}' ne fournit pas de temps de regard en arrière",
+    "error.wasm.invalid_slot": "Emplacement de modèle invalide : {slot}",
+    "error.wasm.unknown_model": "Modèle inconnu dans le registre : {model_id}",
+    "error.wasm.unknown_format": "Format de catalogue non pris en charge : {format}",
+    "error.wasm.no_catalog": "Aucun catalogue chargé en mémoire",
+    "error.wasm.serialize": "Erreur de sérialisation vers JavaScript"
   }
 }

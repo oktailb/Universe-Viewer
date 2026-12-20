@@ -231,7 +231,13 @@ export async function bootstrap(): Promise<void> {
 
   if (sixViewsRoot) {
     sixViews.mount(sixViewsRoot, (delta) => {
-      ui?.applyFrameDelta(delta.dRaDeg, delta.dDecDeg, delta.dBetaDeg);
+      ui?.applyFrameDelta(
+        delta.dRaDeg,
+        delta.dDecDeg,
+        delta.dBetaDeg,
+        delta.rawDxDeg,
+        delta.rawDyDeg,
+      );
     });
   }
 

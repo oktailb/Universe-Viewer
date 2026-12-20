@@ -35,6 +35,8 @@ export interface FrameDeltaDeg {
   dRaDeg: number;
   dDecDeg: number;
   dBetaDeg: number;
+  rawDxDeg?: number;
+  rawDyDeg?: number;
 }
 
 /**
@@ -95,6 +97,8 @@ export class SixViewsGridRenderer {
             dRaDeg: -dx * DRAG_SENSITIVITY_DEG_PER_PX,
             dDecDeg: dy * DRAG_SENSITIVITY_DEG_PER_PX,
             dBetaDeg: 0,
+            rawDxDeg: dx * DRAG_SENSITIVITY_DEG_PER_PX,
+            rawDyDeg: dy * DRAG_SENSITIVITY_DEG_PER_PX,
           });
         }
       });

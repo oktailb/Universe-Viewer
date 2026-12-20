@@ -74,7 +74,7 @@
     "ui.frame.dec": "δ — Déclinaison (°)",
     "ui.frame.beta": "β — Rotation (°)",
     "ui.frame.lock": "Verrouiller",
-    "ui.frame.drag_hint": "Glisser sur une vue pour pivoter (Maj + glisser pour β). Les axes verrouillés restent fixes.",
+    "ui.frame.drag_hint": "Glisser pour pivoter (Maj + glisser pour β). Verrouiller α ou δ redirige automatiquement le glissement vers β.",
     "ui.view.edge1": "Edge 1 — (P, T)",
     "ui.view.edge2": "Edge 2 — (Q, T)",
     "ui.view.edge3": "Edge 3 — (R, T)",

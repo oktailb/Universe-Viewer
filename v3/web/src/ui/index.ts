@@ -55,7 +55,13 @@ export interface UniverseUiController {
   setModelParameters(slot: ModelSlot, specs: ParameterSpecDto[]): void;
   setCatalogCount(count: number): void;
   setComparisonReport(report: ComparisonReportDto | null): void;
-  applyFrameDelta(dRaDeg: number, dDecDeg: number, dBetaDeg: number): void;
+  applyFrameDelta(
+    dRaDeg: number,
+    dDecDeg: number,
+    dBetaDeg: number,
+    rawDxDeg?: number,
+    rawDyDeg?: number,
+  ): void;
 }
 
 const MORPH_SLIDER_MIN = 0;
@@ -279,22 +285,44 @@ export class DomUniverseUiController implements UniverseUiController {
     return section;
   }
 
-  applyFrameDelta(dRaDeg: number, dDecDeg: number, dBetaDeg: number): void {
+  applyFrameDelta(
+    dRaDeg: number,
+    dDecDeg: number,
+    dBetaDeg: number,
+    rawDxDeg = 0,
+    rawDyDeg = 0,
+  ): void {
+    let effRa = dRaDeg;
+    let effDec = dDecDeg;
+    let effBeta = dBetaDeg;
+
+    // When α or δ is locked, seamlessly redirect that drag axis to β if β is unlocked.
+    if (!this.locks.beta && effBeta === 0) {
+      if (this.locks.ra && rawDxDeg !== 0) {
+        effBeta += rawDxDeg;
+        effRa = 0;
+      }
+      if (this.locks.dec && rawDyDeg !== 0) {
+        effBeta += rawDyDeg;
+        effDec = 0;
+      }
+    }
+
     let changed = false;
-    if (!this.locks.ra && dRaDeg !== 0) {
-      this.frame.raDeg = wrapDeg360(this.frame.raDeg + dRaDeg);
+    if (!this.locks.ra && effRa !== 0) {
+      this.frame.raDeg = wrapDeg360(this.frame.raDeg + effRa);
       if (this.raInput) this.raInput.value = String(this.frame.raDeg);
       if (this.raValEl) this.raValEl.textContent = this.frame.raDeg.toFixed(ANGLE_DECIMALS);
       changed = true;
     }
-    if (!this.locks.dec && dDecDeg !== 0) {
-      this.frame.decDeg = clampDecDeg(this.frame.decDeg + dDecDeg);
+    if (!this.locks.dec && effDec !== 0) {
+      this.frame.decDeg = clampDecDeg(this.frame.decDeg + effDec);
       if (this.decInput) this.decInput.value = String(this.frame.decDeg);
       if (this.decValEl) this.decValEl.textContent = this.frame.decDeg.toFixed(ANGLE_DECIMALS);
       changed = true;
     }
-    if (!this.locks.beta && dBetaDeg !== 0) {
-      this.frame.betaDeg = wrapDeg360(this.frame.betaDeg + dBetaDeg);
+    if (!this.locks.beta && effBeta !== 0) {
+      this.frame.betaDeg = wrapDeg360(this.frame.betaDeg + effBeta);
       if (this.betaInput) this.betaInput.value = String(this.frame.betaDeg);
       if (this.betaValEl) this.betaValEl.textContent = this.frame.betaDeg.toFixed(ANGLE_DECIMALS);
       changed = true;

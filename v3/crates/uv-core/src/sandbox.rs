@@ -1,43 +1,67 @@
-//! Moteur Sandbox : compilation et évaluation sécurisée d'équations personnalisées.
+//! Sandbox engine: safe compilation and runtime evaluation of user-defined equations.
 //!
-//! Permet de définir ou surcharger librement des formules (E(z), d(z), plongement)
-//! depuis l'interface Web sans recompiler Rust.
+//! Enables overriding $E(z) = H(z)/H_0$ or $d(z)$ dynamically without recompiling Rust/WASM.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Structured sandbox compilation/evaluation errors exposing stable English i18n keys.
 #[derive(Debug, Error)]
 pub enum SandboxError {
-    #[error("erreur de syntaxe dans l'expression : {0}")]
+    /// Syntax error while parsing a user-provided expression.
+    #[error("error.sandbox.syntax")]
     Syntax(String),
 
-    #[error("variable ou fonction inconnue : {0}")]
+    /// Reference to an unknown variable or mathematical function.
+    #[error("error.sandbox.unknown_symbol")]
     UnknownSymbol(String),
 
-    #[error("erreur d'évaluation : {0}")]
+    /// Runtime evaluation failure (e.g. division by zero or non-finite output).
+    #[error("error.sandbox.eval")]
     Eval(String),
 }
 
-/// Source textuelle des équations définies par l'utilisateur.
+impl SandboxError {
+    /// Returns the stable English i18n key corresponding to this error.
+    pub fn i18n_key(&self) -> &'static str {
+        match self {
+            Self::Syntax(_) => "error.sandbox.syntax",
+            Self::UnknownSymbol(_) => "error.sandbox.unknown_symbol",
+            Self::Eval(_) => "error.sandbox.eval",
+        }
+    }
+
+    /// Returns named interpolation parameters associated with [`SandboxError::i18n_key`].
+    pub fn i18n_params(&self) -> Vec<(&'static str, String)> {
+        match self {
+            Self::Syntax(detail) | Self::Eval(detail) => vec![("detail", detail.clone())],
+            Self::UnknownSymbol(name) => vec![("name", name.clone())],
+        }
+    }
+}
+
+/// Textual source of user-defined cosmological equations.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EquationSource {
-    /// Expression optionnelle pour E(z) = H(z)/H₀ (mode intégration).
+    /// Optional expression for the dimensionless Hubble function $E(z) = H(z)/H_0$.
     pub hubble_expr: Option<String>,
-    /// Expression directe optionnelle pour d(z) (ex. lumière fatiguée ou loi arbitraire).
+    /// Optional closed-form expression for distance $d(z)$ (in Mpc).
     pub distance_expr: Option<String>,
 }
 
-/// Représentation compilée (AST ou bytecode) prête pour évaluation rapide.
+/// Compiled expression representation (AST or bytecode) ready for repeated evaluation.
 #[derive(Debug, Clone)]
 pub struct EquationProgram {
     source: EquationSource,
 }
 
 impl EquationProgram {
+    /// Compiles user-provided equations into an executable program.
     pub fn compile(_source: EquationSource) -> Result<Self, SandboxError> {
-        todo!("Parser et compiler les expressions utilisateur en bytecode / AST")
+        todo!("Parse and compile user expressions into bytecode or AST")
     }
 
+    /// Returns the original textual equation source.
     pub fn source(&self) -> &EquationSource {
         &self.source
     }

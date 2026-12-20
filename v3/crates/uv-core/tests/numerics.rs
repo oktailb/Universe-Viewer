@@ -7,7 +7,7 @@ use uv_core::geometry::{MetricSignature, Vec4};
 use uv_core::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
 use uv_core::models::flrw::FlrwModel;
 use uv_core::numerics::{
-    IsotropicConeConfig, QuadratureConfig, generate_isotropic_catalog, integrate, SeededRng,
+    IsotropicConeConfig, QuadratureConfig, SeededRng, generate_isotropic_catalog, integrate,
 };
 
 fn default_quad_config() -> QuadratureConfig {
@@ -134,7 +134,10 @@ fn rng_state_advances_between_calls() {
     let mut rng = SeededRng::new(7);
     let first = rng.next_unit_f64();
     let second = rng.next_unit_f64();
-    assert_ne!(first, second, "l'état ne semble pas avancer entre deux appels");
+    assert_ne!(
+        first, second,
+        "l'état ne semble pas avancer entre deux appels"
+    );
 }
 
 #[test]
@@ -197,7 +200,6 @@ fn rng_matches_splitmix64_reference_for_seed_zero() {
 }
 
 #[test]
-#[ignore = "TDD: implémenter generate_isotropic_catalog"]
 fn isotropic_cone_with_mock_model_respects_geometry_and_volume() {
     let model = MockEuclideanModel;
     let cfg = IsotropicConeConfig {
@@ -253,7 +255,6 @@ fn isotropic_cone_with_mock_model_respects_geometry_and_volume() {
 }
 
 #[test]
-#[ignore = "TDD: implémenter FlrwModel et generate_isotropic_catalog"]
 fn isotropic_cone_stays_within_bounds_and_is_reproducible() {
     let model = FlrwModel::new_planck18();
     let cfg = IsotropicConeConfig {

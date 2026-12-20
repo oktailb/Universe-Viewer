@@ -1,13 +1,14 @@
-//! Modèle expérimental piloté par des équations définies par l'utilisateur (mode Sandbox).
+//! Experimental cosmological model driven by user-supplied sandbox equations.
 
 use crate::catalog::CatalogObject;
 use crate::geometry::{MetricSignature, Vec4};
 use crate::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
 use crate::sandbox::EquationProgram;
 
+/// Dynamic model backed by a compiled [`EquationProgram`].
 #[derive(Debug, Clone)]
 pub struct CustomEquationModel {
-    name: String,
+    name_key: String,
     signature: MetricSignature,
     specs: Vec<ParameterSpec>,
     program: EquationProgram,
@@ -15,12 +16,12 @@ pub struct CustomEquationModel {
 
 impl CustomEquationModel {
     pub fn from_program(
-        _name: String,
+        _name_key: String,
         _signature: MetricSignature,
         _specs: Vec<ParameterSpec>,
         _program: EquationProgram,
     ) -> Self {
-        todo!("Construire un modèle dynamique à partir d'un EquationProgram")
+        todo!("Construct a dynamic model from an EquationProgram")
     }
 
     pub fn program(&self) -> &EquationProgram {
@@ -34,11 +35,11 @@ impl CosmologyModel for CustomEquationModel {
     }
 
     fn name(&self) -> &str {
-        &self.name
+        &self.name_key
     }
 
     fn description(&self) -> &str {
-        "Modèle cosmologique expérimental défini dynamiquement via des équations utilisateur."
+        "model.sandbox.description"
     }
 
     fn metric_signature(&self) -> MetricSignature {
@@ -50,22 +51,22 @@ impl CosmologyModel for CustomEquationModel {
     }
 
     fn get_parameter(&self, _id: &str) -> Result<f64, ModelError> {
-        todo!("Lire un paramètre personnalisé")
+        todo!("Read a custom parameter")
     }
 
     fn set_parameter(&mut self, _id: &str, _value: f64) -> Result<(), ModelError> {
-        todo!("Modifier un paramètre personnalisé")
+        todo!("Update a custom parameter")
     }
 
     fn embed_object(&self, _obj: &CatalogObject) -> Result<Vec4, ModelError> {
-        todo!("Évaluer le programme sandbox pour plonger l'objet")
+        todo!("Evaluate sandbox program to embed the object")
     }
 
     fn geodesic_distance(&self, _a: Vec4, _b: Vec4) -> Result<f64, ModelError> {
-        todo!("Calculer la distance selon la signature choisie")
+        todo!("Compute distance according to the chosen metric signature")
     }
 
     fn observables_at(&self, _z: f64) -> Result<Observables, ModelError> {
-        todo!("Évaluer les observables définis par l'utilisateur")
+        todo!("Evaluate user-defined observables")
     }
 }

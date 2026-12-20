@@ -1,0 +1,84 @@
+{
+  "id": "flrw_lcdm",
+  "name_key": "model.flrw.name",
+  "description_key": "model.flrw.description",
+  "flat_curvature_epsilon": 1e-12,
+  "small_chi_taylor_threshold": 1e-2,
+  "quadrature": {
+    "abs_tol": 1e-12,
+    "rel_tol": 1e-11,
+    "max_depth": 20
+  },
+  "parameters": [
+    {
+      "id": "H0",
+      "label": "param.h0.label",
+      "symbol": "H₀",
+      "unit": "unit.km_s_mpc",
+      "default_value": 67.66,
+      "min": 10.0,
+      "max": 200.0,
+      "step": 0.1
+    },
+    {
+      "id": "Om0",
+      "label": "param.om0.label",
+      "symbol": "Ω_m",
+      "unit": null,
+      "default_value": 0.30966,
+      "min": 0.0,
+      "max": 5.0,
+      "step": 0.005
+    },
+    {
+      "id": "Ode0",
+      "label": "param.ode0.label",
+      "symbol": "Ω_Λ",
+      "unit": null,
+      "default_value": 0.6902479,
+      "min": -2.0,
+      "max": 5.0,
+      "step": 0.005
+    },
+    {
+      "id": "Or0",
+      "label": "param.or0.label",
+      "symbol": "Ω_r",
+      "unit": null,
+      "default_value": 0.0000921,
+      "min": 0.0,
+      "max": 0.1,
+      "step": 0.00001
+    },
+    {
+      "id": "Ok0",
+      "label": "param.ok0.label",
+      "symbol": "Ω_k",
+      "unit": null,
+      "default_value": 0.0,
+      "min": -4.0,
+      "max": 2.0,
+      "step": 0.005
+    },
+    {
+      "id": "w0",
+      "label": "param.w0.label",
+      "symbol": "w₀",
+      "unit": null,
+      "default_value": -1.0,
+      "min": -3.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "wa",
+      "label": "param.wa.label",
+      "symbol": "wₐ",
+      "unit": null,
+      "default_value": 0.0,
+      "min": -5.0,
+      "max": 5.0,
+      "step": 0.05
+    }
+  ]
+}

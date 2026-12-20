@@ -1,4 +1,7 @@
-//! Contrat abstrait pour un modèle cosmologique pluggable (FLRW ou alternatif).
+//! Abstract contract for pluggable cosmological models (FLRW, alternative, or sandbox).
+//!
+//! All user-facing labels, descriptions, units, and error messages are represented
+//! exclusively as stable English i18n keys so `uv-core` remains UI- and locale-agnostic.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -6,84 +9,151 @@ use thiserror::Error;
 use crate::catalog::CatalogObject;
 use crate::geometry::{MetricSignature, Vec4};
 
-/// Erreurs possibles lors de l'évaluation ou de la configuration d'un modèle.
+/// Structured errors returned when configuring or evaluating a cosmological model.
+///
+/// Every variant maps to a stable i18n key via [`ModelError::i18n_key`] and optional
+/// named interpolation arguments via [`ModelError::i18n_params`].
 #[derive(Debug, Error)]
 pub enum ModelError {
-    #[error("paramètre inconnu : {0}")]
+    /// Requested or modified parameter identifier does not exist on the model.
+    #[error("error.model.unknown_parameter")]
     UnknownParameter(String),
 
-    #[error("paramètre hors domaine : {name} = {value}")]
+    /// Parameter or coordinate value lies outside its valid physical/configured domain.
+    #[error("error.model.out_of_range")]
     OutOfRange { name: String, value: f64 },
 
-    #[error("modèle non physique ou univers à rebond sur le domaine demandé")]
+    /// Model is non-physical (e.g. bounce / $E^2(z) \le 0$) on the requested domain.
+    #[error("error.model.invalid_domain")]
     InvalidDomain,
 
-    #[error("erreur numérique : {0}")]
-    Numerical(String),
+    /// Numerical failure identified by a stable i18n key and named parameters.
+    #[error("{key}")]
+    Numerical {
+        key: &'static str,
+        params: Vec<(&'static str, String)>,
+    },
+
+    /// Invalid runtime configuration identified by a stable i18n key and named parameters.
+    #[error("{key}")]
+    InvalidConfig {
+        key: &'static str,
+        params: Vec<(&'static str, String)>,
+    },
 }
 
-/// Spécification déclarative d'un paramètre (permet à l'UI de générer les contrôles).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl ModelError {
+    /// Creates a parameterless numerical error keyed by `key`.
+    pub fn numerical(key: &'static str) -> Self {
+        Self::Numerical {
+            key,
+            params: Vec::new(),
+        }
+    }
+
+    /// Creates a numerical error keyed by `key` with named interpolation parameters.
+    pub fn numerical_with(key: &'static str, params: Vec<(&'static str, String)>) -> Self {
+        Self::Numerical { key, params }
+    }
+
+    /// Creates a configuration error keyed by `key` with named interpolation parameters.
+    pub fn invalid_config(key: &'static str, params: Vec<(&'static str, String)>) -> Self {
+        Self::InvalidConfig { key, params }
+    }
+
+    /// Returns the stable English i18n key corresponding to this error.
+    pub fn i18n_key(&self) -> &'static str {
+        match self {
+            Self::UnknownParameter(_) => "error.model.unknown_parameter",
+            Self::OutOfRange { .. } => "error.model.out_of_range",
+            Self::InvalidDomain => "error.model.invalid_domain",
+            Self::Numerical { key, .. } | Self::InvalidConfig { key, .. } => key,
+        }
+    }
+
+    /// Returns named interpolation parameters associated with [`ModelError::i18n_key`].
+    pub fn i18n_params(&self) -> Vec<(&'static str, String)> {
+        match self {
+            Self::UnknownParameter(name) => vec![("name", name.clone())],
+            Self::OutOfRange { name, value } => {
+                vec![("name", name.clone()), ("value", value.to_string())]
+            }
+            Self::InvalidDomain => Vec::new(),
+            Self::Numerical { params, .. } | Self::InvalidConfig { params, .. } => params.clone(),
+        }
+    }
+}
+
+/// Declarative parameter metadata allowing UI, CLI, and WASM layers to share one schema.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParameterSpec {
+    /// Stable programmatic parameter identifier (e.g. `"H0"`, `"Om0"`).
     pub id: String,
+    /// Stable i18n key for the human-readable label (e.g. `"param.h0.label"`).
     pub label: String,
+    /// Mathematical symbol (e.g. `"H₀"`, `"Ω_m"`).
     pub symbol: String,
+    /// Optional i18n key for the physical unit (e.g. `"unit.km_s_mpc"`).
     pub unit: Option<String>,
+    /// Default value (in the parameter's physical unit).
     pub default_value: f64,
+    /// Inclusive lower bound.
     pub min: f64,
+    /// Inclusive upper bound.
     pub max: f64,
+    /// Suggested UI increment step.
     pub step: f64,
 }
 
-/// Observables dérivés d'un objet à un redshift donné (optionnels selon la physique du modèle).
+/// Cosmological observables evaluated at a given redshift $z$ (optional per model physics).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Observables {
-    /// Distance comobile radiale (ou distance équivalente du modèle), en Mpc.
+    /// Radial comoving distance $D_C(z)$, in Mpc.
     pub comoving_distance_mpc: Option<f64>,
-    /// Distance de luminosité d_L(z), en Mpc.
+    /// Luminosity distance $D_L(z)$, in Mpc.
     pub luminosity_distance_mpc: Option<f64>,
-    /// Distance de diamètre angulaire d_A(z), en Mpc.
+    /// Angular diameter distance $D_A(z)$, in Mpc.
     pub angular_diameter_distance_mpc: Option<f64>,
-    /// Temps de regard en arrière t_L(z), en Gyr (None pour un univers statique).
+    /// Lookback time $t_L(z)$, in Julian Gyr (`None` for static universes).
     pub lookback_time_gyr: Option<f64>,
-    /// Volume comobile cumulé V_C(z) à l'intérieur du redshift z, en Mpc³.
+    /// Full-sky ($4\pi\ \mathrm{sr}$) cumulative comoving volume $V_C(z)$, in $\mathrm{Mpc}^3$.
     pub comoving_volume_mpc3: Option<f64>,
 }
 
-/// Interface commune à tous les modèles d'univers (standards, alternatifs ou sandbox).
+/// Common interface implemented by all cosmological models (standard, alternative, sandbox).
 pub trait CosmologyModel: Send + Sync {
-    /// Identifiant unique du modèle (ex. `"flrw_lcdm"`, `"tired_light"`, `"sandbox"`).
+    /// Unique stable model identifier (e.g. `"flrw_lcdm"`, `"tired_light"`, `"sandbox_custom"`).
     fn id(&self) -> &str;
 
-    /// Nom lisible pour l'interface.
+    /// Stable i18n key for the model display name (e.g. `"model.flrw.name"`).
     fn name(&self) -> &str;
 
-    /// Description courte de la physique et des hypothèses du modèle.
+    /// Stable i18n key for the short physical description (e.g. `"model.flrw.description"`).
     fn description(&self) -> &str;
 
-    /// Signature métrique de l'espace de plongement 4D (S³, H³ ou R³).
+    /// Metric signature of the 4D embedding space ($S^3$, $H^3$, or $\mathbb{R}^3$).
     fn metric_signature(&self) -> MetricSignature;
 
-    /// Liste déclarative des paramètres ajustables.
+    /// Declarative list of tunable model parameters.
     fn parameters(&self) -> &[ParameterSpec];
 
-    /// Lit la valeur courante d'un paramètre.
+    /// Reads the current value of parameter `id`.
     fn get_parameter(&self, id: &str) -> Result<f64, ModelError>;
 
-    /// Modifie un paramètre (et applique les contraintes internes éventuelles).
+    /// Updates parameter `id` while preserving internal consistency constraints.
     fn set_parameter(&mut self, id: &str, value: f64) -> Result<(), ModelError>;
 
-    /// Plonge un objet observé (RA, Dec, z) dans l'espace 4D du modèle.
+    /// Embeds an observed object $(\alpha, \delta, z)$ into the model's 4D comoving space.
     fn embed_object(&self, obj: &CatalogObject) -> Result<Vec4, ModelError>;
 
-    /// Distance géodésique entre deux points plongés dans l'espace du modèle.
+    /// Computes the geodesic distance between two embedded points, in Mpc.
     fn geodesic_distance(&self, a: Vec4, b: Vec4) -> Result<f64, ModelError>;
 
-    /// Calcule les observables cosmologiques à un redshift z.
+    /// Evaluates cosmological observables at redshift $z \ge 0$.
     fn observables_at(&self, z: f64) -> Result<Observables, ModelError>;
 }
 
-/// Registre de modèles disponibles (utilisé par le mode A/B et l'UI).
+/// Registry of available cosmological models (used for A/B comparison and UI discovery).
 #[derive(Default)]
 pub struct ModelRegistry {
     models: Vec<Box<dyn CosmologyModel>>,
@@ -95,11 +165,11 @@ impl ModelRegistry {
     }
 
     pub fn register(&mut self, _model: Box<dyn CosmologyModel>) {
-        todo!("Enregistrer un modèle dans le registre")
+        todo!("Register a model in the registry")
     }
 
     pub fn get(&self, _id: &str) -> Option<&dyn CosmologyModel> {
-        todo!("Récupérer un modèle par identifiant")
+        todo!("Look up a model by identifier")
     }
 
     pub fn list_ids(&self) -> Vec<&str> {

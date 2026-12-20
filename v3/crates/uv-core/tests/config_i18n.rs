@@ -1,0 +1,270 @@
+//! Tests verifying external runtime configuration, i18n key coverage, and FLRW invariants.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use uv_core::catalog::{CatalogError, CatalogObject};
+use uv_core::config::{FlrwConfig, NumericsConfig, PhysicalConstants};
+use uv_core::geometry::MetricSignature;
+use uv_core::model::{CosmologyModel, ModelError};
+use uv_core::models::flrw::{DEFAULT_FLRW_PLANCK18_JSON, FlrwModel};
+use uv_core::sandbox::SandboxError;
+
+const I18N_FR_JSON: &str = include_str!("../../../config/i18n/fr.json");
+const GEOM_REL_TOL: f64 = 1e-10;
+const NEAR_FLAT_VOLUME_REL_TOL: f64 = 1e-4;
+const REDSHIFT_MONOTONICITY_STEP: f64 = 1e-6;
+const SPEED_OF_LIGHT_SCALE_FACTOR: f64 = 2.0;
+const SMALL_CURVATURE_OK0_OPEN: f64 = 1e-6;
+const SMALL_CURVATURE_OK0_CLOSED: f64 = -1e-6;
+const OPEN_TEST_OM0: f64 = 0.25;
+const OPEN_TEST_ODE0: f64 = 0.50;
+const CLOSED_TEST_OM0: f64 = 0.40;
+const CLOSED_TEST_ODE0: f64 = 0.90;
+const TEST_REDSHIFT: f64 = 1.5;
+const TEST_RA_RAD: f64 = 0.7;
+const TEST_DEC_RAD: f64 = -0.3;
+const CUSTOM_H0_VALUE: f64 = 73.2;
+
+#[derive(Deserialize)]
+struct I18nCatalog {
+    locale: String,
+    messages: BTreeMap<String, String>,
+}
+
+fn load_fr_catalog() -> I18nCatalog {
+    serde_json::from_str(I18N_FR_JSON).expect("v3/config/i18n/fr.json must be valid JSON")
+}
+
+#[test]
+fn embedded_configs_parse_and_validate() {
+    let numerics = NumericsConfig::default_preset().expect("default numerics config must be valid");
+    assert!(numerics.volume_table_steps >= 1);
+
+    let constants =
+        PhysicalConstants::default_preset().expect("default physical constants must be valid");
+    assert!(constants.speed_of_light_km_s > 0.0);
+
+    let flrw = FlrwConfig::from_json(DEFAULT_FLRW_PLANCK18_JSON)
+        .expect("default FLRW Planck18 config must be valid");
+    assert_eq!(flrw.id, "flrw_lcdm");
+}
+
+#[test]
+fn invalid_configs_return_i18n_keys() {
+    let bad_json = NumericsConfig::from_json("{invalid").unwrap_err();
+    assert_eq!(bad_json.i18n_key(), "error.config.parse");
+
+    let mut cfg = NumericsConfig::default_preset().unwrap();
+    cfg.volume_table_steps = 0;
+    let err = cfg.validate().unwrap_err();
+    assert_eq!(err.i18n_key(), "error.config.invalid_value");
+
+    let bad_constants = PhysicalConstants::from_json("{invalid").unwrap_err();
+    assert_eq!(bad_constants.i18n_key(), "error.config.parse");
+
+    let mut constants = PhysicalConstants::default_preset().unwrap();
+    constants.speed_of_light_km_s = 0.0;
+    let err = constants.validate().unwrap_err();
+    assert_eq!(err.i18n_key(), "error.config.invalid_value");
+
+    let mut flrw_cfg = FlrwConfig::from_json(DEFAULT_FLRW_PLANCK18_JSON).unwrap();
+    flrw_cfg.parameters[0].default_value = flrw_cfg.parameters[0].max + 1.0;
+    let err = flrw_cfg.validate().unwrap_err();
+    assert_eq!(err.i18n_key(), "error.config.invalid_value");
+
+    flrw_cfg.parameters[0].min = flrw_cfg.parameters[0].max + 10.0;
+    let err = flrw_cfg.validate().unwrap_err();
+    assert_eq!(err.i18n_key(), "error.config.invalid_bounds");
+}
+
+#[test]
+fn all_emitted_i18n_keys_exist_in_fr_catalog() {
+    let catalog = load_fr_catalog();
+    assert_eq!(catalog.locale, "fr");
+
+    let model = FlrwModel::new_planck18();
+    let mut keys = vec![model.name().to_string(), model.description().to_string()];
+    for spec in model.parameters() {
+        keys.push(spec.label.clone());
+        if let Some(unit) = &spec.unit {
+            keys.push(unit.clone());
+        }
+    }
+
+    keys.extend(
+        [
+            ModelError::UnknownParameter("H0".to_string()).i18n_key(),
+            ModelError::OutOfRange {
+                name: "z".to_string(),
+                value: -1.0,
+            }
+            .i18n_key(),
+            ModelError::InvalidDomain.i18n_key(),
+            ModelError::numerical("error.numerical.non_finite").i18n_key(),
+            ModelError::numerical("error.numerical.max_depth_reached").i18n_key(),
+            ModelError::numerical("error.numerical.invalid_table_steps").i18n_key(),
+            ModelError::numerical("error.numerical.missing_comoving_volume").i18n_key(),
+            ModelError::numerical("error.numerical.non_finite_volume").i18n_key(),
+            ModelError::numerical("error.numerical.non_monotone_volume").i18n_key(),
+            ModelError::numerical("error.numerical.non_finite_geodesic_distance").i18n_key(),
+            ModelError::numerical("error.model.missing_curvature_radius").i18n_key(),
+            ModelError::invalid_config("error.config.parse", vec![]).i18n_key(),
+            ModelError::invalid_config("error.config.invalid_value", vec![]).i18n_key(),
+            ModelError::invalid_config("error.config.missing_parameter", vec![]).i18n_key(),
+            ModelError::invalid_config("error.config.invalid_bounds", vec![]).i18n_key(),
+            CatalogError::InvalidFormat("bad".to_string()).i18n_key(),
+            CatalogError::MissingColumn("RA".to_string()).i18n_key(),
+            CatalogError::ParseLine {
+                line: 1,
+                message: "err".to_string(),
+            }
+            .i18n_key(),
+            SandboxError::Syntax("err".to_string()).i18n_key(),
+            SandboxError::UnknownSymbol("x".to_string()).i18n_key(),
+            SandboxError::Eval("err".to_string()).i18n_key(),
+            "model.tired_light.name",
+            "model.tired_light.description",
+            "model.sandbox.name",
+            "model.sandbox.description",
+        ]
+        .into_iter()
+        .map(String::from),
+    );
+
+    for key in keys {
+        assert!(
+            catalog.messages.contains_key(&key),
+            "missing i18n key in v3/config/i18n/fr.json: {key}"
+        );
+    }
+}
+
+#[test]
+fn flrw_can_be_configured_from_json_at_runtime() {
+    let mut cfg = FlrwConfig::from_json(DEFAULT_FLRW_PLANCK18_JSON).unwrap();
+    cfg.parameters
+        .iter_mut()
+        .find(|p| p.id == "H0")
+        .unwrap()
+        .default_value = CUSTOM_H0_VALUE;
+    let json = serde_json::to_string(&cfg).unwrap();
+
+    let model = FlrwModel::from_json(&json).unwrap();
+    assert_eq!(model.get_parameter("H0").unwrap(), CUSTOM_H0_VALUE);
+}
+
+#[test]
+fn flrw_physical_constants_scale_distances_at_runtime() {
+    let base = FlrwModel::new_planck18();
+    let d_base = base
+        .observables_at(TEST_REDSHIFT)
+        .unwrap()
+        .comoving_distance_mpc
+        .unwrap();
+
+    let mut doubled = base.clone();
+    let mut constants = *doubled.constants();
+    constants.speed_of_light_km_s *= SPEED_OF_LIGHT_SCALE_FACTOR;
+    doubled.set_constants(constants).unwrap();
+    let d_scaled = doubled
+        .observables_at(TEST_REDSHIFT)
+        .unwrap()
+        .comoving_distance_mpc
+        .unwrap();
+
+    let rel_err = (d_scaled / d_base - SPEED_OF_LIGHT_SCALE_FACTOR).abs();
+    assert!(rel_err < GEOM_REL_TOL, "relative scaling error: {rel_err}");
+}
+
+#[test]
+fn flrw_curved_embedding_preserves_manifold_norm_and_geodesic_origin() {
+    let obj = CatalogObject {
+        id: None,
+        ra_rad: TEST_RA_RAD,
+        dec_rad: TEST_DEC_RAD,
+        redshift: TEST_REDSHIFT,
+        magnitude: None,
+    };
+    let origin = CatalogObject {
+        id: None,
+        ra_rad: 0.0,
+        dec_rad: 0.0,
+        redshift: 0.0,
+        magnitude: None,
+    };
+
+    // Open universe (k < 0, Ω_k > 0, H³ ⊂ R^{3,1})
+    let mut open = FlrwModel::new_planck18();
+    open.set_parameter("Or0", 0.0).unwrap();
+    open.set_parameter("Om0", OPEN_TEST_OM0).unwrap();
+    open.set_parameter("Ode0", OPEN_TEST_ODE0).unwrap();
+    assert_eq!(open.metric_signature(), MetricSignature::Minkowski31);
+    let p_open = open.embed_object(&obj).unwrap();
+    let o_open = open.embed_object(&origin).unwrap();
+    let d_c_open = open
+        .observables_at(TEST_REDSHIFT)
+        .unwrap()
+        .comoving_distance_mpc
+        .unwrap();
+    let r0_open = (open.constants().speed_of_light_km_s / open.get_parameter("H0").unwrap())
+        / open.get_parameter("Ok0").unwrap().sqrt();
+    let norm_open = p_open.dot(p_open, MetricSignature::Minkowski31);
+    assert!(((norm_open + r0_open * r0_open) / (r0_open * r0_open)).abs() < GEOM_REL_TOL);
+    let geo_open = open.geodesic_distance(o_open, p_open).unwrap();
+    assert!(((geo_open - d_c_open) / d_c_open).abs() < GEOM_REL_TOL);
+
+    // Closed universe (k > 0, Ω_k < 0, S³ ⊂ R⁴)
+    let mut closed = FlrwModel::new_planck18();
+    closed.set_parameter("Or0", 0.0).unwrap();
+    closed.set_parameter("Om0", CLOSED_TEST_OM0).unwrap();
+    closed.set_parameter("Ode0", CLOSED_TEST_ODE0).unwrap();
+    assert_eq!(closed.metric_signature(), MetricSignature::Euclidean4D);
+    let p_closed = closed.embed_object(&obj).unwrap();
+    let o_closed = closed.embed_object(&origin).unwrap();
+    let d_c_closed = closed
+        .observables_at(TEST_REDSHIFT)
+        .unwrap()
+        .comoving_distance_mpc
+        .unwrap();
+    let r0_closed = (closed.constants().speed_of_light_km_s / closed.get_parameter("H0").unwrap())
+        / (-closed.get_parameter("Ok0").unwrap()).sqrt();
+    let norm_closed = p_closed.dot(p_closed, MetricSignature::Euclidean4D);
+    assert!(((norm_closed - r0_closed * r0_closed) / (r0_closed * r0_closed)).abs() < GEOM_REL_TOL);
+    let geo_closed = closed.geodesic_distance(o_closed, p_closed).unwrap();
+    assert!(((geo_closed - d_c_closed) / d_c_closed).abs() < GEOM_REL_TOL);
+}
+
+#[test]
+fn flrw_near_flat_volume_matches_flat_limit_without_cancellation() {
+    let mut flat = FlrwModel::new_planck18();
+    flat.set_parameter("Or0", 0.0).unwrap();
+    flat.set_parameter("Ok0", 0.0).unwrap();
+    let v_flat = flat
+        .observables_at(TEST_REDSHIFT)
+        .unwrap()
+        .comoving_volume_mpc3
+        .unwrap();
+
+    for ok0 in [SMALL_CURVATURE_OK0_OPEN, SMALL_CURVATURE_OK0_CLOSED] {
+        let mut model = flat.clone();
+        model.set_parameter("Ok0", ok0).unwrap();
+        let v_curved = model
+            .observables_at(TEST_REDSHIFT)
+            .unwrap()
+            .comoving_volume_mpc3
+            .unwrap();
+        let rel_diff = (v_curved - v_flat).abs() / v_flat;
+        assert!(
+            rel_diff < NEAR_FLAT_VOLUME_REL_TOL && rel_diff > 0.0,
+            "unexpected near-flat volume diff for Ok0={ok0}: {rel_diff:.3e}"
+        );
+        // Also ensure monotonicity near flat limit:
+        let v_higher = model
+            .observables_at(TEST_REDSHIFT + REDSHIFT_MONOTONICITY_STEP)
+            .unwrap()
+            .comoving_volume_mpc3
+            .unwrap();
+        assert!(v_higher > v_curved);
+    }
+}

@@ -1,11 +1,14 @@
-//! Modèle alternatif de lumière fatiguée (univers statique, sans expansion).
+//! Alternative tired-light model (static Euclidean universe without expansion).
 //!
-//! Exemple de modèle non-FLRW destiné à la confrontation A/B avec les observations.
+//! Designed for direct A/B comparison against expanding FLRW cosmologies.
+//! In classic tired light, $d(z) = \frac{c}{H_0} \ln(1+z)$ and the Etherington
+//! distance-duality relation is intentionally broken.
 
 use crate::catalog::CatalogObject;
 use crate::geometry::{MetricSignature, Vec4};
 use crate::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
 
+/// Static tired-light cosmological model.
 #[derive(Debug, Clone)]
 pub struct TiredLightModel {
     specs: Vec<ParameterSpec>,
@@ -13,7 +16,7 @@ pub struct TiredLightModel {
 
 impl TiredLightModel {
     pub fn new() -> Self {
-        todo!("Initialiser les paramètres du modèle de lumière fatiguée")
+        todo!("Initialize tired-light parameters from external config")
     }
 }
 
@@ -29,11 +32,11 @@ impl CosmologyModel for TiredLightModel {
     }
 
     fn name(&self) -> &str {
-        "Lumière fatiguée (statique)"
+        "model.tired_light.name"
     }
 
     fn description(&self) -> &str {
-        "Univers euclidien statique avec perte d'énergie des photons en fonction de la distance."
+        "model.tired_light.description"
     }
 
     fn metric_signature(&self) -> MetricSignature {
@@ -45,22 +48,22 @@ impl CosmologyModel for TiredLightModel {
     }
 
     fn get_parameter(&self, _id: &str) -> Result<f64, ModelError> {
-        todo!("Lire un paramètre du modèle lumière fatiguée")
+        todo!("Read a tired-light parameter")
     }
 
     fn set_parameter(&mut self, _id: &str, _value: f64) -> Result<(), ModelError> {
-        todo!("Modifier un paramètre du modèle lumière fatiguée")
+        todo!("Update a tired-light parameter")
     }
 
     fn embed_object(&self, _obj: &CatalogObject) -> Result<Vec4, ModelError> {
-        todo!("Projeter (α, δ, z) dans R³ selon d(z)")
+        todo!("Embed (ra, dec, z) into R^3 using d(z)")
     }
 
     fn geodesic_distance(&self, _a: Vec4, _b: Vec4) -> Result<f64, ModelError> {
-        todo!("Distance euclidienne dans R³")
+        todo!("Compute Euclidean distance in R^3")
     }
 
     fn observables_at(&self, _z: f64) -> Result<Observables, ModelError> {
-        todo!("Calculer d(z), d_L(z), d_A(z) ; lookback_time = None")
+        todo!("Compute d(z), d_L(z), d_A(z); lookback_time = None")
     }
 }

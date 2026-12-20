@@ -1,9 +1,10 @@
-//! `uv-core` — Cœur mathématique, géométrique et cosmologique d'Universe Viewer V3.
+//! `uv-core` — Core mathematical, geometric, and cosmological engine for Universe Viewer V3.
 //!
-//! Crate Rust pur, sans dépendance UI/Web, conçu pour être compilé en natif,
-//! en WebAssembly (`uv-wasm`), ou exposé ultérieurement vers Python (`PyO3`).
+//! Pure Rust crate with no UI/Web dependencies, designed to compile natively,
+//! to WebAssembly (`uv-wasm`), or as future Python bindings (`PyO3`).
 
 pub mod catalog;
+pub mod config;
 pub mod diagnostics;
 pub mod geometry;
 pub mod model;

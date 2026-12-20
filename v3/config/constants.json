@@ -1,0 +1,6 @@
+{
+  "speed_of_light_km_s": 299792.458,
+  "megaparsec_in_km": 3.085677581491367e19,
+  "julian_year_in_seconds": 31557600.0,
+  "years_per_gyr": 1e9
+}

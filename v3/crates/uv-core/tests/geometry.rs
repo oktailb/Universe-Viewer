@@ -6,6 +6,8 @@ use uv_core::geometry::{
     Hypercube4D, MetricSignature, ObserverFrame, ProjectionBasis, Vec4, ViewKind,
 };
 
+const GEOMETRY_EPS: f64 = 1e-12;
+
 #[test]
 fn metric_dot_product_respects_signatures() {
     let a = Vec4 {
@@ -22,9 +24,9 @@ fn metric_dot_product_respects_signatures() {
     };
 
     // Spatial part = 1*2 + 2*(-1) + 3*0.5 = 1.5 ; time part = 4*3 = 12.0
-    assert!((a.dot(b, MetricSignature::Euclidean4D) - 13.5).abs() < 1e-12);
-    assert!((a.dot(b, MetricSignature::Minkowski31) - (-10.5)).abs() < 1e-12);
-    assert!((a.dot(b, MetricSignature::Flat3D) - 1.5).abs() < 1e-12);
+    assert!((a.dot(b, MetricSignature::Euclidean4D) - 13.5).abs() < GEOMETRY_EPS);
+    assert!((a.dot(b, MetricSignature::Minkowski31) - (-10.5)).abs() < GEOMETRY_EPS);
+    assert!((a.dot(b, MetricSignature::Flat3D) - 1.5).abs() < GEOMETRY_EPS);
 }
 
 #[test]
@@ -38,10 +40,10 @@ fn projection_basis_spatial_axes_are_orthonormal() {
 
     let axes = [basis.p, basis.q, basis.r];
     for (i, &u) in axes.iter().enumerate() {
-        assert!((u.dot(u, MetricSignature::Euclidean4D) - 1.0).abs() < 1e-12);
+        assert!((u.dot(u, MetricSignature::Euclidean4D) - 1.0).abs() < GEOMETRY_EPS);
         for (j, &v) in axes.iter().enumerate() {
             if i != j {
-                assert!(u.dot(v, MetricSignature::Euclidean4D).abs() < 1e-12);
+                assert!(u.dot(v, MetricSignature::Euclidean4D).abs() < GEOMETRY_EPS);
             }
         }
     }
@@ -56,7 +58,17 @@ fn projection_of_basis_vectors_maps_to_unit_axes() {
     };
     let basis = ProjectionBasis::from_observer(frame, MetricSignature::Euclidean4D);
     let p_edge1 = basis.project(basis.p, ViewKind::Edge1, MetricSignature::Euclidean4D);
-    assert!(p_edge1.x.is_finite() && p_edge1.y.is_finite());
+    assert!((p_edge1.x - 1.0).abs() < GEOMETRY_EPS);
+    assert!(p_edge1.y.abs() < GEOMETRY_EPS);
+
+    let t_edge1 = basis.project(basis.t, ViewKind::Edge1, MetricSignature::Euclidean4D);
+    assert!(t_edge1.x.abs() < GEOMETRY_EPS);
+    assert!((t_edge1.y - 1.0).abs() < GEOMETRY_EPS);
+
+    // Minkowski signature (+++-) flips the sign of the projected time component on edge views.
+    let t_edge1_mink = basis.project(basis.t, ViewKind::Edge1, MetricSignature::Minkowski31);
+    assert!(t_edge1_mink.x.abs() < GEOMETRY_EPS);
+    assert!((t_edge1_mink.y - (-1.0)).abs() < GEOMETRY_EPS);
 }
 
 #[test]

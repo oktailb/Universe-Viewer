@@ -1,132 +1,178 @@
-//! Géométrie 4D, métriques de plongement (S³, H³, R³), 6 projections orthogonales et hypercube.
+//! 4D embedding geometry ($S^3$, $H^3$, $\mathbb{R}^3$), orthogonal projections, and hypercube selection.
+//!
+//! # References
+//! - Triay, R., Spinelli, L., & Lafaye, R. (1995), *Framework for cosmography at high redshift*,
+//!   CPT-94/P.3138.
 
 use nalgebra::Vector4;
 use serde::{Deserialize, Serialize};
 
-/// Vecteur dans l'espace de plongement 4D (x, y, z, t).
+/// Position or basis vector in the 4D comoving embedding space $(x, y, z, t)$.
+///
+/// Coordinates are expressed in Mpc for embedded objects, or dimensionless for
+/// orthonormal basis vectors.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Vec4 {
+    /// Cartesian $x$ component.
     pub x: f64,
+    /// Cartesian $y$ component.
     pub y: f64,
+    /// Cartesian $z$ component.
     pub z: f64,
+    /// Fourth embedding component $t$ (unused in [`MetricSignature::Flat3D`]).
     pub t: f64,
 }
 
-/// Point projeté dans le plan 2D d'une vue.
+/// Projected point in a 2D view plane.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Point2D {
+    /// Horizontal view coordinate.
     pub x: f64,
+    /// Vertical view coordinate.
     pub y: f64,
 }
 
-/// Signature métrique de l'espace de plongement.
+/// Metric signature of the 4D embedding space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MetricSignature {
-    /// Courbure positive (S³ ⊂ R⁴, signature ++++).
+    /// Positive spatial curvature ($S^3 \subset \mathbb{R}^4$, signature `++++`, $k > 0$, $\Omega_k < 0$).
     Euclidean4D,
-    /// Courbure négative (H³ ⊂ R^{3,1}, signature +++-).
+    /// Negative spatial curvature ($H^3 \subset \mathbb{R}^{3,1}$, signature `+++-`, $k < 0$, $\Omega_k > 0$).
     Minkowski31,
-    /// Courbure nulle (R³, composante t ignorée).
+    /// Zero spatial curvature ($\mathbb{R}^3$, $t$ component ignored, $k = 0$, $\Omega_k = 0$).
     Flat3D,
 }
 
-/// Les 6 projections orthogonales historiques d'Universe Viewer (3 Edge-on + 3 Face-on).
+/// The six historical orthogonal projections of Universe Viewer (3 edge-on, 3 face-on).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViewKind {
+    /// Projection onto the $(P, T)$ plane.
     Edge1,
+    /// Projection onto the $(Q, T)$ plane.
     Edge2,
+    /// Projection onto the $(R, T)$ plane.
     Edge3,
+    /// Projection onto the $(P, R)$ plane.
     Front1,
+    /// Projection onto the $(P, Q)$ plane.
     Front2,
+    /// Projection onto the $(Q, R)$ plane.
     Front3,
 }
 
-/// Repère d'observation orienté par (ascension droite, déclinaison, rotation beta).
+/// Observer orientation frame parameterized by equatorial angles and roll angle $\beta$.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ObserverFrame {
+    /// Right ascension $\alpha$ of the line of sight, in radians.
     pub ra_rad: f64,
+    /// Declination $\delta$ of the line of sight, in radians in $[-\pi/2, +\pi/2]$.
     pub dec_rad: f64,
+    /// Roll rotation angle $\beta$ around the line of sight, in radians.
     pub beta_rad: f64,
 }
 
-/// Base orthonormée 4D (P, Q, R, T) associée à un `ObserverFrame`.
+/// Orthonormal 4D basis $(P, Q, R, T)$ associated with an [`ObserverFrame`].
+///
+/// The spatial triad $(P, Q, R)$ is right-handed with $t = 0$.
 #[derive(Debug, Clone, Copy)]
 pub struct ProjectionBasis {
+    /// Unit line-of-sight vector $P(\alpha, \delta)$.
     pub p: Vec4,
+    /// Unit transverse vector $Q(\alpha, \delta, \beta)$ orthogonal to $P$.
     pub q: Vec4,
+    /// Unit transverse vector $R = P \times Q$.
     pub r: Vec4,
+    /// Embedding time-axis vector $T = (0, 0, 0, 1)$ for curved spaces, $(0, 0, 0, 0)$ for flat space.
     pub t: Vec4,
 }
 
-/// Sélection par hypercube 4D (bornes min/max sur les 4 axes du repère de projection).
+/// Axis-aligned 4D selection hypercube $[x_{\min}, x_{\max}] \times \dots \times [t_{\min}, t_{\max}]$.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Hypercube4D {
+    /// Inclusive lower bounds on all four coordinates.
     pub min: Vec4,
+    /// Inclusive upper bounds on all four coordinates.
     pub max: Vec4,
 }
 
 impl Vec4 {
+    /// Computes the bilinear inner product $\langle u, v \rangle$ under `signature`.
+    ///
+    /// - [`MetricSignature::Euclidean4D`]: $u_x v_x + u_y v_y + u_z v_z + u_t v_t$
+    /// - [`MetricSignature::Minkowski31`]: $u_x v_x + u_y v_y + u_z v_z - u_t v_t$
+    /// - [`MetricSignature::Flat3D`]: $u_x v_x + u_y v_y + u_z v_z$
     pub fn dot(&self, other: Self, signature: MetricSignature) -> f64 {
-        let v1: Vector4<f64>;
-        let v2: Vector4<f64> = match signature {
-            MetricSignature::Euclidean4D => {
-                v1 = [self.x, self.y, self.z, self.t].into();
-                [other.x, other.y, other.z, other.t].into()
-            }
-            MetricSignature::Minkowski31 => {
-                v1 = [self.x, self.y, self.z, -self.t].into();
-                [other.x, other.y, other.z, other.t].into()
-            }
-            MetricSignature::Flat3D => {
-                v1 = [self.x, self.y, self.z, 0.0].into();
-                [other.x, other.y, other.z, 0.0].into()
-            }
+        let (v1, v2): (Vector4<f64>, Vector4<f64>) = match signature {
+            MetricSignature::Euclidean4D => (
+                [self.x, self.y, self.z, self.t].into(),
+                [other.x, other.y, other.z, other.t].into(),
+            ),
+            MetricSignature::Minkowski31 => (
+                [self.x, self.y, self.z, -self.t].into(),
+                [other.x, other.y, other.z, other.t].into(),
+            ),
+            MetricSignature::Flat3D => (
+                [self.x, self.y, self.z, 0.0].into(),
+                [other.x, other.y, other.z, 0.0].into(),
+            ),
         };
         v1.dot(&v2)
     }
 }
 
 impl ProjectionBasis {
+    /// Constructs the orthonormal basis $(P, Q, R, T)$ from observer spherical angles $(\alpha, \delta, \beta)$.
+    ///
+    /// $$P = (\cos\delta\cos\alpha,\ \cos\delta\sin\alpha,\ \sin\delta,\ 0)$$
+    /// $$Q = (\sin\delta\cos\alpha\cos\beta - \sin\alpha\sin\beta,\ \sin\delta\sin\alpha\cos\beta + \cos\alpha\sin\beta,\ -\cos\delta\cos\beta,\ 0)$$
+    /// $$R = P \times Q$$
+    ///
+    /// Proof of orthonormality: $\|P\|_2 = \|Q\|_2 = 1$ and $P \cdot Q = 0$ identically for all
+    /// $(\alpha, \delta, \beta) \in \mathbb{R}^3$, avoiding any $1/\cos\delta$ polar singularity.
     pub fn from_observer(frame: ObserverFrame, signature: MetricSignature) -> Self {
-        let p: Vec4 = Vec4 {
-            x: frame.dec_rad.cos() * frame.ra_rad.cos(),
-            y: frame.dec_rad.cos() * frame.ra_rad.sin(),
-            z: frame.dec_rad.sin(),
+        let (sin_dec, cos_dec) = frame.dec_rad.sin_cos();
+        let (sin_ra, cos_ra) = frame.ra_rad.sin_cos();
+        let (sin_beta, cos_beta) = frame.beta_rad.sin_cos();
+
+        let p = Vec4 {
+            x: cos_dec * cos_ra,
+            y: cos_dec * sin_ra,
+            z: sin_dec,
             t: 0.0,
         };
-        let q: Vec4 = Vec4 {
-            x: frame.dec_rad.sin() * frame.ra_rad.cos() * frame.beta_rad.cos()
-                - frame.ra_rad.sin() * frame.beta_rad.sin(),
-            y: frame.dec_rad.sin() * frame.ra_rad.sin() * frame.beta_rad.cos()
-                + frame.ra_rad.cos() * frame.beta_rad.sin(),
-            z: -frame.dec_rad.cos() * frame.beta_rad.cos(),
+        let q = Vec4 {
+            x: sin_dec * cos_ra * cos_beta - sin_ra * sin_beta,
+            y: sin_dec * sin_ra * cos_beta + cos_ra * sin_beta,
+            z: -cos_dec * cos_beta,
             t: 0.0,
         };
-        let r: Vec4 = Vec4 {
+        let r = Vec4 {
             x: p.y * q.z - p.z * q.y,
             y: p.z * q.x - p.x * q.z,
             z: p.x * q.y - p.y * q.x,
             t: 0.0,
         };
-        let mut t: Vec4 = Vec4 {
+        let t_axis = match signature {
+            MetricSignature::Euclidean4D | MetricSignature::Minkowski31 => 1.0,
+            MetricSignature::Flat3D => 0.0,
+        };
+        let t = Vec4 {
             x: 0.0,
             y: 0.0,
             z: 0.0,
-            t: 0.0,
+            t: t_axis,
         };
-        match signature {
-            MetricSignature::Euclidean4D => t.t = 1.0,
-            MetricSignature::Minkowski31 => t.t = 1.0,
-            MetricSignature::Flat3D => t.t = 0.0,
-        }
 
         ProjectionBasis { p, q, r, t }
     }
 
+    /// Projects a 4D point onto the plane selected by `view` using `signature`.
+    ///
+    /// # Sign convention
+    /// For [`MetricSignature::Minkowski31`] (`+++-`), edge views evaluate
+    /// `point.dot(self.t, Minkowski31) = -point.t`, directly reflecting the metric signature.
     pub fn project(&self, point: Vec4, view: ViewKind, signature: MetricSignature) -> Point2D {
-        let d1: Vec4;
-        let d2: Vec4;
-        (d1, d2) = match view {
+        let (d1, d2) = match view {
             ViewKind::Edge1 => (self.p, self.t),
             ViewKind::Edge2 => (self.q, self.t),
             ViewKind::Edge3 => (self.r, self.t),
@@ -143,8 +189,8 @@ impl ProjectionBasis {
 }
 
 impl Hypercube4D {
+    /// Returns `true` if `point` lies inside the closed 4D hypercube component-wise.
     pub fn contains(&self, point: Vec4) -> bool {
-        // Test composante par composante (et non lexicographique).
         (self.min.x..=self.max.x).contains(&point.x)
             && (self.min.y..=self.max.y).contains(&point.y)
             && (self.min.z..=self.max.z).contains(&point.z)

@@ -1,30 +1,74 @@
-//! Outils numériques : quadrature, abaques d'accélération et générateur isotrope.
+//! Numerical tools: adaptive quadrature, volume lookup tables, and isotropic cone sampling.
+//!
+//! # References
+//! - Burden, R. L., & Faires, J. D., *Numerical Analysis*, Adaptive Quadrature (Simpson's Rule).
+//! - Steele, G. L., Lea, D., & Flood, C. H. (2014), *Fast Splittable Pseudorandom Number Generators*,
+//!   OOPSLA '14 (SplitMix64).
+
+use serde::{Deserialize, Serialize};
 
 use crate::catalog::CatalogObject;
-use crate::geometry::ProjectionBasis;
+use crate::config::NumericsConfig;
+use crate::geometry::{MetricSignature, ObserverFrame, ProjectionBasis};
 use crate::model::{CosmologyModel, ModelError};
 
-/// Options de quadrature numérique.
-#[derive(Debug, Clone, Copy)]
+/// Weight of the midpoint evaluation in Simpson's rule: $\frac{b-a}{6}(f(a) + 4f(m) + f(b))$.
+const SIMPSON_MIDPOINT_WEIGHT: f64 = 4.0;
+/// Divisor in Simpson's rule: $\frac{b-a}{6}(f(a) + 4f(m) + f(b))$.
+const SIMPSON_RULE_DIVISOR: f64 = 6.0;
+/// Richardson error denominator for composite 4th-order Simpson: $2^4 - 1 = 15$.
+const SIMPSON_RICHARDSON_FACTOR: f64 = 15.0;
+
+/// Golden-ratio Weyl increment for SplitMix64 (Steele et al., 2014).
+const SPLITMIX64_INCREMENT: u64 = 0x9E37_79B9_7F4A_7C15;
+/// First mixing multiplier for SplitMix64 (Steele et al., 2014).
+const SPLITMIX64_MULT_1: u64 = 0xBF58_476D_1CE4_E5B9;
+/// Second mixing multiplier for SplitMix64 (Steele et al., 2014).
+const SPLITMIX64_MULT_2: u64 = 0x94D0_49BB_1331_11EB;
+/// First right shift in SplitMix64 finalizer.
+const SPLITMIX64_SHIFT_1: u32 = 30;
+/// Second right shift in SplitMix64 finalizer.
+const SPLITMIX64_SHIFT_2: u32 = 27;
+/// Third right shift in SplitMix64 finalizer.
+const SPLITMIX64_SHIFT_3: u32 = 31;
+/// Number of low bits discarded to obtain the 53-bit IEEE-754 `f64` significand.
+const UNIT_F64_DISCARD_BITS: u32 = 11;
+/// Mantissa precision of IEEE-754 `f64` ($2^{53}$ values in $[0, 1)$).
+const UNIT_F64_MANTISSA_BITS: u32 = 53;
+/// Scaling factor $2^{-53}$ converting a 53-bit unsigned integer into $[0, 1)$.
+const UNIT_F64_SCALE: f64 = 1.0 / (1u64 << UNIT_F64_MANTISSA_BITS) as f64;
+
+/// Configuration options for 1D adaptive quadrature.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct QuadratureConfig {
+    /// Absolute error tolerance per full integral (same unit as the integral).
     pub abs_tol: f64,
+    /// Relative error tolerance (dimensionless).
     pub rel_tol: f64,
+    /// Maximum recursion depth for interval bisection.
     pub max_depth: usize,
 }
 
-/// Paramètres d'un cône d'observation pour la génération d'un catalogue synthétique isotrope.
+/// Parameters defining an observation cone for synthetic isotropic catalog generation.
 #[derive(Debug, Clone, Copy)]
 pub struct IsotropicConeConfig {
+    /// Number of synthetic objects to generate.
     pub count: usize,
+    /// Minimum redshift $z_{\min} \ge 0$ (dimensionless).
     pub z_min: f64,
+    /// Maximum redshift $z_{\max} \ge z_{\min}$ (dimensionless).
     pub z_max: f64,
+    /// Cone axis right ascension $\alpha_0$, in radians.
     pub center_ra_rad: f64,
+    /// Cone axis declination $\delta_0$, in radians in $[-\pi/2, +\pi/2]$.
     pub center_dec_rad: f64,
+    /// Opening half-angle $\theta_{\max}$, in radians in $[0, \pi]$.
     pub half_angle_rad: f64,
+    /// Deterministic PRNG seed.
     pub seed: u64,
 }
 
-/// Sous-intervalle déjà évalué aux bornes et au milieu pour éviter les réévaluations de `f`.
+/// Cached sub-interval for adaptive Simpson quadrature avoiding redundant evaluations of `f`.
 #[derive(Debug, Clone, Copy)]
 struct SimpsonInterval {
     a: f64,
@@ -35,29 +79,33 @@ struct SimpsonInterval {
     whole: f64,
 }
 
-/// Formule de Simpson élémentaire sur `[a, b]` à partir de `f(a)`, `f(m)` et `f(b)`.
+/// Evaluates the elementary Simpson rule on $[a, b]$:
+///
+/// $$S(a, b) = \frac{b - a}{6}\bigl(f(a) + 4 f(m) + f(b)\bigr), \quad m = \frac{a+b}{2}$$
 fn simpson_rule(a: f64, b: f64, fa: f64, fm: f64, fb: f64) -> f64 {
-    (b - a) / 6.0 * (fa + 4.0 * fm + fb)
+    (b - a) / SIMPSON_RULE_DIVISOR * (fa + SIMPSON_MIDPOINT_WEIGHT * fm + fb)
 }
 
-/// Évalue `f(x)` et rejette les valeurs non finies (`NaN` / infini).
+/// Evaluates `f(x)` and rejects `NaN` or infinite values with an i18n-keyed error.
 fn eval_finite<F>(f: &F, x: f64) -> Result<f64, ModelError>
 where
     F: Fn(f64) -> Result<f64, ModelError>,
 {
-    //    todo!("Appeler f(x)? et vérifier is_finite()")
-    let res: f64 = f(x)?;
-    if res.is_nan() || res.is_infinite() {
-        Err(ModelError::Numerical("Numerical error".to_string()))
+    let res = f(x)?;
+    if !res.is_finite() {
+        Err(ModelError::numerical("error.numerical.non_finite"))
     } else {
         Ok(res)
     }
 }
 
-/// Fonction utilitaire récursive pour la quadrature de Simpson adaptative.
+/// Recursive adaptive Simpson step with Richardson error estimate $\Delta / 15$.
 ///
-/// Note : `f` est passé par référence (`&F`) afin de pouvoir appeler `integrate_rec`
-/// sur les deux demi-intervalles sans déplacer la closure.
+/// Error criterion on each sub-interval:
+/// $$\frac{|S_L + S_R - S|}{15} \le \max\bigl(\epsilon_{\mathrm{abs}},\ \epsilon_{\mathrm{rel}} |S_L + S_R|\bigr)$$
+///
+/// When recursing, $\epsilon_{\mathrm{abs}}$ is halved for each half-interval so the summed
+/// absolute error remains bounded by the caller's tolerance.
 fn integrate_rec<F>(
     f: &F,
     interval: SimpsonInterval,
@@ -77,12 +125,12 @@ where
     let tol = config.abs_tol.max(config.rel_tol * (left + right).abs());
     let delta = (left + right) - interval.whole;
 
-    if delta.abs() / 15.0 <= tol {
-        Ok(left + right + delta / 15.0)
+    if delta.abs() / SIMPSON_RICHARDSON_FACTOR <= tol {
+        Ok(left + right + delta / SIMPSON_RICHARDSON_FACTOR)
     } else if depth == 0 {
-        Err(ModelError::Numerical("Depth reach 0".to_string()))
+        Err(ModelError::numerical("error.numerical.max_depth_reached"))
     } else {
-        let sil: SimpsonInterval = SimpsonInterval {
+        let sil = SimpsonInterval {
             a: interval.a,
             b: m,
             fa: interval.fa,
@@ -90,7 +138,7 @@ where
             fb: interval.fm,
             whole: left,
         };
-        let sir: SimpsonInterval = SimpsonInterval {
+        let sir = SimpsonInterval {
             a: m,
             b: interval.b,
             fa: interval.fm,
@@ -108,7 +156,10 @@ where
     }
 }
 
-/// Intégration numérique 1D sur `[a, b]` par méthode de Simpson adaptative.
+/// Computes the 1D definite integral $\int_a^b f(x)\,dx$ via adaptive Simpson quadrature.
+///
+/// Guarantees antisymmetry $\int_b^a f(x)\,dx = -\int_a^b f(x)\,dx$ by normalizing
+/// reversed bounds before recursion, and returns `0.0` when $a = b$.
 pub fn integrate<F>(f: F, a: f64, b: f64, config: QuadratureConfig) -> Result<f64, ModelError>
 where
     F: Fn(f64) -> Result<f64, ModelError>,
@@ -136,7 +187,7 @@ where
             config.max_depth,
         )
     } else {
-        let whole = simpson_rule(b, a, fa, fm, fb);
+        let whole = simpson_rule(b, a, fb, fm, fa);
         Ok(-integrate_rec(
             &f,
             SimpsonInterval {
@@ -153,85 +204,260 @@ where
     }
 }
 
-/// Petit PRNG déterministe seedé (ex. SplitMix64 ou XorShift64), sans dépendance externe.
+/// Deterministic seeded PRNG implementing SplitMix64 with no external dependencies.
+///
+/// # References
+/// - Steele, G. L., Lea, D., & Flood, C. H. (2014), *OOPSLA '14*, §4.
 #[derive(Debug, Clone)]
 pub struct SeededRng {
     state: u64,
 }
 
 impl SeededRng {
+    /// Creates a new generator initialized with `seed`.
     pub fn new(seed: u64) -> Self {
-        Self { state: seed}
+        Self { state: seed }
     }
 
-    /// Retourne un flottant pseudo-aléatoire uniforme dans `[0, 1)`.
+    /// Returns a uniform pseudo-random floating-point number in $[0, 1)$.
+    ///
+    /// Uses the top 53 bits multiplied by $2^{-53}$ so all values lie strictly in $[0, 1)$
+    /// with uniform spacing across IEEE-754 mantissa precision.
     pub fn next_unit_f64(&mut self) -> f64 {
-        self.state = self.state.wrapping_add(0x9E3779B97F4A7C15);
+        self.state = self.state.wrapping_add(SPLITMIX64_INCREMENT);
         let mut z = self.state;
-        z ^= z >> 30;
-        z = z.wrapping_mul(0xBF58476D1CE4E5B9);
-        z ^= z >> 27;
-        z = z.wrapping_mul(0x94D049BB133111EB);
-        z ^= z >> 31;
-        let mantisse = ((z >> 11) as f64) * (1.0 / (1u64 << 53) as f64);
-        mantisse
+        z ^= z >> SPLITMIX64_SHIFT_1;
+        z = z.wrapping_mul(SPLITMIX64_MULT_1);
+        z ^= z >> SPLITMIX64_SHIFT_2;
+        z = z.wrapping_mul(SPLITMIX64_MULT_2);
+        z ^= z >> SPLITMIX64_SHIFT_3;
+        ((z >> UNIT_F64_DISCARD_BITS) as f64) * UNIT_F64_SCALE
     }
 }
 
-/// Abaque monotone `(z, V(z))` permettant d'inverser rapidement le volume comobile en redshift.
+/// Monotone lookup table $(z_i, V_C(z_i))$ for fast inversion of cumulative comoving volume.
 #[derive(Debug, Clone)]
 struct VolumeTable {
     samples: Vec<(f64, f64)>,
 }
 
-#[allow(dead_code)]
 impl VolumeTable {
-    /// Échantillonne `V(z)` sur `[z_min, z_max]` via `model.observables_at(z)`.
+    /// Samples $V_C(z)$ uniformly over $[z_{\min}, z_{\max}]$ in `steps` intervals
+    /// and verifies finiteness and monotonicity.
     fn build(
-        _model: &dyn CosmologyModel,
-        _z_min: f64,
-        _z_max: f64,
-        _steps: usize,
+        model: &dyn CosmologyModel,
+        z_min: f64,
+        z_max: f64,
+        steps: usize,
     ) -> Result<Self, ModelError> {
-        todo!("Construire la table (z_i, comoving_volume_mpc3) et vérifier la monotonie")
+        if steps == 0 {
+            return Err(ModelError::numerical("error.numerical.invalid_table_steps"));
+        }
+        if !z_min.is_finite() || !z_max.is_finite() || z_min < 0.0 || z_max < z_min {
+            return Err(ModelError::InvalidDomain);
+        }
+
+        let mut samples = Vec::with_capacity(steps + 1);
+        let span = z_max - z_min;
+        for i in 0..=steps {
+            let z = if i == steps {
+                z_max
+            } else {
+                z_min + span * (i as f64 / steps as f64)
+            };
+            let obs = model.observables_at(z)?;
+            let v = obs.comoving_volume_mpc3.ok_or_else(|| {
+                ModelError::numerical_with(
+                    "error.numerical.missing_comoving_volume",
+                    vec![("model_id", model.id().to_string())],
+                )
+            })?;
+            if !v.is_finite() {
+                return Err(ModelError::numerical_with(
+                    "error.numerical.non_finite_volume",
+                    vec![("z", z.to_string())],
+                ));
+            }
+            if let Some(&(_, prev_v)) = samples.last()
+                && v < prev_v
+            {
+                return Err(ModelError::numerical_with(
+                    "error.numerical.non_monotone_volume",
+                    vec![
+                        ("z", z.to_string()),
+                        ("volume", v.to_string()),
+                        ("previous_volume", prev_v.to_string()),
+                    ],
+                ));
+            }
+            samples.push((z, v));
+        }
+
+        Ok(Self { samples })
     }
 
-    /// Borne inférieure du volume échantillonné (`V(z_min)`).
+    /// Lower volume bound $V_C(z_{\min})$, in $\mathrm{Mpc}^3$.
     fn v_min(&self) -> f64 {
-        todo!("Retourner le volume minimal de la table")
+        self.samples[0].1
     }
 
-    /// Borne supérieure du volume échantillonné (`V(z_max)`).
+    /// Upper volume bound $V_C(z_{\max})$, in $\mathrm{Mpc}^3$.
     fn v_max(&self) -> f64 {
-        todo!("Retourner le volume maximal de la table")
+        self.samples[self.samples.len() - 1].1
     }
 
-    /// Retrouve le redshift `z` correspondant à `target_volume` par dichotomie + interpolation linéaire.
-    fn invert(&self, _target_volume: f64) -> f64 {
-        todo!(
-            "Utiliser partition_point et interpoler linéairement entre les deux échantillons encadrants"
-        )
+    /// Inverts $V_C(z) = V_{\mathrm{target}}$ via binary search and linear interpolation.
+    fn invert(&self, target_volume: f64) -> f64 {
+        if target_volume <= self.v_min() {
+            return self.samples[0].0;
+        }
+        if target_volume >= self.v_max() {
+            return self.samples[self.samples.len() - 1].0;
+        }
+
+        let idx = self.samples.partition_point(|&(_, v)| v < target_volume);
+        let (z0, v0) = self.samples[idx - 1];
+        let (z1, v1) = self.samples[idx];
+        let dv = v1 - v0;
+        if dv == 0.0 {
+            z0
+        } else {
+            z0 + (z1 - z0) * ((target_volume - v0) / dv)
+        }
     }
 }
 
-/// Tire une direction uniforme dans un cône d'ouverture `half_angle_rad` autour de `basis.p`.
+/// Samples a direction uniformly in solid angle inside a spherical cap of half-angle
+/// `half_angle_rad` centered on `basis.p`.
 ///
-/// Retourne `(ra_rad, dec_rad)` avec `ra_rad ∈ [0, 2π)` et `dec_rad ∈ [-π/2, π/2]`.
-#[allow(dead_code)]
+/// Solid angle element $d\Omega = d(\cos\gamma)\,d\phi$ is sampled via:
+/// $$\cos\gamma = 1 - u \cdot 2\sin^2(\theta_{\max}/2), \quad \phi = 2\pi v, \quad u, v \sim \mathcal{U}[0, 1)$$
+///
+/// Using $1 - \cos\theta_{\max} = 2\sin^2(\theta_{\max}/2)$ avoids catastrophic cancellation
+/// for narrow cones. Expressing the direction in the orthonormal frame $(P, Q, R)$ eliminates
+/// any $1/\cos\delta$ singularity near the celestial poles.
+///
+/// Returns `(ra_rad, dec_rad)` with `ra_rad` $\in [0, 2\pi)$ and `dec_rad` $\in [-\pi/2, +\pi/2]$.
 fn sample_cone_direction(
-    _basis: &ProjectionBasis,
-    _half_angle_rad: f64,
-    _rng: &mut SeededRng,
+    basis: &ProjectionBasis,
+    half_angle_rad: f64,
+    rng: &mut SeededRng,
 ) -> (f64, f64) {
-    todo!("Tirer (cos_gamma, phi), combiner dans (p, q, r), puis convertir en (ra_rad, dec_rad)")
+    let sin_half = (0.5 * half_angle_rad).sin();
+    let one_minus_cos_max = 2.0 * sin_half * sin_half;
+    let cos_gamma = 1.0 - rng.next_unit_f64() * one_minus_cos_max;
+    let sin_gamma = (1.0 - cos_gamma * cos_gamma).max(0.0).sqrt();
+
+    let phi = rng.next_unit_f64() * std::f64::consts::TAU;
+    let (sin_phi, cos_phi) = phi.sin_cos();
+
+    let dx = cos_gamma * basis.p.x + sin_gamma * (cos_phi * basis.q.x + sin_phi * basis.r.x);
+    let dy = cos_gamma * basis.p.y + sin_gamma * (cos_phi * basis.q.y + sin_phi * basis.r.y);
+    let dz = cos_gamma * basis.p.z + sin_gamma * (cos_phi * basis.q.z + sin_phi * basis.r.z);
+
+    let dec_rad = dz.clamp(-1.0, 1.0).asin();
+    let mut ra_rad = dy.atan2(dx).rem_euclid(std::f64::consts::TAU);
+    if ra_rad >= std::f64::consts::TAU {
+        ra_rad = 0.0;
+    }
+    (ra_rad, dec_rad)
 }
 
-/// Génère un échantillon homogène et isotrope dans un cône donné pour un modèle quelconque.
+/// Generates a homogeneous, isotropic synthetic catalog inside a cone using the default
+/// runtime configuration from `v3/config/numerics.json`.
 pub fn generate_isotropic_catalog(
-    _model: &dyn CosmologyModel,
-    _config: IsotropicConeConfig,
+    model: &dyn CosmologyModel,
+    config: IsotropicConeConfig,
 ) -> Result<Vec<CatalogObject>, ModelError> {
-    todo!(
-        "Construire VolumeTable + ProjectionBasis + SeededRng, puis tirer `config.count` CatalogObject"
-    )
+    let numerics = NumericsConfig::default_preset()?;
+    generate_isotropic_catalog_with_config(model, config, &numerics)
+}
+
+/// Generates a homogeneous, isotropic synthetic catalog inside a cone with explicit
+/// [`NumericsConfig`] (allowing runtime tuning of lookup-table resolution without recompiling).
+pub fn generate_isotropic_catalog_with_config(
+    model: &dyn CosmologyModel,
+    config: IsotropicConeConfig,
+    numerics: &NumericsConfig,
+) -> Result<Vec<CatalogObject>, ModelError> {
+    numerics.validate()?;
+    if !config.z_min.is_finite() || config.z_min < 0.0 {
+        return Err(ModelError::OutOfRange {
+            name: "z_min".to_string(),
+            value: config.z_min,
+        });
+    }
+    if !config.z_max.is_finite() || config.z_max < 0.0 {
+        return Err(ModelError::OutOfRange {
+            name: "z_max".to_string(),
+            value: config.z_max,
+        });
+    }
+    if config.z_max < config.z_min {
+        return Err(ModelError::InvalidDomain);
+    }
+    if !config.center_ra_rad.is_finite() {
+        return Err(ModelError::OutOfRange {
+            name: "center_ra_rad".to_string(),
+            value: config.center_ra_rad,
+        });
+    }
+    if !config.center_dec_rad.is_finite()
+        || config.center_dec_rad.abs() > std::f64::consts::FRAC_PI_2
+    {
+        return Err(ModelError::OutOfRange {
+            name: "center_dec_rad".to_string(),
+            value: config.center_dec_rad,
+        });
+    }
+    if !config.half_angle_rad.is_finite()
+        || !(0.0..=std::f64::consts::PI).contains(&config.half_angle_rad)
+    {
+        return Err(ModelError::OutOfRange {
+            name: "half_angle_rad".to_string(),
+            value: config.half_angle_rad,
+        });
+    }
+
+    if config.count == 0 {
+        return Ok(Vec::new());
+    }
+
+    let table = VolumeTable::build(
+        model,
+        config.z_min,
+        config.z_max,
+        numerics.volume_table_steps,
+    )?;
+    let v_min = table.v_min();
+    let v_span = table.v_max() - v_min;
+    if v_span == 0.0 && config.z_max > config.z_min {
+        return Err(ModelError::InvalidDomain);
+    }
+
+    let basis = ProjectionBasis::from_observer(
+        ObserverFrame {
+            ra_rad: config.center_ra_rad,
+            dec_rad: config.center_dec_rad,
+            beta_rad: 0.0,
+        },
+        MetricSignature::Flat3D,
+    );
+
+    let mut rng = SeededRng::new(config.seed);
+    let mut objects = Vec::with_capacity(config.count);
+    for _ in 0..config.count {
+        let target_v = v_min + rng.next_unit_f64() * v_span;
+        let redshift = table.invert(target_v);
+        let (ra_rad, dec_rad) = sample_cone_direction(&basis, config.half_angle_rad, &mut rng);
+        objects.push(CatalogObject {
+            id: None,
+            ra_rad,
+            dec_rad,
+            redshift,
+            magnitude: None,
+        });
+    }
+
+    Ok(objects)
 }

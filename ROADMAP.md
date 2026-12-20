@@ -81,13 +81,14 @@ v3/
 - [ ] Modèles alternatifs intégrés implémentant `CosmologyModel` :
   - [x] Extension **$w_0 w_a$CDM** (énergie noire dynamique CPL intégrée dans `FlrwModel` et validée contre `astropy.cosmology.w0waCDM` à `1e-8`).
   - [x] **Lumière fatiguée** (univers statique, $d(z) = \frac{c}{H_0}\ln(1+z)$, brisure de la relation d’Etherington, preset `v3/config/models/tired_light.json`).
-  - **Univers de Milne** et **$R_h = ct$** (Melia).
+  - [x] **Univers de Milne** ($H^3$, $\Omega_k = 1$, $E(z) = 1+z$), **$R_h = ct$** (Melia, plat, $E(z) = 1+z$) et **Einstein–de Sitter** (plat, $E(z) = (1+z)^{3/2}$), définis via presets JSON externes (`v3/config/models/`).
   - **Constantes variables** ($c(z)$ / VSL, $G(z)$).
   - **Cosmologie à rebond / trou noir** (ex. modèle à torsion type Poplawski ou métrique interne paramétrique).
   - **Modèle effectif MOND / gravité modifiée** (paramétrisation effective de l’expansion / distances).
   - **Topologies compactes** (tore $T^3$, espace dodécaédrique de Poincaré — visualisation d’images multiples).
-- [ ] **Moteur Sandbox (DSL d’équations)** :
-  - Parseur + compilateur léger en bytecode dans `uv-core` permettant de définir ou surcharger $E(z)$, $d(z)$, $k$ ou la loi de plongement directement depuis l’interface.
+- [x] **Moteur Sandbox (évaluateur d’équations)** :
+  - Parseur récursif descendant & AST pur Rust (`uv-core::sandbox`) + `CustomEquationModel` (`uv-core::models::custom`) sans nouvelle dépendance externe, permettant de définir $E(z)$ ou $d(z)$ à la volée.
+  - Campagne `cargo-mutants` sur `sandbox.rs` et `models/custom.rs` : **387 tués + 4 timeouts / 400 mutants viables (96,8 % / 97,8 % avec timeouts)** ; les 8 mutants restants sur le parseur et le seuil de Taylor sont équivalents.
 - [ ] Métriques de comparaison A/B : écarts de distances, distorsion de volume, test d’isotropie / homogénéité radiale par rapport au catalogue synthétique isotrope.
 
 ### Phase 3 — Pont WASM & Interface Web interactive (Mode A/B)
@@ -99,7 +100,7 @@ v3/
 - [x] **Mode pédagogique A/B** :
   - [x] Split-screen synchronisé (même catalogue, même caméra, modèle A à gauche | modèle B à droite via `gl.scissor`).
   - [x] Curseur de **fondu d’opacité conservatif** A / B (sans déformation géométrique : A seul à `0`, les deux à 100 % à `0.5`, B seul à `1`) + métriques d’écart relatif moyen/max (`compare_ab`) + superposition du catalogue isotrope (modèle A).
-- [x] Panneau de contrôle auto-généré depuis `ParameterSpec` (sliders + saisie numérique exacte + synchronisation de fermeture + badge géométrie) + diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable + import fichier catalogue (ASCII / CSV / VOTable) + i18n `v3/config/i18n/fr.json`. Reste l’éditeur Sandbox.
+- [x] Panneau de contrôle auto-généré depuis `ParameterSpec` (sliders + saisie numérique exacte + synchronisation de fermeture + badge géométrie) + diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable + **fenêtre flottante Sandbox** (`E(z)` / `d(z)` compilés live dans WASM) + import fichier catalogue (ASCII / CSV / VOTable) + i18n `v3/config/i18n/fr.json`.
 
 ### Phase 4 — Catalogues modernes, effets relativistes & écosystème
 - [ ] Connecteur **IVOA TAP** depuis le navigateur : chargement à la demande de sous-ensembles **VizieR, SDSS, DESI, Milliquas, Gaia QSOs** (plus import local FITS/VOTable/CSV par glisser-déposer).

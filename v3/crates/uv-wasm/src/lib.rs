@@ -15,7 +15,9 @@ use uv_core::geometry::{
     Hypercube4D, MetricSignature, ObserverFrame, ProjectionBasis, Vec4, ViewKind,
 };
 use uv_core::model::{CosmologyModel, ModelRegistry, ParameterSpec};
+use uv_core::models::custom::CustomEquationModel;
 use uv_core::numerics::{IsotropicConeConfig, generate_isotropic_catalog};
+use uv_core::sandbox::{EquationProgram, EquationSource};
 
 /// Slot identifier for model A in comparative A/B mode.
 const SLOT_A: &str = "A";
@@ -25,6 +27,10 @@ const SLOT_B: &str = "B";
 const DEFAULT_MODEL_A_ID: &str = "flrw_lcdm";
 /// Default model ID assigned to slot B.
 const DEFAULT_MODEL_B_ID: &str = "tired_light";
+/// Default Hubble parameter bounds for the live Sandbox model (km/s/Mpc).
+const SANDBOX_H0_MIN: f64 = 10.0;
+const SANDBOX_H0_MAX: f64 = 200.0;
+const SANDBOX_H0_STEP: f64 = 0.1;
 
 /// Accepted format string aliases for `load_catalog`.
 const FORMAT_ASCII: &str = "ascii_legacy";
@@ -123,6 +129,51 @@ impl UniverseSession {
         match slot {
             SLOT_A => self.slot_a_id = model_id.to_string(),
             SLOT_B => self.slot_b_id = model_id.to_string(),
+            _ => return Err(ERR_INVALID_SLOT),
+        }
+        Ok(())
+    }
+
+    /// Compiles and registers a live Sandbox model (`"sandbox_custom"`) and binds it to `slot`.
+    pub fn set_sandbox_model_key(
+        &mut self,
+        slot: &str,
+        hubble_expr: Option<&str>,
+        distance_expr: Option<&str>,
+        h0: f64,
+    ) -> Result<(), &'static str> {
+        if slot != SLOT_A && slot != SLOT_B {
+            return Err(ERR_INVALID_SLOT);
+        }
+        if !h0.is_finite() || !(SANDBOX_H0_MIN..=SANDBOX_H0_MAX).contains(&h0) {
+            return Err("error.model.out_of_range");
+        }
+        let program = EquationProgram::compile(EquationSource {
+            hubble_expr: hubble_expr.map(str::to_string),
+            distance_expr: distance_expr.map(str::to_string),
+        })
+        .map_err(|err| err.i18n_key())?;
+        let spec = ParameterSpec {
+            id: "H0".to_string(),
+            label: "param.h0.label".to_string(),
+            symbol: "H₀".to_string(),
+            unit: Some("unit.km_s_mpc".to_string()),
+            default_value: h0,
+            min: SANDBOX_H0_MIN,
+            max: SANDBOX_H0_MAX,
+            step: SANDBOX_H0_STEP,
+        };
+        let model = CustomEquationModel::from_program(
+            "model.sandbox.name".to_string(),
+            MetricSignature::Flat3D,
+            vec![spec],
+            program,
+        );
+        let model_id = model.id().to_string();
+        self.registry.register(Box::new(model));
+        match slot {
+            SLOT_A => self.slot_a_id = model_id,
+            SLOT_B => self.slot_b_id = model_id,
             _ => return Err(ERR_INVALID_SLOT),
         }
         Ok(())
@@ -481,6 +532,18 @@ impl UniverseSession {
     /// Loads a raw catalog (`"ascii_legacy"`, `"csv"`, or `"votable_xml"`) into WASM memory.
     pub fn load_catalog(&mut self, raw: &str, format: &str) -> Result<usize, JsValue> {
         self.load_catalog_key(raw, format)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Compiles and binds a live Sandbox equation model (`"sandbox_custom"`) to `slot`.
+    pub fn set_sandbox_model(
+        &mut self,
+        slot: &str,
+        hubble_expr: Option<String>,
+        distance_expr: Option<String>,
+        h0: f64,
+    ) -> Result<(), JsValue> {
+        self.set_sandbox_model_key(slot, hubble_expr.as_deref(), distance_expr.as_deref(), h0)
             .map_err(JsValue::from_str)
     }
 

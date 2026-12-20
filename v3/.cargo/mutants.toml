@@ -6,11 +6,7 @@
 # ignored by git (or fetched on demand) so `--gitignore` avoids copying them
 # into parallel temporary build trees.
 
-exclude_globs = [
-    # Placeholder modules awaiting TDD implementation
-    "crates/uv-core/src/sandbox.rs",
-    "crates/uv-core/src/models/custom.rs",
-]
+exclude_globs = []
 minimum_test_timeout = 20
 gitignore = true
 copy_vcs = false

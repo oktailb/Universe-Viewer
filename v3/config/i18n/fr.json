@@ -7,6 +7,12 @@
     "model.tired_light.description": "Univers euclidien statique avec perte d'énergie des photons en fonction de la distance.",
     "model.sandbox.name": "Modèle personnalisé (Sandbox)",
     "model.sandbox.description": "Modèle cosmologique expérimental défini dynamiquement via des équations utilisateur.",
+    "model.milne.name": "Univers de Milne (vide, ouvert)",
+    "model.milne.description": "Modèle vide de courbure négative (H³, Ω_k = 1) avec E(z) = 1 + z.",
+    "model.rh_ct.name": "Univers R_h = ct (Melia)",
+    "model.rh_ct.description": "Modèle plat (ℝ³) à expansion linéaire avec E(z) = 1 + z.",
+    "model.eds.name": "Einstein–de Sitter (matière seule)",
+    "model.eds.description": "Modèle plat dominé par la matière (Ω_m = 1, Ω_Λ = 0) avec E(z) = (1 + z)^(3/2).",
     "param.h0.label": "Constante de Hubble",
     "param.om0.label": "Densité de matière",
     "param.ode0.label": "Densité d'énergie noire",
@@ -109,6 +115,13 @@
     "ui.colors.model_b": "Modèle B",
     "ui.colors.background": "Fond",
     "ui.colors.hypercube": "Hypercube / sélection",
-    "ui.colors.reset": "Réinitialiser"
+    "ui.colors.reset": "Réinitialiser",
+    "ui.sandbox.toggle": "Sandbox",
+    "ui.sandbox.title": "Éditeur d'équations (Sandbox)",
+    "ui.sandbox.mode.hubble": "Taux d'expansion E(z) = H(z)/H₀",
+    "ui.sandbox.mode.distance": "Distance directe d(z) [Mpc]",
+    "ui.sandbox.expr.label": "Expression (variable z, paramètres H0, c, pi, e)",
+    "ui.sandbox.apply": "Appliquer au modèle A",
+    "ui.sandbox.hint": "Ex. E(z) : (1 + z)^1.5  ·  Ex. d(z) : (c / H0) * ln(1 + z)"
   }
 }

@@ -1,0 +1,20 @@
+{
+  "id": "milne",
+  "name_key": "model.milne.name",
+  "description_key": "model.milne.description",
+  "signature": "open",
+  "curvature_ok0": 1.0,
+  "hubble_expr": "1 + z",
+  "parameters": [
+    {
+      "id": "H0",
+      "label": "param.h0.label",
+      "symbol": "H₀",
+      "unit": "unit.km_s_mpc",
+      "default_value": 67.66,
+      "min": 10.0,
+      "max": 200.0,
+      "step": 0.1
+    }
+  ]
+}

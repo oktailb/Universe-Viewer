@@ -165,11 +165,16 @@ impl ModelRegistry {
         Self::default()
     }
 
-    /// Creates a registry populated with default built-in models (FLRW Planck18 and tired light).
+    /// Creates a registry populated with default built-in models (FLRW Planck18, tired light, Milne, $R_h = ct$, and Einstein–de Sitter).
     pub fn with_default_models() -> Self {
         let mut registry = Self::new();
         registry.register(Box::new(crate::models::flrw::FlrwModel::new_planck18()));
         registry.register(Box::new(crate::models::tired_light::TiredLightModel::new()));
+        registry.register(Box::new(crate::models::custom::CustomEquationModel::milne()));
+        registry.register(Box::new(crate::models::custom::CustomEquationModel::rh_ct()));
+        registry.register(Box::new(
+            crate::models::custom::CustomEquationModel::einstein_de_sitter(),
+        ));
         registry
     }
 

@@ -32,7 +32,16 @@ struct I18nCatalog {
 #[test]
 fn session_loads_catalog_and_computes_ab_positions_and_report() {
     let mut session = UniverseSession::new();
-    assert_eq!(session.list_model_ids(), vec!["flrw_lcdm", "tired_light"]);
+    assert_eq!(
+        session.list_model_ids(),
+        vec![
+            "flrw_lcdm",
+            "tired_light",
+            "milne",
+            "rh_ct",
+            "einstein_de_sitter"
+        ]
+    );
     assert_eq!(session.slot_model_id("A").unwrap(), "flrw_lcdm");
     assert_eq!(session.slot_model_id("B").unwrap(), "tired_light");
     assert_eq!(session.object_count(), 0);
@@ -192,4 +201,57 @@ fn session_emits_valid_i18n_error_keys() {
     ] {
         assert!(i18n.messages.contains_key(key), "missing i18n key: {key}");
     }
+}
+
+#[test]
+fn session_compiles_and_binds_sandbox_model() {
+    let mut session = UniverseSession::new();
+    session
+        .load_catalog_key("0.0 0.0 1.0\n", "ascii_legacy")
+        .unwrap();
+
+    assert_eq!(
+        session
+            .set_sandbox_model_key("C", Some("1 + z"), None, CUSTOM_H0)
+            .unwrap_err(),
+        "error.wasm.invalid_slot"
+    );
+    assert_eq!(
+        session
+            .set_sandbox_model_key("A", Some("1 + z"), None, 0.0)
+            .unwrap_err(),
+        "error.model.out_of_range"
+    );
+    assert_eq!(
+        session
+            .set_sandbox_model_key("A", Some("(1 + z"), None, CUSTOM_H0)
+            .unwrap_err(),
+        "error.sandbox.syntax"
+    );
+
+    session
+        .set_sandbox_model_key("A", Some("(1 + z)^1.5"), None, CUSTOM_H0)
+        .unwrap();
+    assert_eq!(session.slot_model_id("A").unwrap(), "sandbox_custom");
+    assert!(
+        session
+            .list_model_ids()
+            .contains(&"sandbox_custom".to_string())
+    );
+    let pos_eds = session.compute_positions_xyz_key("A").unwrap();
+
+    session
+        .set_slot_model_key("B", "einstein_de_sitter")
+        .unwrap();
+    session
+        .set_model_parameter_key("B", "H0", CUSTOM_H0)
+        .unwrap();
+    let pos_preset = session.compute_positions_xyz_key("B").unwrap();
+    assert!((pos_eds[0] - pos_preset[0]).abs() < PROJECTION_EPS);
+
+    session
+        .set_sandbox_model_key("A", None, Some("(c / H0) * ln(1 + z)"), CUSTOM_H0)
+        .unwrap();
+    let pos_tl = session.compute_positions_xyz_key("A").unwrap();
+    assert!(pos_tl[0] > pos_eds[0]);
 }

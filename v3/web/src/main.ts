@@ -53,6 +53,12 @@ interface WasmSessionHandle {
   get_model_parameter(slot: string, paramId: string): number;
   set_model_parameter(slot: string, paramId: string, value: number): void;
   load_catalog(raw: string, format: string): number;
+  set_sandbox_model(
+    slot: string,
+    hubbleExpr: string | undefined,
+    distanceExpr: string | undefined,
+    h0: number,
+  ): void;
   object_count(): number;
   compute_positions_f32(slot: string): Float32Array;
   compute_six_projections_f32(
@@ -130,6 +136,8 @@ export async function bootstrap(): Promise<void> {
   );
   const colorsWindow = document.querySelector<HTMLElement>("[data-testid='colors-window']");
   const colorsToggle = document.querySelector<HTMLButtonElement>("[data-testid='colors-toggle']");
+  const sandboxWindow = document.querySelector<HTMLElement>("[data-testid='sandbox-window']");
+  const sandboxToggle = document.querySelector<HTMLButtonElement>("[data-testid='sandbox-toggle']");
   if (!statusEl) {
     return;
   }
@@ -606,6 +614,147 @@ export async function bootstrap(): Promise<void> {
       colorsToggle.classList.toggle("active", !colorsWindow.hidden);
     });
     applyPalette();
+  }
+
+  if (sandboxToggle && sandboxWindow) {
+    sandboxToggle.textContent = t("ui.sandbox.toggle");
+    const DEFAULT_SANDBOX_HUBBLE_EXPR = "(1 + z)^1.5";
+    const DEFAULT_SANDBOX_DISTANCE_EXPR = "(c / H0) * ln(1 + z)";
+    const DEFAULT_SANDBOX_H0 = 67.66;
+
+    const titleBar = document.createElement("div");
+    titleBar.className = "floating-titlebar";
+    const title = document.createElement("span");
+    title.textContent = t("ui.sandbox.title");
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "floating-close";
+    closeBtn.textContent = "×";
+    closeBtn.title = t("ui.omega_plane.close");
+    closeBtn.addEventListener("click", () => {
+      sandboxWindow.hidden = true;
+      sandboxToggle.classList.remove("active");
+    });
+    titleBar.append(title, closeBtn);
+
+    // Make the Sandbox window draggable by its title bar.
+    let dragging = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let startLeft = 0;
+    let startTop = 0;
+    titleBar.addEventListener("pointerdown", (ev) => {
+      if (ev.target === closeBtn) {
+        return;
+      }
+      const rect = sandboxWindow.getBoundingClientRect();
+      dragging = true;
+      dragStartX = ev.clientX;
+      dragStartY = ev.clientY;
+      startLeft = rect.left;
+      startTop = rect.top;
+      sandboxWindow.style.left = `${startLeft}px`;
+      sandboxWindow.style.top = `${startTop}px`;
+      sandboxWindow.style.right = "auto";
+      sandboxWindow.style.bottom = "auto";
+      titleBar.setPointerCapture(ev.pointerId);
+    });
+    titleBar.addEventListener("pointermove", (ev) => {
+      if (!dragging) {
+        return;
+      }
+      sandboxWindow.style.left = `${startLeft + (ev.clientX - dragStartX)}px`;
+      sandboxWindow.style.top = `${startTop + (ev.clientY - dragStartY)}px`;
+    });
+    titleBar.addEventListener("pointerup", () => {
+      dragging = false;
+    });
+
+    const body = document.createElement("div");
+    body.className = "floating-body";
+
+    const modeSelect = document.createElement("select");
+    modeSelect.dataset.testid = "sandbox-mode";
+    const optHubble = document.createElement("option");
+    optHubble.value = "hubble";
+    optHubble.textContent = t("ui.sandbox.mode.hubble");
+    const optDistance = document.createElement("option");
+    optDistance.value = "distance";
+    optDistance.textContent = t("ui.sandbox.mode.distance");
+    modeSelect.append(optHubble, optDistance);
+
+    const exprLabel = document.createElement("label");
+    exprLabel.textContent = t("ui.sandbox.expr.label");
+    const exprInput = document.createElement("input");
+    exprInput.type = "text";
+    exprInput.className = "sandbox-expr";
+    exprInput.value = DEFAULT_SANDBOX_HUBBLE_EXPR;
+    exprInput.dataset.testid = "sandbox-expr";
+    exprLabel.append(exprInput);
+
+    modeSelect.addEventListener("change", () => {
+      exprInput.value =
+        modeSelect.value === "hubble"
+          ? DEFAULT_SANDBOX_HUBBLE_EXPR
+          : DEFAULT_SANDBOX_DISTANCE_EXPR;
+    });
+
+    const hint = document.createElement("p");
+    hint.textContent = t("ui.sandbox.hint");
+
+    const errorEl = document.createElement("p");
+    errorEl.className = "sandbox-error";
+    errorEl.dataset.testid = "sandbox-error";
+    errorEl.hidden = true;
+
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "header-btn";
+    applyBtn.textContent = t("ui.sandbox.apply");
+    applyBtn.dataset.testid = "sandbox-apply";
+    applyBtn.addEventListener("click", () => {
+      if (!session || !ui) {
+        return;
+      }
+      const expr = exprInput.value.trim();
+      let h0 = DEFAULT_SANDBOX_H0;
+      try {
+        h0 = session.get_model_parameter("A", "H0");
+      } catch {
+        h0 = DEFAULT_SANDBOX_H0;
+      }
+      try {
+        if (modeSelect.value === "hubble") {
+          session.set_sandbox_model("A", expr, undefined, h0);
+        } else {
+          session.set_sandbox_model("A", undefined, expr, h0);
+        }
+        errorEl.hidden = true;
+        errorEl.textContent = "";
+        ui.setAvailableModels(
+          session.list_model_ids(),
+          session.get_slot_model_id("A"),
+          session.get_slot_model_id("B"),
+        );
+        syncSlotParameters("A");
+        dirtyA = true;
+        dirtySixA = true;
+        dirtyIso = isoEnabled;
+        dirtyCompare = true;
+        scheduleRefresh();
+      } catch (err) {
+        errorEl.textContent = t(String(err));
+        errorEl.hidden = false;
+      }
+    });
+
+    body.append(modeSelect, exprLabel, hint, errorEl, applyBtn);
+    sandboxWindow.append(titleBar, body);
+
+    sandboxToggle.addEventListener("click", () => {
+      sandboxWindow.hidden = !sandboxWindow.hidden;
+      sandboxToggle.classList.toggle("active", !sandboxWindow.hidden);
+    });
   }
 
   try {

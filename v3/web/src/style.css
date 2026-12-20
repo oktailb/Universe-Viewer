@@ -383,3 +383,32 @@ input[type="range"] {
   background: transparent;
   cursor: pointer;
 }
+
+.sandbox-window {
+  width: 340px;
+  top: 3.6rem;
+  left: 19rem;
+  right: auto;
+  bottom: auto;
+}
+
+.sandbox-expr {
+  width: 100%;
+  padding: 0.35rem 0.45rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.sandbox-error {
+  margin: 0;
+  font-size: 0.75rem;
+  color: #ff7c7c;
+}
+
+.sandbox-error[hidden] {
+  display: none;
+}

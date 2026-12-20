@@ -58,16 +58,37 @@ fn embedded_configs_parse_and_validate() {
 #[test]
 fn model_registry_registers_replaces_and_retrieves_models() {
     let mut registry = ModelRegistry::with_default_models();
-    assert_eq!(registry.list_ids(), vec!["flrw_lcdm", "tired_light"]);
+    assert_eq!(
+        registry.list_ids(),
+        vec![
+            "flrw_lcdm",
+            "tired_light",
+            "milne",
+            "rh_ct",
+            "einstein_de_sitter"
+        ]
+    );
     assert!(registry.get("flrw_lcdm").is_some());
     assert!(registry.get("tired_light").is_some());
+    assert!(registry.get("milne").is_some());
+    assert!(registry.get("rh_ct").is_some());
+    assert!(registry.get("einstein_de_sitter").is_some());
     assert!(registry.get("unknown").is_none());
 
     // Replacing an existing model ID should not create duplicates.
     let mut custom_tl = TiredLightModel::new();
     custom_tl.set_parameter("H0", CUSTOM_H0_VALUE).unwrap();
     registry.register(Box::new(custom_tl));
-    assert_eq!(registry.list_ids(), vec!["flrw_lcdm", "tired_light"]);
+    assert_eq!(
+        registry.list_ids(),
+        vec![
+            "flrw_lcdm",
+            "tired_light",
+            "milne",
+            "rh_ct",
+            "einstein_de_sitter"
+        ]
+    );
     assert_eq!(
         registry
             .get("tired_light")

@@ -10,6 +10,7 @@
       <header>
         <h1>Universe Viewer V3</h1>
         <div class="header-actions">
+          <button id="sandbox-toggle" type="button" class="header-btn" data-testid="sandbox-toggle"></button>
           <button id="colors-toggle" type="button" class="header-btn" data-testid="colors-toggle"></button>
           <button id="omega-toggle" type="button" class="header-btn" data-testid="omega-plane-toggle"></button>
           <p id="wasm-status" data-testid="wasm-status"></p>
@@ -20,6 +21,7 @@
         <canvas id="viewport" data-testid="uv-viewport" width="960" height="720"></canvas>
         <div id="six-views" data-testid="six-views" hidden></div>
       </div>
+      <div id="sandbox-window" class="floating-window sandbox-window" data-testid="sandbox-window" hidden></div>
       <div id="colors-window" class="floating-window colors-window" data-testid="colors-window" hidden></div>
       <div id="omega-window" class="floating-window" data-testid="omega-plane-window" hidden></div>
     </main>

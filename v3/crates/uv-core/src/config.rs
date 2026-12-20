@@ -218,16 +218,149 @@ impl FlrwConfig {
 
     /// Looks up the default value of a required parameter by ID.
     pub fn required_default(&self, id: &str) -> Result<f64, ModelError> {
-        self.parameters
-            .iter()
-            .find(|s| s.id == id)
-            .map(|s| s.default_value)
-            .ok_or_else(|| {
-                ModelError::invalid_config(
-                    "error.config.missing_parameter",
-                    vec![("name", id.to_string())],
-                )
-            })
+        find_required_default(&self.parameters, id)
+    }
+}
+
+/// Shared lookup for a required parameter's default value in declarative specs.
+fn find_required_default(parameters: &[ParameterSpec], id: &str) -> Result<f64, ModelError> {
+    parameters
+        .iter()
+        .find(|s| s.id == id)
+        .map(|s| s.default_value)
+        .ok_or_else(|| {
+            ModelError::invalid_config(
+                "error.config.missing_parameter",
+                vec![("name", id.to_string())],
+            )
+        })
+}
+
+/// Runtime preset configuration for an equation-driven Sandbox or analytical model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomModelConfig {
+    /// Stable model identifier (e.g. `"milne"`, `"rh_ct"`, `"einstein_de_sitter"`).
+    pub id: String,
+    /// i18n key for the model display name.
+    pub name_key: String,
+    /// i18n key for the model scientific description.
+    pub description_key: String,
+    /// Metric signature name: `"flat"`, `"closed"`, or `"open"`.
+    pub signature: String,
+    /// Spatial curvature density parameter $\Omega_k$ (negative for `"closed"`, positive for `"open"`).
+    #[serde(default)]
+    pub curvature_ok0: Option<f64>,
+    /// Optional expression for the dimensionless Hubble rate $E(z) = H(z)/H_0$.
+    #[serde(default)]
+    pub hubble_expr: Option<String>,
+    /// Optional closed-form expression for radial comoving distance $d(z)$, in Mpc.
+    #[serde(default)]
+    pub distance_expr: Option<String>,
+    /// Optional quadrature override (defaults to `v3/config/numerics.json`).
+    #[serde(default)]
+    pub quadrature: Option<QuadratureConfig>,
+    /// Optional small-$\chi$ Taylor threshold override (defaults to `v3/config/numerics.json`).
+    #[serde(default)]
+    pub small_chi_taylor_threshold: Option<f64>,
+    /// Optional override of SI/IAU physical constants (defaults to `v3/config/constants.json`).
+    #[serde(default)]
+    pub constants: Option<PhysicalConstants>,
+    /// Declarative parameter specifications and default values.
+    pub parameters: Vec<ParameterSpec>,
+}
+
+impl CustomModelConfig {
+    /// Parses and validates a [`CustomModelConfig`] from a JSON string.
+    pub fn from_json(json: &str) -> Result<Self, ModelError> {
+        let cfg: Self = serde_json::from_str(json).map_err(|err| {
+            ModelError::invalid_config("error.config.parse", vec![("detail", err.to_string())])
+        })?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Validates signature, curvature sign, expression presence, optional numerics/constants, and parameters.
+    pub fn validate(&self) -> Result<(), ModelError> {
+        match self.signature.as_str() {
+            "flat" => {
+                if let Some(ok0) = self.curvature_ok0
+                    && (!ok0.is_finite() || ok0 != 0.0)
+                {
+                    return Err(ModelError::invalid_config(
+                        "error.config.invalid_value",
+                        vec![
+                            ("name", "curvature_ok0".to_string()),
+                            ("value", ok0.to_string()),
+                        ],
+                    ));
+                }
+            }
+            "closed" => {
+                let ok0 = self.curvature_ok0.unwrap_or(-1.0);
+                if !ok0.is_finite() || ok0 >= 0.0 {
+                    return Err(ModelError::invalid_config(
+                        "error.config.invalid_value",
+                        vec![
+                            ("name", "curvature_ok0".to_string()),
+                            ("value", ok0.to_string()),
+                        ],
+                    ));
+                }
+            }
+            "open" => {
+                let ok0 = self.curvature_ok0.unwrap_or(1.0);
+                if !ok0.is_finite() || ok0 <= 0.0 {
+                    return Err(ModelError::invalid_config(
+                        "error.config.invalid_value",
+                        vec![
+                            ("name", "curvature_ok0".to_string()),
+                            ("value", ok0.to_string()),
+                        ],
+                    ));
+                }
+            }
+            other => {
+                return Err(ModelError::invalid_config(
+                    "error.config.invalid_value",
+                    vec![
+                        ("name", "signature".to_string()),
+                        ("value", other.to_string()),
+                    ],
+                ));
+            }
+        }
+        let has_hubble = self
+            .hubble_expr
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_distance = self
+            .distance_expr
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_hubble && !has_distance {
+            return Err(ModelError::invalid_config(
+                "error.config.invalid_value",
+                vec![
+                    ("name", "hubble_expr".to_string()),
+                    ("value", "empty".to_string()),
+                ],
+            ));
+        }
+        if let Some(quad) = &self.quadrature {
+            validate_quadrature(quad)?;
+        }
+        if let Some(threshold) = self.small_chi_taylor_threshold {
+            validate_positive_finite("small_chi_taylor_threshold", threshold)?;
+        }
+        if let Some(constants) = &self.constants {
+            constants.validate()?;
+        }
+        validate_parameter_specs(&self.parameters)
+    }
+
+    /// Looks up the default value of a required parameter by ID.
+    pub fn required_default(&self, id: &str) -> Result<f64, ModelError> {
+        find_required_default(&self.parameters, id)
     }
 }
 
@@ -267,15 +400,6 @@ impl TiredLightConfig {
 
     /// Looks up the default value of a required parameter by ID.
     pub fn required_default(&self, id: &str) -> Result<f64, ModelError> {
-        self.parameters
-            .iter()
-            .find(|s| s.id == id)
-            .map(|s| s.default_value)
-            .ok_or_else(|| {
-                ModelError::invalid_config(
-                    "error.config.missing_parameter",
-                    vec![("name", id.to_string())],
-                )
-            })
+        find_required_default(&self.parameters, id)
     }
 }

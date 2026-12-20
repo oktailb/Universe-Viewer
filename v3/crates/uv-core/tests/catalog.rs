@@ -117,6 +117,118 @@ fn parse_csv_missing_column_and_invalid_votable_return_i18n_keys() {
 
     let err = parse_catalog("<VOTABLE></VOTABLE>", CatalogFormat::VoTableXml).unwrap_err();
     assert_eq!(err.i18n_key(), "error.catalog.invalid_format");
+    assert_eq!(
+        err.i18n_params(),
+        vec![("detail", "votable_xml".to_string())]
+    );
+}
+
+#[test]
+fn catalog_error_i18n_params_match_expected_placeholders() {
+    let err = parse_catalog("RA,Dec\n10.0,20.0\n", CatalogFormat::Csv).unwrap_err();
+    assert_eq!(err.i18n_params(), vec![("name", "z".to_string())]);
+
+    let err = parse_catalog("0.5 -0.2\n", CatalogFormat::AsciiLegacy).unwrap_err();
+    assert_eq!(
+        err.i18n_params(),
+        vec![
+            ("line", "1".to_string()),
+            ("detail", "error.catalog.invalid_format".to_string())
+        ]
+    );
+    // Exact 1-based line number after a comment/empty line.
+    let err = parse_catalog("# comment\n\n0.5 -0.2\n", CatalogFormat::AsciiLegacy).unwrap_err();
+    assert_eq!(err.i18n_params()[0], ("line", "3".to_string()));
+}
+
+#[test]
+fn parse_votable_modern_deg_scientific_notation_and_vmag() {
+    let xml = r#"<?xml version="1.0"?>
+<VOTABLE>
+  <RESOURCE><TABLE>
+    <FIELD name="id" ucd="meta.id" datatype="char"/>
+    <FIELD name="ra" datatype="double" unit="deg"/>
+    <FIELD name="dec" datatype="double" unit="deg"/>
+    <FIELD name="redshift" datatype="float"/>
+    <FIELD name="mag" datatype="float" unit="mag"/>
+    <DATA><TABLEDATA>
+      <TR><TD>OBJ-1</TD><TD>1.8e+2</TD><TD>-4.5e1</TD><TD>1.5e0</TD><TD>20.25</TD></TR>
+      <TR><TD>OBJ-2</TD><TD>90.0</TD><TD>30.0</TD><TD>0.5</TD><TD>  </TD></TR>
+    </TABLEDATA></DATA>
+  </TABLE></RESOURCE>
+</VOTABLE>"#;
+
+    let catalog = parse_catalog(xml, CatalogFormat::VoTableXml).unwrap();
+    assert_eq!(catalog.objects.len(), 2);
+    let o1 = &catalog.objects[0];
+    assert_eq!(o1.id.as_deref(), Some("OBJ-1"));
+    assert!((o1.ra_rad - CSV_TEST_RA_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((o1.dec_rad - CSV_TEST_DEC_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((o1.redshift - 1.5).abs() < ANGLE_CONV_EPS);
+    assert!((o1.magnitude.unwrap() - 20.25).abs() < ANGLE_CONV_EPS);
+    assert!(catalog.objects[1].magnitude.is_none());
+
+    // Missing required columns in VOTable return MissingColumn.
+    let no_z = r#"<VOTABLE><FIELD name="ra" datatype="double"/><FIELD name="dec" datatype="double"/><DATA><TABLEDATA></TABLEDATA></DATA></VOTABLE>"#;
+    assert_eq!(
+        parse_catalog(no_z, CatalogFormat::VoTableXml)
+            .unwrap_err()
+            .i18n_key(),
+        "error.catalog.missing_column"
+    );
+    // Char-typed RA column is ignored in favor of numeric missing check.
+    let char_ra = r#"<VOTABLE><FIELD name="RAJ2000" datatype="char"/><FIELD name="dec" datatype="double"/><FIELD name="z" datatype="double"/><DATA><TABLEDATA></TABLEDATA></DATA></VOTABLE>"#;
+    assert_eq!(
+        parse_catalog(char_ra, CatalogFormat::VoTableXml)
+            .unwrap_err()
+            .i18n_key(),
+        "error.catalog.missing_column"
+    );
+}
+
+#[test]
+fn parse_csv_empty_optional_mag_and_line_numbers() {
+    let csv = "# comment\nRA,Dec,z,mag\n10.0,20.0,1.0,\n";
+    let catalog = parse_catalog(csv, CatalogFormat::Csv).unwrap();
+    assert_eq!(catalog.objects.len(), 1);
+    assert!(catalog.objects[0].magnitude.is_none());
+
+    let bad = "# comment\nRA,Dec,z,mag\n10.0,20.0,bad,19.0\n";
+    let err = parse_catalog(bad, CatalogFormat::Csv).unwrap_err();
+    assert_eq!(err.i18n_key(), "error.catalog.parse_line");
+    assert_eq!(err.i18n_params()[0], ("line", "3".to_string()));
+}
+
+#[test]
+fn parse_votable_rejects_unclosed_tabledata_and_missing_fields() {
+    let no_fields = "<VOTABLE><DATA><TABLEDATA></TABLEDATA></DATA></VOTABLE>";
+    assert_eq!(
+        parse_catalog(no_fields, CatalogFormat::VoTableXml)
+            .unwrap_err()
+            .i18n_key(),
+        "error.catalog.invalid_format"
+    );
+    let unclosed = r#"<VOTABLE><FIELD name="ra" datatype="double"/><FIELD name="dec" datatype="double"/><FIELD name="z" datatype="double"/><DATA><TABLEDATA><TR><TD>1</TD><TD>2</TD><TD>3</TD></TR></VOTABLE>"#;
+    assert_eq!(
+        parse_catalog(unclosed, CatalogFormat::VoTableXml)
+            .unwrap_err()
+            .i18n_key(),
+        "error.catalog.invalid_format"
+    );
+    // Rejects leading non-numeric token and preserves sign placement rules.
+    let bad_ra = r#"<VOTABLE><FIELD name="ra" datatype="double"/><FIELD name="dec" datatype="double"/><FIELD name="z" datatype="double"/><DATA><TABLEDATA><TR><TD>abc</TD><TD>2</TD><TD>3</TD></TR></TABLEDATA></DATA></VOTABLE>"#;
+    assert_eq!(
+        parse_catalog(bad_ra, CatalogFormat::VoTableXml)
+            .unwrap_err()
+            .i18n_key(),
+        "error.catalog.parse_line"
+    );
+    let double_dot = r#"<VOTABLE><FIELD name="ra" datatype="double"/><FIELD name="dec" datatype="double"/><FIELD name="z" datatype="double"/><DATA><TABLEDATA><TR><TD>1.2.3</TD><TD>2</TD><TD>3</TD></TR></TABLEDATA></DATA></VOTABLE>"#;
+    let parsed = parse_catalog(double_dot, CatalogFormat::VoTableXml).unwrap();
+    assert!((parsed.objects[0].ra_rad - 1.2_f64.to_radians()).abs() < ANGLE_CONV_EPS);
+    let plus_inside = r#"<VOTABLE><FIELD name="ra" datatype="double"/><FIELD name="dec" datatype="double"/><FIELD name="z" datatype="double"/><DATA><TABLEDATA><TR><TD>1+2</TD><TD>2</TD><TD>3</TD></TR></TABLEDATA></DATA></VOTABLE>"#;
+    let parsed = parse_catalog(plus_inside, CatalogFormat::VoTableXml).unwrap();
+    assert!((parsed.objects[0].ra_rad - 1.0_f64.to_radians()).abs() < ANGLE_CONV_EPS);
 }
 
 #[test]

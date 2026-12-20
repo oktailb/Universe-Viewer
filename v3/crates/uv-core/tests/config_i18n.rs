@@ -104,6 +104,56 @@ fn invalid_configs_return_i18n_keys() {
     flrw_cfg.parameters[0].min = flrw_cfg.parameters[0].max + 10.0;
     let err = flrw_cfg.validate().unwrap_err();
     assert_eq!(err.i18n_key(), "error.config.invalid_bounds");
+
+    // Equal min == max is valid when default matches; default strictly below min is rejected.
+    let mut eq_cfg = FlrwConfig::from_json(DEFAULT_FLRW_PLANCK18_JSON).unwrap();
+    eq_cfg.parameters[0].min = eq_cfg.parameters[0].default_value;
+    eq_cfg.parameters[0].max = eq_cfg.parameters[0].default_value;
+    assert!(eq_cfg.validate().is_ok());
+
+    eq_cfg.parameters[0].default_value = eq_cfg.parameters[0].min - 1.0;
+    assert_eq!(
+        eq_cfg.validate().unwrap_err().i18n_key(),
+        "error.config.invalid_value"
+    );
+
+    // Invalid step and non-finite bounds are rejected.
+    let mut step_cfg = FlrwConfig::from_json(DEFAULT_FLRW_PLANCK18_JSON).unwrap();
+    step_cfg.parameters[0].step = 0.0;
+    assert_eq!(
+        step_cfg.validate().unwrap_err().i18n_key(),
+        "error.config.invalid_bounds"
+    );
+
+    // Invalid quadrature settings are rejected.
+    let mut q_cfg = NumericsConfig::default_preset().unwrap();
+    q_cfg.quadrature.abs_tol = 0.0;
+    assert_eq!(
+        q_cfg.validate().unwrap_err().i18n_key(),
+        "error.config.invalid_value"
+    );
+    let mut q_cfg = NumericsConfig::default_preset().unwrap();
+    q_cfg.quadrature.max_depth = 0;
+    assert_eq!(
+        q_cfg.validate().unwrap_err().i18n_key(),
+        "error.config.invalid_value"
+    );
+
+    // TiredLightConfig validates both parameters and optional physical constants.
+    let mut tl_cfg = TiredLightConfig::from_json(DEFAULT_TIRED_LIGHT_JSON).unwrap();
+    tl_cfg.parameters[0].default_value = tl_cfg.parameters[0].max + 1.0;
+    assert_eq!(
+        tl_cfg.validate().unwrap_err().i18n_key(),
+        "error.config.invalid_value"
+    );
+    let mut tl_cfg = TiredLightConfig::from_json(DEFAULT_TIRED_LIGHT_JSON).unwrap();
+    let mut bad_c = PhysicalConstants::default_preset().unwrap();
+    bad_c.speed_of_light_km_s = -1.0;
+    tl_cfg.constants = Some(bad_c);
+    assert_eq!(
+        tl_cfg.validate().unwrap_err().i18n_key(),
+        "error.config.invalid_value"
+    );
 }
 
 #[test]

@@ -39,6 +39,11 @@
     "error.catalog.parse_line": "Erreur de parsing à la ligne {line} : {detail}",
     "error.sandbox.syntax": "Erreur de syntaxe dans l'expression : {detail}",
     "error.sandbox.unknown_symbol": "Variable ou fonction inconnue : {name}",
-    "error.sandbox.eval": "Erreur d'évaluation : {detail}"
+    "error.sandbox.eval": "Erreur d'évaluation : {detail}",
+    "diagnostic.curve.distance": "Distance comobile d(z)",
+    "diagnostic.curve.lookback_time": "Temps de regard en arrière t_L(z)",
+    "error.diagnostics.invalid_samples": "Le nombre d'échantillons doit être supérieur ou égal à 2",
+    "error.diagnostics.missing_distance": "Le modèle '{model_id}' ne fournit pas de distance comobile",
+    "error.diagnostics.missing_lookback_time": "Le modèle '{model_id}' ne fournit pas de temps de regard en arrière"
   }
 }

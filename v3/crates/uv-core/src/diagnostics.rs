@@ -1,4 +1,7 @@
 //! Cosmological diagnostic curves, parameter planes, and A/B comparison metrics.
+//!
+//! All curve labels and error identifiers use stable English i18n keys resolved by the
+//! presentation layer (`v3/config/i18n/`).
 
 use serde::{Deserialize, Serialize};
 
@@ -6,44 +9,180 @@ use crate::catalog::Catalog;
 use crate::geometry::Point2D;
 use crate::model::{CosmologyModel, ModelError};
 
-/// Sampled 2D diagnostic curve (e.g. $a(t)$, $\tau(z)$, $1/\sqrt{P(a)}$, iso-age contour).
+/// Minimum number of samples required to construct a diagnostic curve over $[0, z_{\max}]$.
+const MIN_CURVE_SAMPLES: usize = 2;
+
+/// i18n key identifying a radial comoving distance curve $d(z)$.
+const LABEL_DISTANCE_CURVE: &str = "diagnostic.curve.distance";
+/// i18n key identifying a lookback-time curve $t_L(z)$.
+const LABEL_LOOKBACK_CURVE: &str = "diagnostic.curve.lookback_time";
+
+/// Sampled 2D diagnostic curve (e.g. $d(z)$, $t_L(z)$, $a(t)$, $1/\sqrt{P(a)}$).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Curve2D {
-    /// Stable i18n key or curve identifier.
+    /// Stable i18n key identifying the curve.
     pub label: String,
     /// Ordered curve samples in plot coordinates.
     pub points: Vec<Point2D>,
 }
 
 /// Quantitative A/B comparison summary between two models evaluated on the same catalog.
+///
+/// For each object $i$ where $\max(|d_{A,i}|, |d_{B,i}|) > 0$, the symmetric relative
+/// distance discrepancy is defined as:
+///
+/// $$\delta_i = \frac{|d_{A,i} - d_{B,i}|}{\max(|d_{A,i}|, |d_{B,i}|)} \in [0, 1]$$
+///
+/// Objects with $d_{A,i} = d_{B,i} = 0$ (e.g. $z = 0$) are excluded from the ratio statistics
+/// to avoid division by zero.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ComparisonReport {
     /// Identifier of model A.
     pub model_a_id: String,
     /// Identifier of model B.
     pub model_b_id: String,
-    /// Number of catalog objects compared.
+    /// Total number of catalog objects inspected.
     pub object_count: usize,
-    /// Mean relative distance discrepancy $\langle |d_A - d_B| / d_{\mathrm{ref}} \rangle$ (dimensionless).
+    /// Mean symmetric relative distance discrepancy $\langle \delta_i \rangle$ (dimensionless).
     pub mean_relative_distance_diff: Option<f64>,
-    /// Maximum relative distance discrepancy across the catalog (dimensionless).
+    /// Maximum symmetric relative distance discrepancy $\max_i \delta_i$ (dimensionless).
     pub max_relative_distance_diff: Option<f64>,
 }
 
-/// Samples the distance curve $d(z)$ (in Mpc) over $[0, z_{\max}]$.
-pub fn compute_distance_curve(
-    _model: &dyn CosmologyModel,
-    _z_max: f64,
-    _samples: usize,
-) -> Result<Curve2D, ModelError> {
-    todo!("Sample the model distance curve")
+/// Validates uniform redshift sampling bounds for diagnostic curves.
+fn validate_curve_args(z_max: f64, samples: usize) -> Result<(), ModelError> {
+    if !z_max.is_finite() || z_max < 0.0 {
+        return Err(ModelError::OutOfRange {
+            name: "z_max".to_string(),
+            value: z_max,
+        });
+    }
+    if samples < MIN_CURVE_SAMPLES {
+        return Err(ModelError::numerical("error.diagnostics.invalid_samples"));
+    }
+    Ok(())
 }
 
-/// Quantitatively compares two models A and B on the same observed catalog.
+/// Uniformly samples a scalar observable over $[0, z_{\max}]$ into a [`Curve2D`].
+fn sample_curve<F>(
+    label: &str,
+    z_max: f64,
+    samples: usize,
+    mut eval: F,
+) -> Result<Curve2D, ModelError>
+where
+    F: FnMut(f64) -> Result<f64, ModelError>,
+{
+    validate_curve_args(z_max, samples)?;
+    let mut points = Vec::with_capacity(samples);
+    let last_idx = samples - 1;
+    for i in 0..samples {
+        let z = if i == last_idx {
+            z_max
+        } else {
+            z_max * (i as f64 / last_idx as f64)
+        };
+        let y = eval(z)?;
+        points.push(Point2D { x: z, y });
+    }
+    Ok(Curve2D {
+        label: label.to_string(),
+        points,
+    })
+}
+
+/// Samples the comoving distance curve $d(z)$ (in Mpc) uniformly over $[0, z_{\max}]$.
+pub fn compute_distance_curve(
+    model: &dyn CosmologyModel,
+    z_max: f64,
+    samples: usize,
+) -> Result<Curve2D, ModelError> {
+    sample_curve(LABEL_DISTANCE_CURVE, z_max, samples, |z| {
+        let obs = model.observables_at(z)?;
+        obs.comoving_distance_mpc.ok_or_else(|| {
+            ModelError::numerical_with(
+                "error.diagnostics.missing_distance",
+                vec![("model_id", model.id().to_string())],
+            )
+        })
+    })
+}
+
+/// Samples the lookback-time curve $t_L(z)$ (in Julian Gyr) uniformly over $[0, z_{\max}]$.
+///
+/// Returns an `error.diagnostics.missing_lookback_time` error for static models without an
+/// expansion history (e.g. tired light).
+pub fn compute_lookback_curve(
+    model: &dyn CosmologyModel,
+    z_max: f64,
+    samples: usize,
+) -> Result<Curve2D, ModelError> {
+    sample_curve(LABEL_LOOKBACK_CURVE, z_max, samples, |z| {
+        let obs = model.observables_at(z)?;
+        obs.lookback_time_gyr.ok_or_else(|| {
+            ModelError::numerical_with(
+                "error.diagnostics.missing_lookback_time",
+                vec![("model_id", model.id().to_string())],
+            )
+        })
+    })
+}
+
+/// Quantitatively compares two models A and B on the same observed catalog using the
+/// symmetric relative distance discrepancy $\delta_i = |d_A - d_B| / \max(|d_A|, |d_B|)$.
 pub fn compare_models_ab(
-    _catalog: &Catalog,
-    _model_a: &dyn CosmologyModel,
-    _model_b: &dyn CosmologyModel,
+    catalog: &Catalog,
+    model_a: &dyn CosmologyModel,
+    model_b: &dyn CosmologyModel,
 ) -> Result<ComparisonReport, ModelError> {
-    todo!("Compute A/B comparison metrics between two models")
+    let mut compared_count = 0usize;
+    let mut sum_rel_diff = 0.0;
+    let mut max_rel_diff = 0.0_f64;
+
+    for obj in &catalog.objects {
+        let d_a = model_a
+            .observables_at(obj.redshift)?
+            .comoving_distance_mpc
+            .ok_or_else(|| {
+                ModelError::numerical_with(
+                    "error.diagnostics.missing_distance",
+                    vec![("model_id", model_a.id().to_string())],
+                )
+            })?;
+        let d_b = model_b
+            .observables_at(obj.redshift)?
+            .comoving_distance_mpc
+            .ok_or_else(|| {
+                ModelError::numerical_with(
+                    "error.diagnostics.missing_distance",
+                    vec![("model_id", model_b.id().to_string())],
+                )
+            })?;
+
+        let denom = d_a.abs().max(d_b.abs());
+        if denom == 0.0 {
+            continue;
+        }
+        let rel_diff = (d_a - d_b).abs() / denom;
+        sum_rel_diff += rel_diff;
+        max_rel_diff = max_rel_diff.max(rel_diff);
+        compared_count += 1;
+    }
+
+    let (mean_relative_distance_diff, max_relative_distance_diff) = if compared_count == 0 {
+        (None, None)
+    } else {
+        (
+            Some(sum_rel_diff / compared_count as f64),
+            Some(max_rel_diff),
+        )
+    };
+
+    Ok(ComparisonReport {
+        model_a_id: model_a.id().to_string(),
+        model_b_id: model_b.id().to_string(),
+        object_count: catalog.objects.len(),
+        mean_relative_distance_diff,
+        max_relative_distance_diff,
+    })
 }

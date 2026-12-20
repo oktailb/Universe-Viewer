@@ -8,7 +8,6 @@
 
 exclude_globs = [
     # Placeholder modules awaiting TDD implementation
-    "crates/uv-core/src/diagnostics.rs",
     "crates/uv-core/src/sandbox.rs",
     "crates/uv-core/src/models/custom.rs",
 ]

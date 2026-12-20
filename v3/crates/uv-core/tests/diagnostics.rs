@@ -1,0 +1,225 @@
+//! TDD integration tests for `uv_core::diagnostics`.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use uv_core::catalog::{Catalog, CatalogObject};
+use uv_core::diagnostics::{compare_models_ab, compute_distance_curve, compute_lookback_curve};
+use uv_core::geometry::{MetricSignature, Vec4};
+use uv_core::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
+use uv_core::models::flrw::FlrwModel;
+use uv_core::models::tired_light::TiredLightModel;
+
+const I18N_FR_JSON: &str = include_str!("../../../config/i18n/fr.json");
+const REL_TOL: f64 = 1e-12;
+const Z_MAX: f64 = 2.0;
+const CURVE_SAMPLES: usize = 5;
+const INVALID_SAMPLES: usize = 1;
+const INVALID_NEG_Z: f64 = -0.5;
+const MOCK_A_SCALE: f64 = 100.0;
+const MOCK_B_SCALE: f64 = 200.0;
+const MOCK_B_Z2_FACTOR: f64 = 4.0;
+const TEST_Z_1: f64 = 1.0;
+const TEST_Z_2: f64 = 2.0;
+
+#[derive(Deserialize)]
+struct I18nCatalog {
+    messages: BTreeMap<String, String>,
+}
+
+/// Simple mock with linear distance `d(z) = scale * z` for exact analytical A/B checks.
+struct LinearModel {
+    id: &'static str,
+    scale: f64,
+    z2_boost: f64,
+}
+
+impl CosmologyModel for LinearModel {
+    fn id(&self) -> &str {
+        self.id
+    }
+    fn name(&self) -> &str {
+        "mock.name"
+    }
+    fn description(&self) -> &str {
+        "mock.desc"
+    }
+    fn metric_signature(&self) -> MetricSignature {
+        MetricSignature::Flat3D
+    }
+    fn parameters(&self) -> &[ParameterSpec] {
+        &[]
+    }
+    fn get_parameter(&self, id: &str) -> Result<f64, ModelError> {
+        Err(ModelError::UnknownParameter(id.to_string()))
+    }
+    fn set_parameter(&mut self, id: &str, _value: f64) -> Result<(), ModelError> {
+        Err(ModelError::UnknownParameter(id.to_string()))
+    }
+    fn embed_object(&self, _obj: &CatalogObject) -> Result<Vec4, ModelError> {
+        Ok(Vec4::default())
+    }
+    fn geodesic_distance(&self, _a: Vec4, _b: Vec4) -> Result<f64, ModelError> {
+        Ok(0.0)
+    }
+    fn observables_at(&self, z: f64) -> Result<Observables, ModelError> {
+        let d = if z >= TEST_Z_2 {
+            self.scale * z * self.z2_boost
+        } else {
+            self.scale * z
+        };
+        Ok(Observables {
+            comoving_distance_mpc: Some(d),
+            ..Default::default()
+        })
+    }
+}
+
+fn rel_close(actual: f64, expected: f64) {
+    let denom = expected.abs().max(REL_TOL);
+    let err = (actual - expected).abs() / denom;
+    assert!(
+        err <= REL_TOL,
+        "expected {expected}, got {actual} (err {err:.3e})"
+    );
+}
+
+#[test]
+fn distance_curve_samples_uniformly_and_matches_observables() {
+    let model = TiredLightModel::new();
+    let curve = compute_distance_curve(&model, Z_MAX, CURVE_SAMPLES).unwrap();
+    assert_eq!(curve.label, "diagnostic.curve.distance");
+    assert_eq!(curve.points.len(), CURVE_SAMPLES);
+
+    for (i, pt) in curve.points.iter().enumerate() {
+        let expected_z = Z_MAX * (i as f64 / (CURVE_SAMPLES - 1) as f64);
+        let expected_d = model
+            .observables_at(expected_z)
+            .unwrap()
+            .comoving_distance_mpc
+            .unwrap();
+        rel_close(pt.x, expected_z);
+        rel_close(pt.y, expected_d);
+    }
+
+    assert_eq!(
+        compute_distance_curve(&model, INVALID_NEG_Z, CURVE_SAMPLES)
+            .unwrap_err()
+            .i18n_key(),
+        "error.model.out_of_range"
+    );
+    assert_eq!(
+        compute_distance_curve(&model, f64::NAN, CURVE_SAMPLES)
+            .unwrap_err()
+            .i18n_key(),
+        "error.model.out_of_range"
+    );
+    assert_eq!(
+        compute_distance_curve(&model, Z_MAX, INVALID_SAMPLES)
+            .unwrap_err()
+            .i18n_key(),
+        "error.diagnostics.invalid_samples"
+    );
+    // Exact inclusive lower bounds: z_max = 0.0 and samples = 2.
+    let min_curve = compute_distance_curve(&model, 0.0, 2).unwrap();
+    assert_eq!(min_curve.points.len(), 2);
+    assert_eq!(min_curve.points[0].y, 0.0);
+    assert_eq!(min_curve.points[1].y, 0.0);
+}
+
+#[test]
+fn lookback_curve_works_for_flrw_and_rejects_static_model() {
+    let flrw = FlrwModel::new_planck18();
+    let curve = compute_lookback_curve(&flrw, Z_MAX, CURVE_SAMPLES).unwrap();
+    assert_eq!(curve.label, "diagnostic.curve.lookback_time");
+    assert_eq!(curve.points.len(), CURVE_SAMPLES);
+    assert_eq!(curve.points[0].x, 0.0);
+    assert_eq!(curve.points[0].y, 0.0);
+    assert!(curve.points.last().unwrap().y > curve.points[1].y);
+
+    let static_model = TiredLightModel::new();
+    let err = compute_lookback_curve(&static_model, Z_MAX, CURVE_SAMPLES).unwrap_err();
+    assert_eq!(err.i18n_key(), "error.diagnostics.missing_lookback_time");
+}
+
+#[test]
+fn compare_models_ab_is_symmetric_exact_and_handles_empty_or_zero_z() {
+    let empty = Catalog::default();
+    let flrw = FlrwModel::new_planck18();
+    let tl = TiredLightModel::new();
+    let report = compare_models_ab(&empty, &flrw, &tl).unwrap();
+    assert_eq!(report.model_a_id, "flrw_lcdm");
+    assert_eq!(report.model_b_id, "tired_light");
+    assert_eq!(report.object_count, 0);
+    assert!(report.mean_relative_distance_diff.is_none());
+    assert!(report.max_relative_distance_diff.is_none());
+
+    // Self-comparison yields exact zeros.
+    let catalog = Catalog {
+        name: "test".to_string(),
+        objects: vec![
+            CatalogObject {
+                id: None,
+                ra_rad: 0.0,
+                dec_rad: 0.0,
+                redshift: 0.0,
+                magnitude: None,
+            },
+            CatalogObject {
+                id: None,
+                ra_rad: 0.1,
+                dec_rad: 0.1,
+                redshift: TEST_Z_1,
+                magnitude: None,
+            },
+            CatalogObject {
+                id: None,
+                ra_rad: 0.2,
+                dec_rad: 0.2,
+                redshift: TEST_Z_2,
+                magnitude: None,
+            },
+        ],
+    };
+    let same = compare_models_ab(&catalog, &flrw, &flrw).unwrap();
+    assert_eq!(same.object_count, 3);
+    assert_eq!(same.mean_relative_distance_diff, Some(0.0));
+    assert_eq!(same.max_relative_distance_diff, Some(0.0));
+
+    // Exact analytic check with mocks:
+    // z=0 skipped (denom == 0)
+    // z=1: d_a = 100, d_b = 200 => |d_a - d_b| / max(d_a, d_b) = 0.5
+    // z=2: d_a = 200, d_b = 1600 => |d_a - d_b| / max(d_a, d_b) = 1400/1600 = 0.875
+    let m_a = LinearModel {
+        id: "a",
+        scale: MOCK_A_SCALE,
+        z2_boost: 1.0,
+    };
+    let m_b = LinearModel {
+        id: "b",
+        scale: MOCK_B_SCALE,
+        z2_boost: MOCK_B_Z2_FACTOR,
+    };
+    let expected_max = 0.875;
+    let expected_mean = (0.5 + expected_max) / 2.0;
+    let ab = compare_models_ab(&catalog, &m_a, &m_b).unwrap();
+    let ba = compare_models_ab(&catalog, &m_b, &m_a).unwrap();
+    rel_close(ab.mean_relative_distance_diff.unwrap(), expected_mean);
+    rel_close(ab.max_relative_distance_diff.unwrap(), expected_max);
+    rel_close(ba.mean_relative_distance_diff.unwrap(), expected_mean);
+    rel_close(ba.max_relative_distance_diff.unwrap(), expected_max);
+}
+
+#[test]
+fn diagnostics_i18n_keys_exist_in_fr_catalog() {
+    let i18n: I18nCatalog = serde_json::from_str(I18N_FR_JSON).unwrap();
+    for key in [
+        "diagnostic.curve.distance",
+        "diagnostic.curve.lookback_time",
+        "error.diagnostics.invalid_samples",
+        "error.diagnostics.missing_distance",
+        "error.diagnostics.missing_lookback_time",
+    ] {
+        assert!(i18n.messages.contains_key(key), "missing key: {key}");
+    }
+}

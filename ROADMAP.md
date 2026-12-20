@@ -71,7 +71,7 @@ v3/
 - [x] Modèle **FLRW courbe ($\Lambda$CDM avec $\Omega_\Lambda, \Omega_m, \Omega_k, \Omega_r$ + extension $w_0 w_a$CDM)** :
   - [x] Distance comobile $d_C(z)$, $d_M(z)$, $d_L(z)$, $d_A(z)$, temps de regard en arrière $t_L(z)$, volume comobile total $V_C(z)$ (développement limité près de la platitude).
   - [x] Plongement 4D ($S^3, H^3, \mathbb{R}^3$), repère mobile $(\alpha, \delta, \beta)$, 6 projections 2D, sélection par hypercube 4D et distance géodésique entre 2 objets.
-  - [ ] Courbes de diagnostic : $a(t)$, $1/\sqrt{P(a)}$, $\tau(z)$, diagramme $(\Omega_m, \Omega_\Lambda)$ (platitude, rebond, iso-âges, cellules causales corrigées).
+  - [x] Courbes de diagnostic de base : `compute_distance_curve`, `compute_lookback_curve` et `compare_models_ab` (métrique symétrique A/B). Restent : $a(t)$, $1/\sqrt{P(a)}$ et diagramme $(\Omega_m, \Omega_\Lambda)$ (platitude, rebond, iso-âges, cellules causales corrigées).
   - [x] Générateur isotrope rigoureux sur $S^2$ (base orthonormée 3D exacte, sans singularité polaire, reproductible par graine, configuration runtime).
 - [x] Parseurs de catalogues : ASCII historique (`Burbridge-p.txt` / virgules locales, 7 236 quasars), CSV (`,`/`;`, conversion deg→rad), **VOTable (XML)** conforme IVOA (`Burbridge.xml`, 7 237 entrées avec suffixes VizieR gérés).
 - [x] Suite de validation croisée Python (`validation/`) contre `astropy.cosmology` : `tests/fixtures/astropy_reference.json` généré (Astropy 8.0.3, 5 cas dont `flat_lcdm_planck18_like`, `open`, `closed` et `curved_w0wa_cdm`), `flrw_matches_astropy_reference_within_1e_8` vert (`1e-8`).
@@ -118,5 +118,5 @@ v3/
 2. ~~**Implémenter `parse_catalog` (`uv-core::catalog`)**~~ *(fait — `AsciiLegacy`, `Csv`, `VoTableXml`, 6/6 tests verts)*
 3. ~~**Finaliser `TiredLightModel` et `ModelRegistry`**~~ *(fait — preset JSON externe, test analytique vert, 35/35 tests actifs, 0 ignoré)*
 4. ~~**Lancer la première campagne de mutation**~~ *(fait — 759 mutants testés, score passé de 74,4 % à 89,2 % mesurés avant l’ajout des dernières assertions `3-4-12` et fermeture `set_parameter` ; reste `catalog.rs` et `config.rs` à auditer)*
-5. **Implémenter `uv-core::diagnostics` + tests TDD** : courbes $d(z)$, $t_L(z)$, $1/\sqrt{P(a)}$ et `compare_models_ab` (préparation directe du mode pédagogique A/B).
+5. ~~**Implémenter `uv-core::diagnostics` + tests TDD**~~ *(fait pour `compute_distance_curve`, `compute_lookback_curve` et `compare_models_ab` ; restent $a(t)$, $1/\sqrt{P(a)}$ et le diagramme $(\Omega_m, \Omega_\Lambda)$)*
 6. **Câbler le pont `uv-wasm` et la chaîne Web** : implémenter `UniverseSession::{load_catalog, compute_positions_f32}`, exécuter `wasm-pack build` + Vitest + Playwright E2E, puis démarrer le renderer WebGL2 (vues 2D/3D + morphing A/B).

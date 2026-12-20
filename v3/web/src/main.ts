@@ -9,13 +9,14 @@
 import "./style.css";
 import { t } from "./i18n.js";
 import { WebGl2CosmographyRenderer, type ViewMode } from "./renderer/index.js";
-import { SixViewsGridRenderer } from "./renderer/sixViews.js";
+import { SixViewsGridRenderer, type AxisBoxSelection, type HypercubeAxis } from "./renderer/sixViews.js";
 import {
   DomUniverseUiController,
   type ComparisonReportDto,
   type ModelSlot,
   type ObserverFrameDeg,
   type ParameterSpecDto,
+  type SelectionSummaryDto,
 } from "./ui/index.js";
 import {
   OMEGA_PLANE_OM_MAX,
@@ -67,6 +68,20 @@ interface WasmSessionHandle {
   ): Float32Array;
   compute_distance_curve?(slot: string, zMax: number, samples: number): unknown;
   compute_omega_plane_curves(omMax: number, samples: number): OmegaPlaneCurvesDto;
+  select_hypercube(
+    slot: string,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+    minX: number,
+    minY: number,
+    minZ: number,
+    minT: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number,
+    maxT: number,
+  ): SelectionSummaryDto;
   compare_ab(): ComparisonReportDto;
 }
 
@@ -120,6 +135,7 @@ export async function bootstrap(): Promise<void> {
   }
 
   let session: WasmSessionHandle | null = null;
+  let wasmVersion = "";
   let ui: DomUniverseUiController | null = null;
   let abEnabled = false;
   let isoEnabled = false;
@@ -137,6 +153,76 @@ export async function bootstrap(): Promise<void> {
   let cachedSixA: Float32Array = new Float32Array(0);
   let cachedSixB: Float32Array = new Float32Array(0);
   let rafHandle: number | null = null;
+
+  const UNBOUNDED_BOUND = 1e12;
+  let activeCube: Record<HypercubeAxis, [number, number]> | null = null;
+  let cubeFrameRad: { ra: number; dec: number; beta: number } | null = null;
+  let lastSelection: SelectionSummaryDto | null = null;
+  let selectionLockedMask: Uint8Array | null = null;
+
+  const clearSelectionState = (): void => {
+    activeCube = null;
+    cubeFrameRad = null;
+    lastSelection = null;
+    selectionLockedMask = null;
+    sixViews.setSelectionMask(null);
+    ui?.setSelectionSummary(null);
+  };
+
+  const evaluateSelection = (): void => {
+    if (!session || !ui || !activeCube || !cubeFrameRad || session.object_count() === 0) {
+      clearSelectionState();
+      return;
+    }
+    const summary = session.select_hypercube(
+      "A",
+      cubeFrameRad.ra,
+      cubeFrameRad.dec,
+      cubeFrameRad.beta,
+      activeCube.x[0],
+      activeCube.y[0],
+      activeCube.z[0],
+      activeCube.t[0],
+      activeCube.x[1],
+      activeCube.y[1],
+      activeCube.z[1],
+      activeCube.t[1],
+    );
+    lastSelection = summary;
+    selectionLockedMask = new Uint8Array(summary.mask);
+    sixViews.setSelectionMask(selectionLockedMask);
+    ui.setSelectionSummary(summary);
+  };
+
+  const applyBoxSelection = (box: AxisBoxSelection): void => {
+    if (!session || session.object_count() === 0) {
+      return;
+    }
+    const ra = frameDeg.raDeg * DEG_TO_RAD;
+    const dec = frameDeg.decDeg * DEG_TO_RAD;
+    const beta = frameDeg.betaDeg * DEG_TO_RAD;
+    if (!activeCube || !cubeFrameRad) {
+      activeCube = {
+        x: [-UNBOUNDED_BOUND, UNBOUNDED_BOUND],
+        y: [-UNBOUNDED_BOUND, UNBOUNDED_BOUND],
+        z: [-UNBOUNDED_BOUND, UNBOUNDED_BOUND],
+        t: [-UNBOUNDED_BOUND, UNBOUNDED_BOUND],
+      };
+      cubeFrameRad = { ra, dec, beta };
+    } else if (cubeFrameRad.ra !== ra || cubeFrameRad.dec !== dec || cubeFrameRad.beta !== beta) {
+      // Frame changed: start a fresh hypercube in the new observer basis.
+      activeCube = {
+        x: [-UNBOUNDED_BOUND, UNBOUNDED_BOUND],
+        y: [-UNBOUNDED_BOUND, UNBOUNDED_BOUND],
+        z: [-UNBOUNDED_BOUND, UNBOUNDED_BOUND],
+        t: [-UNBOUNDED_BOUND, UNBOUNDED_BOUND],
+      };
+      cubeFrameRad = { ra, dec, beta };
+    }
+    activeCube[box.axisX] = [box.minX, box.maxX];
+    activeCube[box.axisY] = [box.minY, box.maxY];
+    evaluateSelection();
+  };
 
   const syncCurvatureBadge = (): void => {
     if (!session || !ui) {
@@ -172,61 +258,74 @@ export async function bootstrap(): Promise<void> {
     const count = session.object_count();
     ui.setCatalogCount(count);
 
-    if (isoEnabled && dirtyIso) {
-      const isoPositions = session.generate_isotropic_cone_f32(
-        "A",
-        DEFAULT_ISO_COUNT,
-        DEFAULT_ISO_Z_MIN,
-        DEFAULT_ISO_Z_MAX,
-        DEFAULT_ISO_CENTER_RA_RAD,
-        DEFAULT_ISO_CENTER_DEC_RAD,
-        DEFAULT_ISO_HALF_ANGLE_RAD,
-        DEFAULT_ISO_SEED,
-      );
-      renderer.setIsotropicPositions(isoPositions);
-      dirtyIso = false;
-    }
-
-    if (count === 0) {
-      ui.setComparisonReport(null);
-      sixViews.setProjections(new Float32Array(0), new Float32Array(0));
-      dirtyA = false;
-      dirtyB = false;
-      dirtyCompare = false;
-      dirtySixA = false;
-      dirtySixB = false;
-      return;
-    }
-
-    if (activeViewMode === "six") {
-      const ra = frameDeg.raDeg * DEG_TO_RAD;
-      const dec = frameDeg.decDeg * DEG_TO_RAD;
-      const beta = frameDeg.betaDeg * DEG_TO_RAD;
-      if (dirtySixA || (abEnabled && dirtySixB)) {
-        if (dirtySixA) {
-          cachedSixA = session.compute_six_projections_f32("A", ra, dec, beta);
-          dirtySixA = false;
-        }
-        if (abEnabled && dirtySixB) {
-          cachedSixB = session.compute_six_projections_f32("B", ra, dec, beta);
-          dirtySixB = false;
-        }
-        sixViews.setProjections(cachedSixA, abEnabled ? cachedSixB : cachedSixA);
+    try {
+      if (isoEnabled && dirtyIso) {
+        const isoPositions = session.generate_isotropic_cone_f32(
+          "A",
+          DEFAULT_ISO_COUNT,
+          DEFAULT_ISO_Z_MIN,
+          DEFAULT_ISO_Z_MAX,
+          DEFAULT_ISO_CENTER_RA_RAD,
+          DEFAULT_ISO_CENTER_DEC_RAD,
+          DEFAULT_ISO_HALF_ANGLE_RAD,
+          DEFAULT_ISO_SEED,
+        );
+        renderer.setIsotropicPositions(isoPositions);
+        dirtyIso = false;
       }
-    } else {
-      if (dirtyA) {
-        renderer.setPositionsA(session.compute_positions_f32("A"));
+
+      if (count === 0) {
+        ui.setComparisonReport(null);
+        sixViews.setProjections(new Float32Array(0), new Float32Array(0));
         dirtyA = false;
-      }
-      if (abEnabled && dirtyB) {
-        renderer.setPositionsB(session.compute_positions_f32("B"));
         dirtyB = false;
+        dirtyCompare = false;
+        dirtySixA = false;
+        dirtySixB = false;
+        return;
       }
-    }
 
-    if (abEnabled && dirtyCompare) {
-      ui.setComparisonReport(session.compare_ab());
-      dirtyCompare = false;
+      if (activeViewMode === "six") {
+        const ra = frameDeg.raDeg * DEG_TO_RAD;
+        const dec = frameDeg.decDeg * DEG_TO_RAD;
+        const beta = frameDeg.betaDeg * DEG_TO_RAD;
+        if (dirtySixA || (abEnabled && dirtySixB)) {
+          if (dirtySixA) {
+            cachedSixA = session.compute_six_projections_f32("A", ra, dec, beta);
+            dirtySixA = false;
+          }
+          if (abEnabled && dirtySixB) {
+            cachedSixB = session.compute_six_projections_f32("B", ra, dec, beta);
+            dirtySixB = false;
+          }
+          sixViews.setProjections(cachedSixA, abEnabled ? cachedSixB : cachedSixA);
+        }
+      } else {
+        if (dirtyA) {
+          renderer.setPositionsA(session.compute_positions_f32("A"));
+          dirtyA = false;
+        }
+        if (abEnabled && dirtyB) {
+          renderer.setPositionsB(session.compute_positions_f32("B"));
+          dirtyB = false;
+        }
+      }
+
+      if (abEnabled && dirtyCompare) {
+        ui.setComparisonReport(session.compare_ab());
+        dirtyCompare = false;
+      }
+
+      // Preserve the selected object identities when cosmological parameters change
+      // (their Mpc coordinates move across models, so re-applying the old box would drop them).
+      if (selectionLockedMask) {
+        sixViews.setSelectionMask(selectionLockedMask);
+      }
+      statusEl.dataset.state = "ready";
+      statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
+    } catch (err) {
+      statusEl.dataset.state = "error";
+      statusEl.textContent = t(String(err));
     }
   };
 
@@ -259,6 +358,7 @@ export async function bootstrap(): Promise<void> {
         }
         try {
           session.load_catalog(raw, inferCatalogFormat(file.name));
+          clearSelectionState();
           dirtyA = true;
           dirtyB = true;
           dirtyCompare = true;
@@ -366,18 +466,48 @@ export async function bootstrap(): Promise<void> {
         // Ignore clicks on models that do not expose Om0 / Ode0 (e.g. tired light).
       }
     },
+    onSelectionModeToggle: (enabled: boolean) => {
+      sixViews.setSelectMode(enabled);
+    },
+    onSelectionCenter: () => {
+      if (
+        !lastSelection ||
+        lastSelection.centroid_ra_deg === null ||
+        lastSelection.centroid_dec_deg === null
+      ) {
+        return;
+      }
+      frameDeg = {
+        raDeg: lastSelection.centroid_ra_deg,
+        decDeg: lastSelection.centroid_dec_deg,
+        betaDeg: frameDeg.betaDeg,
+      };
+      ui?.setFrameAngles(frameDeg);
+      dirtySixA = true;
+      dirtySixB = true;
+      scheduleRefresh();
+    },
+    onSelectionClear: () => {
+      clearSelectionState();
+    },
   });
 
   if (sixViewsRoot) {
-    sixViews.mount(sixViewsRoot, (delta) => {
-      ui?.applyFrameDelta(
-        delta.dRaDeg,
-        delta.dDecDeg,
-        delta.dBetaDeg,
-        delta.rawDxDeg,
-        delta.rawDyDeg,
-      );
-    });
+    sixViews.mount(
+      sixViewsRoot,
+      (delta) => {
+        ui?.applyFrameDelta(
+          delta.dRaDeg,
+          delta.dDecDeg,
+          delta.dBetaDeg,
+          delta.rawDxDeg,
+          delta.rawDyDeg,
+        );
+      },
+      (box) => {
+        applyBoxSelection(box);
+      },
+    );
   }
 
   if (controlsRoot) {
@@ -409,8 +539,8 @@ export async function bootstrap(): Promise<void> {
     }
 
     session = new mod.UniverseSession();
-    const version = mod.crate_version();
-    statusEl.textContent = t("ui.wasm.status.ready", { version });
+    wasmVersion = mod.crate_version();
+    statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
     statusEl.dataset.state = "ready";
 
     ui.setAvailableModels(

@@ -40,6 +40,17 @@ export interface ObserverLocks {
   beta: boolean;
 }
 
+export interface SelectionSummaryDto {
+  mask: number[];
+  selected_count: number;
+  total_count: number;
+  z_min: number | null;
+  z_max: number | null;
+  z_mean: number | null;
+  centroid_ra_deg: number | null;
+  centroid_dec_deg: number | null;
+}
+
 export interface UiCallbacks {
   onCatalogFileSelected: (file: File) => void;
   onModelChange: (slot: ModelSlot, modelId: string) => void;
@@ -50,6 +61,9 @@ export interface UiCallbacks {
   onIsotropicToggle: (enabled: boolean) => void;
   onFrameChange: (frame: ObserverFrameDeg) => void;
   onOmegaPlanePick: (om0: number, ode0: number) => void;
+  onSelectionModeToggle: (enabled: boolean) => void;
+  onSelectionCenter: () => void;
+  onSelectionClear: () => void;
 }
 
 export interface UniverseUiController {
@@ -60,6 +74,8 @@ export interface UniverseUiController {
   setOmegaPlaneCurves(curves: OmegaPlaneCurvesDto): void;
   setOmegaPlanePoint(om0: number, ode0: number): void;
   setCurvatureInfo(geomA: string, geomB?: string): void;
+  setSelectionSummary(summary: SelectionSummaryDto | null): void;
+  setFrameAngles(frame: ObserverFrameDeg): void;
   setCatalogCount(count: number): void;
   setComparisonReport(report: ComparisonReportDto | null): void;
   applyFrameDelta(
@@ -107,6 +123,10 @@ export class DomUniverseUiController implements UniverseUiController {
   private meanDiffEl: HTMLElement | null = null;
   private maxDiffEl: HTMLElement | null = null;
   private curvatureEl: HTMLElement | null = null;
+  private selectionCountEl: HTMLElement | null = null;
+  private selectionZEl: HTMLElement | null = null;
+  private selectionCenterBtn: HTMLButtonElement | null = null;
+  private selectionClearBtn: HTMLButtonElement | null = null;
   private readonly omegaPlane = new OmegaPlaneWidget();
   private readonly paramControls: Record<
     ModelSlot,
@@ -230,6 +250,7 @@ export class DomUniverseUiController implements UniverseUiController {
     morphGroup.append(viewModeLabel, viewModeSelect, abRow, abControls, isoRow, this.curvatureEl);
 
     const frameGroup = this.createFrameSection();
+    const selectionGroup = this.createSelectionSection();
     const slotAGroup = this.createSlotSection("A", t("ui.slot.a.label"));
     const slotBGroup = this.createSlotSection("B", t("ui.slot.b.label"));
     slotBGroup.section.hidden = true;
@@ -239,7 +260,115 @@ export class DomUniverseUiController implements UniverseUiController {
     this.slotBParams = slotBGroup.params;
     this.slotBSection = slotBGroup.section;
 
-    root.append(fileGroup, morphGroup, frameGroup, slotAGroup.section, slotBGroup.section);
+    root.append(
+      fileGroup,
+      morphGroup,
+      frameGroup,
+      selectionGroup,
+      slotAGroup.section,
+      slotBGroup.section,
+    );
+  }
+
+  private createSelectionSection(): HTMLElement {
+    const section = document.createElement("section");
+    section.className = "panel-group";
+    section.dataset.testid = "selection-controls";
+
+    const title = document.createElement("label");
+    title.textContent = t("ui.selection.title");
+
+    const modeRow = document.createElement("label");
+    modeRow.className = "checkbox-row";
+    const modeBox = document.createElement("input");
+    modeBox.type = "checkbox";
+    modeBox.dataset.testid = "selection-mode-toggle";
+    modeBox.addEventListener("change", () => {
+      this.callbacks.onSelectionModeToggle(modeBox.checked);
+    });
+    const modeText = document.createElement("span");
+    modeText.textContent = t("ui.selection.mode");
+    modeRow.append(modeBox, modeText);
+
+    this.selectionCountEl = document.createElement("p");
+    this.selectionCountEl.dataset.testid = "selection-count";
+    this.selectionZEl = document.createElement("p");
+    this.selectionZEl.dataset.testid = "selection-z";
+
+    const btnRow = document.createElement("div");
+    btnRow.className = "selection-actions";
+    const centerBtn = document.createElement("button");
+    centerBtn.type = "button";
+    centerBtn.className = "header-btn";
+    centerBtn.textContent = t("ui.selection.center");
+    centerBtn.dataset.testid = "selection-center-btn";
+    centerBtn.disabled = true;
+    centerBtn.addEventListener("click", () => this.callbacks.onSelectionCenter());
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "header-btn";
+    clearBtn.textContent = t("ui.selection.clear");
+    clearBtn.dataset.testid = "selection-clear-btn";
+    clearBtn.disabled = true;
+    clearBtn.addEventListener("click", () => this.callbacks.onSelectionClear());
+    btnRow.append(centerBtn, clearBtn);
+    this.selectionCenterBtn = centerBtn;
+    this.selectionClearBtn = clearBtn;
+
+    const hint = document.createElement("p");
+    hint.textContent = t("ui.selection.hint");
+
+    this.setSelectionSummary(null);
+    section.append(title, modeRow, this.selectionCountEl, this.selectionZEl, btnRow, hint);
+    return section;
+  }
+
+  setSelectionSummary(summary: SelectionSummaryDto | null): void {
+    if (!this.selectionCountEl || !this.selectionZEl) {
+      return;
+    }
+    if (!summary) {
+      this.selectionCountEl.textContent = t("ui.selection.none");
+      this.selectionZEl.textContent = "";
+      if (this.selectionCenterBtn) this.selectionCenterBtn.disabled = true;
+      if (this.selectionClearBtn) this.selectionClearBtn.disabled = true;
+      return;
+    }
+    this.selectionCountEl.textContent = t("ui.selection.count", {
+      selected: summary.selected_count,
+      total: summary.total_count,
+    });
+    if (summary.z_min !== null && summary.z_max !== null && summary.z_mean !== null) {
+      this.selectionZEl.textContent = t("ui.selection.z_range", {
+        zMin: summary.z_min.toFixed(3),
+        zMax: summary.z_max.toFixed(3),
+        dz: (summary.z_max - summary.z_min).toFixed(3),
+        zMean: summary.z_mean.toFixed(3),
+      });
+    } else {
+      this.selectionZEl.textContent = "";
+    }
+    if (this.selectionCenterBtn) {
+      this.selectionCenterBtn.disabled =
+        summary.centroid_ra_deg === null || summary.centroid_dec_deg === null;
+    }
+    if (this.selectionClearBtn) {
+      this.selectionClearBtn.disabled = false;
+    }
+  }
+
+  setFrameAngles(frame: ObserverFrameDeg): void {
+    this.frame = {
+      raDeg: wrapDeg360(frame.raDeg),
+      decDeg: clampDecDeg(frame.decDeg),
+      betaDeg: wrapDeg360(frame.betaDeg),
+    };
+    if (this.raInput) this.raInput.value = String(this.frame.raDeg);
+    if (this.raValEl) this.raValEl.textContent = this.frame.raDeg.toFixed(ANGLE_DECIMALS);
+    if (this.decInput) this.decInput.value = String(this.frame.decDeg);
+    if (this.decValEl) this.decValEl.textContent = this.frame.decDeg.toFixed(ANGLE_DECIMALS);
+    if (this.betaInput) this.betaInput.value = String(this.frame.betaDeg);
+    if (this.betaValEl) this.betaValEl.textContent = this.frame.betaDeg.toFixed(ANGLE_DECIMALS);
   }
 
   private applyAbVisibility(enabled: boolean): void {

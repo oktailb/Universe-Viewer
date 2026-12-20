@@ -94,6 +94,14 @@
     "ui.omega_plane.title": "Plan interactif (Ω_m, Ω_Λ)",
     "ui.omega_plane.hint": "Cliquer ou glisser pour régler le modèle A.",
     "ui.omega_plane.toggle": "Plan (Ω_m, Ω_Λ)",
-    "ui.omega_plane.close": "Fermer"
+    "ui.omega_plane.close": "Fermer",
+    "ui.selection.title": "Sélection hypercube 4D",
+    "ui.selection.mode": "Mode boîte de sélection (Alt + glisser)",
+    "ui.selection.none": "Aucune sélection active.",
+    "ui.selection.count": "{selected} / {total} objets sélectionnés",
+    "ui.selection.z_range": "z ∈ [{zMin}, {zMax}] · Δz = {dz} · moy = {zMean}",
+    "ui.selection.center": "Centrer sur la sélection",
+    "ui.selection.clear": "Effacer",
+    "ui.selection.hint": "Trace une boîte sur une vue pour isoler des objets, puis affine sur une vue orthogonale."
   }
 }

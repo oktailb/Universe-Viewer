@@ -116,6 +116,22 @@ input[type="range"] {
   cursor: pointer;
 }
 
+.selection-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.selection-actions .header-btn {
+  flex: 1;
+  font-size: 0.74rem;
+  padding: 0.25rem 0.4rem;
+}
+
+.selection-actions .header-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .param-list {
   display: flex;
   flex-direction: column;

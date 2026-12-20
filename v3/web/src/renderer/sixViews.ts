@@ -31,8 +31,41 @@ const BG_COLOR = "#080a12";
 const AXIS_COLOR = "rgba(147, 161, 190, 0.25)";
 const COLOR_A_RGB = "89, 199, 255";
 const COLOR_B_RGB = "255, 166, 64";
+const COLOR_SELECTED_RGBA = "rgba(255, 92, 168, 0.96)";
+const SELECTION_RECT_FILL = "rgba(255, 92, 168, 0.16)";
+const SELECTION_RECT_STROKE = "rgba(255, 92, 168, 0.9)";
+const SELECTED_POINT_SIZE_BONUS_PX = 1;
 const BASE_POINT_ALPHA = 0.85;
 const MIN_VISIBLE_ALPHA = 0.005;
+
+export type HypercubeAxis = "x" | "y" | "z" | "t";
+
+/** Observer-basis axis pair `(axisX, axisY)` for each of the 6 historical projections. */
+const VIEW_AXES: readonly (readonly [HypercubeAxis, HypercubeAxis])[] = [
+  ["x", "t"], // Edge 1 (P, T)
+  ["y", "t"], // Edge 2 (Q, T)
+  ["z", "t"], // Edge 3 (R, T)
+  ["x", "z"], // Front 1 (P, R)
+  ["x", "y"], // Front 2 (P, Q)
+  ["y", "z"], // Front 3 (Q, R)
+];
+
+export interface AxisBoxSelection {
+  axisX: HypercubeAxis;
+  axisY: HypercubeAxis;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+interface ViewTransform {
+  cx: number;
+  cy: number;
+  yCenter: number;
+  scaleX: number;
+  scaleY: number;
+}
 
 export interface FrameDeltaDeg {
   dRaDeg: number;
@@ -48,20 +81,35 @@ export interface FrameDeltaDeg {
 export class SixViewsGridRenderer {
   private readonly canvases: HTMLCanvasElement[] = [];
   private readonly contexts: (CanvasRenderingContext2D | null)[] = [];
+  private readonly viewTransforms: (ViewTransform | null)[] = [];
   private projA: Float32Array = new Float32Array(0);
   private projB: Float32Array = new Float32Array(0);
+  private selectionMask: Uint8Array | null = null;
+  private selectMode = false;
   private morph = 0;
   private dragging = false;
+  private selectingViewIdx: number | null = null;
+  private selStartX = 0;
+  private selStartY = 0;
+  private selCurrX = 0;
+  private selCurrY = 0;
   private lastX = 0;
   private lastY = 0;
   private onDragDelta: ((delta: FrameDeltaDeg) => void) | null = null;
+  private onBoxSelected: ((box: AxisBoxSelection) => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
 
-  mount(root: HTMLElement, onDragDelta: (delta: FrameDeltaDeg) => void): void {
+  mount(
+    root: HTMLElement,
+    onDragDelta: (delta: FrameDeltaDeg) => void,
+    onBoxSelected?: (box: AxisBoxSelection) => void,
+  ): void {
     this.onDragDelta = onDragDelta;
+    this.onBoxSelected = onBoxSelected ?? null;
     root.innerHTML = "";
     this.canvases.length = 0;
     this.contexts.length = 0;
+    this.viewTransforms.length = 0;
 
     for (let i = 0; i < VIEW_COUNT; i += 1) {
       const card = document.createElement("figure");
@@ -76,12 +124,32 @@ export class SixViewsGridRenderer {
       canvas.dataset.testid = `six-view-${i}`;
 
       canvas.addEventListener("pointerdown", (e) => {
+        if (this.selectMode || e.altKey) {
+          const rect = canvas.getBoundingClientRect();
+          const sx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
+          const sy = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+          this.selectingViewIdx = i;
+          this.selStartX = sx;
+          this.selStartY = sy;
+          this.selCurrX = sx;
+          this.selCurrY = sy;
+          canvas.setPointerCapture(e.pointerId);
+          this.render();
+          return;
+        }
         this.dragging = true;
         this.lastX = e.clientX;
         this.lastY = e.clientY;
         canvas.setPointerCapture(e.pointerId);
       });
       canvas.addEventListener("pointermove", (e) => {
+        if (this.selectingViewIdx === i) {
+          const rect = canvas.getBoundingClientRect();
+          this.selCurrX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
+          this.selCurrY = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+          this.render();
+          return;
+        }
         if (!this.dragging || !this.onDragDelta) {
           return;
         }
@@ -105,17 +173,39 @@ export class SixViewsGridRenderer {
           });
         }
       });
-      canvas.addEventListener("pointerup", () => {
+      const finishPointer = (): void => {
+        if (this.selectingViewIdx === i) {
+          const tf = this.viewTransforms[i];
+          this.selectingViewIdx = null;
+          if (tf && this.onBoxSelected) {
+            const x0 = Math.min(this.selStartX, this.selCurrX);
+            const x1 = Math.max(this.selStartX, this.selCurrX);
+            const y0 = Math.min(this.selStartY, this.selCurrY);
+            const y1 = Math.max(this.selStartY, this.selCurrY);
+            if (x1 - x0 >= 4 && y1 - y0 >= 4) {
+              const [axisX, axisY] = VIEW_AXES[i];
+              this.onBoxSelected({
+                axisX,
+                axisY,
+                minX: (x0 - tf.cx) / tf.scaleX,
+                maxX: (x1 - tf.cx) / tf.scaleX,
+                minY: tf.yCenter + (tf.cy - y1) / tf.scaleY,
+                maxY: tf.yCenter + (tf.cy - y0) / tf.scaleY,
+              });
+            }
+          }
+          this.render();
+        }
         this.dragging = false;
-      });
-      canvas.addEventListener("pointercancel", () => {
-        this.dragging = false;
-      });
+      };
+      canvas.addEventListener("pointerup", finishPointer);
+      canvas.addEventListener("pointercancel", finishPointer);
 
       card.append(caption, canvas);
       root.append(card);
       this.canvases.push(canvas);
       this.contexts.push(canvas.getContext("2d"));
+      this.viewTransforms.push(null);
     }
 
     this.resizeObserver?.disconnect();
@@ -126,6 +216,18 @@ export class SixViewsGridRenderer {
       this.resizeObserver.observe(root);
     }
 
+    this.render();
+  }
+
+  setSelectMode(enabled: boolean): void {
+    this.selectMode = enabled;
+    for (const c of this.canvases) {
+      c.style.cursor = enabled ? "crosshair" : "grab";
+    }
+  }
+
+  setSelectionMask(mask: Uint8Array | null): void {
+    this.selectionMask = mask;
     this.render();
   }
 
@@ -222,6 +324,7 @@ export class SixViewsGridRenderer {
         : scaleX;
       const yCenter = useEdgeAutoFrame ? 0.5 * (minY + maxY) : 0;
       const pointPx = Math.max(1, Math.round(POINT_SIZE_PX * dpr));
+      this.viewTransforms[v] = { cx, cy, yCenter, scaleX, scaleY };
 
       const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
       if (alphaA > MIN_VISIBLE_ALPHA) {
@@ -253,6 +356,34 @@ export class SixViewsGridRenderer {
           pointPx,
           `rgba(${COLOR_B_RGB}, ${BASE_POINT_ALPHA * alphaB})`,
         );
+      }
+
+      // Highlight objects inside the active 4D hypercube across ALL 6 views simultaneously.
+      if (this.selectionMask && this.selectionMask.length >= pointsPerView) {
+        const hiPx = pointPx + SELECTED_POINT_SIZE_BONUS_PX;
+        ctx.fillStyle = COLOR_SELECTED_RGBA;
+        for (let i = 0; i < pointsPerView; i += 1) {
+          if (this.selectionMask[i] !== 1) {
+            continue;
+          }
+          const idx = offset + i * STRIDE_XY;
+          const sx = cx + this.projA[idx] * scaleX;
+          const sy = cy - (this.projA[idx + 1] - yCenter) * scaleY;
+          ctx.fillRect(sx - 0.5, sy - 0.5, hiPx, hiPx);
+        }
+      }
+
+      // Draw interactive selection box preview while dragging.
+      if (this.selectingViewIdx === v) {
+        const x0 = Math.min(this.selStartX, this.selCurrX);
+        const y0 = Math.min(this.selStartY, this.selCurrY);
+        const rw = Math.abs(this.selCurrX - this.selStartX);
+        const rh = Math.abs(this.selCurrY - this.selStartY);
+        ctx.fillStyle = SELECTION_RECT_FILL;
+        ctx.strokeStyle = SELECTION_RECT_STROKE;
+        ctx.lineWidth = Math.max(1, dpr);
+        ctx.fillRect(x0, y0, rw, rh);
+        ctx.strokeRect(x0, y0, rw, rh);
       }
     }
   }

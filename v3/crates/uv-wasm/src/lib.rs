@@ -5,12 +5,15 @@
 
 use wasm_bindgen::prelude::*;
 
+use serde::Serialize;
 use uv_core::catalog::{Catalog, CatalogFormat, parse_catalog};
 use uv_core::diagnostics::{
     ComparisonReport, Curve2D, OmegaPlaneCurves, compare_models_ab, compute_distance_curve,
     compute_omega_plane_curves,
 };
-use uv_core::geometry::{MetricSignature, ObserverFrame, ProjectionBasis, ViewKind};
+use uv_core::geometry::{
+    Hypercube4D, MetricSignature, ObserverFrame, ProjectionBasis, Vec4, ViewKind,
+};
 use uv_core::model::{CosmologyModel, ModelRegistry, ParameterSpec};
 use uv_core::numerics::{IsotropicConeConfig, generate_isotropic_catalog};
 
@@ -43,6 +46,27 @@ const SIX_VIEWS: [ViewKind; 6] = [
     ViewKind::Front2,
     ViewKind::Front3,
 ];
+
+/// Summary statistics for objects inside a 4D hypercube selection.
+#[derive(Debug, Clone, Serialize)]
+pub struct SelectionSummary {
+    /// Binary mask (`1` = inside hypercube, `0` = outside) aligned with catalog order.
+    pub mask: Vec<u8>,
+    /// Number of selected objects.
+    pub selected_count: usize,
+    /// Total number of objects in the catalog.
+    pub total_count: usize,
+    /// Minimum redshift among selected objects (`None` if empty).
+    pub z_min: Option<f64>,
+    /// Maximum redshift among selected objects (`None` if empty).
+    pub z_max: Option<f64>,
+    /// Mean redshift among selected objects (`None` if empty).
+    pub z_mean: Option<f64>,
+    /// Right ascension of the mean unit direction vector, in degrees (`None` if empty).
+    pub centroid_ra_deg: Option<f64>,
+    /// Declination of the mean unit direction vector, in degrees (`None` if empty).
+    pub centroid_dec_deg: Option<f64>,
+}
 
 /// Stable i18n error keys emitted by the WASM bridge.
 const ERR_INVALID_SLOT: &str = "error.wasm.invalid_slot";
@@ -263,6 +287,125 @@ impl UniverseSession {
         }
         Ok(out)
     }
+
+    /// Evaluates a 4D [`Hypercube4D`] selection in the model's projected observer basis `(P, Q, R, T)`
+    /// and returns a selection mask plus redshift/direction statistics (native-testable core).
+    ///
+    /// Testing the hypercube in the rotated observer basis guarantees that dragging a box on
+    /// any of the six orthogonal projections selects the exact same objects seen inside that box.
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_hypercube_key(
+        &self,
+        slot: &str,
+        ra_rad: f64,
+        dec_rad: f64,
+        beta_rad: f64,
+        min_x: f64,
+        min_y: f64,
+        min_z: f64,
+        min_t: f64,
+        max_x: f64,
+        max_y: f64,
+        max_z: f64,
+        max_t: f64,
+    ) -> Result<SelectionSummary, &'static str> {
+        let model = self.slot_model(slot)?;
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        let signature = model.metric_signature();
+        let basis = ProjectionBasis::from_observer(
+            ObserverFrame {
+                ra_rad,
+                dec_rad,
+                beta_rad,
+            },
+            signature,
+        );
+        let cube = Hypercube4D {
+            min: Vec4 {
+                x: min_x,
+                y: min_y,
+                z: min_z,
+                t: min_t,
+            },
+            max: Vec4 {
+                x: max_x,
+                y: max_y,
+                z: max_z,
+                t: max_t,
+            },
+        };
+
+        let mut mask = Vec::with_capacity(catalog.objects.len());
+        let mut selected_count = 0usize;
+        let mut z_min = f64::INFINITY;
+        let mut z_max = f64::NEG_INFINITY;
+        let mut z_sum = 0.0;
+        let mut ux_sum = 0.0;
+        let mut uy_sum = 0.0;
+        let mut uz_sum = 0.0;
+
+        for obj in &catalog.objects {
+            let p = model.embed_object(obj).map_err(|err| err.i18n_key())?;
+            let coords = Vec4 {
+                x: p.dot(basis.p, signature),
+                y: p.dot(basis.q, signature),
+                z: p.dot(basis.r, signature),
+                t: p.dot(basis.t, signature),
+            };
+            if cube.contains(coords) {
+                mask.push(1);
+                selected_count += 1;
+                if obj.redshift < z_min {
+                    z_min = obj.redshift;
+                }
+                if obj.redshift > z_max {
+                    z_max = obj.redshift;
+                }
+                z_sum += obj.redshift;
+                let (sd, cd) = obj.dec_rad.sin_cos();
+                let (sr, cr) = obj.ra_rad.sin_cos();
+                ux_sum += cd * cr;
+                uy_sum += cd * sr;
+                uz_sum += sd;
+            } else {
+                mask.push(0);
+            }
+        }
+
+        let (z_min_opt, z_max_opt, z_mean_opt, ra_opt, dec_opt) = if selected_count == 0 {
+            (None, None, None, None, None)
+        } else {
+            let norm = (ux_sum * ux_sum + uy_sum * uy_sum + uz_sum * uz_sum).sqrt();
+            let (ra_deg, dec_deg) = if norm > 0.0 {
+                let dec = (uz_sum / norm).clamp(-1.0, 1.0).asin().to_degrees();
+                let ra = uy_sum
+                    .atan2(ux_sum)
+                    .rem_euclid(std::f64::consts::TAU)
+                    .to_degrees();
+                (Some(ra), Some(dec))
+            } else {
+                (None, None)
+            };
+            (
+                Some(z_min),
+                Some(z_max),
+                Some(z_sum / selected_count as f64),
+                ra_deg,
+                dec_deg,
+            )
+        };
+
+        Ok(SelectionSummary {
+            mask,
+            selected_count,
+            total_count: catalog.objects.len(),
+            z_min: z_min_opt,
+            z_max: z_max_opt,
+            z_mean: z_mean_opt,
+            centroid_ra_deg: ra_opt,
+            centroid_dec_deg: dec_opt,
+        })
+    }
 }
 
 #[wasm_bindgen]
@@ -339,6 +482,33 @@ impl UniverseSession {
     pub fn load_catalog(&mut self, raw: &str, format: &str) -> Result<usize, JsValue> {
         self.load_catalog_key(raw, format)
             .map_err(JsValue::from_str)
+    }
+
+    /// Evaluates a 4D hypercube selection in the observer basis `(P, Q, R, T)` and returns
+    /// `{ mask, selected_count, total_count, z_min, z_max, z_mean, centroid_ra_deg, centroid_dec_deg }`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_hypercube(
+        &self,
+        slot: &str,
+        ra_rad: f64,
+        dec_rad: f64,
+        beta_rad: f64,
+        min_x: f64,
+        min_y: f64,
+        min_z: f64,
+        min_t: f64,
+        max_x: f64,
+        max_y: f64,
+        max_z: f64,
+        max_t: f64,
+    ) -> Result<JsValue, JsValue> {
+        let summary = self
+            .select_hypercube_key(
+                slot, ra_rad, dec_rad, beta_rad, min_x, min_y, min_z, min_t, max_x, max_y, max_z,
+                max_t,
+            )
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&summary).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 
     /// Returns flat `[x, y, z, ...]` positions (Mpc) as a `Float32Array` buffer for GPU rendering.

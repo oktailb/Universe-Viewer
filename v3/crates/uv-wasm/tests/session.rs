@@ -129,6 +129,37 @@ fn session_updates_parameters_curves_and_isotropic_cone() {
     // Front1 is view index 3 => offset 6.
     assert!((six[3 * STRIDE_XY] - after[0]).abs() < PROJECTION_EPS);
     assert!(six[3 * STRIDE_XY + 1].abs() < PROJECTION_EPS);
+
+    // Hypercube selection in observer basis isolates the single object on +X.
+    let hit = session
+        .select_hypercube_key(
+            "A",
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            -10.0,
+            -10.0,
+            -10.0,
+            after[0] as f64 + 10.0,
+            10.0,
+            10.0,
+            10.0,
+        )
+        .unwrap();
+    assert_eq!(hit.selected_count, 1);
+    assert_eq!(hit.total_count, 1);
+    assert_eq!(hit.mask, vec![1]);
+    assert!((hit.z_mean.unwrap() - 1.5).abs() < PROJECTION_EPS as f64);
+
+    let miss = session
+        .select_hypercube_key(
+            "A", 0.0, 0.0, 0.0, -10.0, -10.0, -10.0, -10.0, -1.0, 10.0, 10.0, 10.0,
+        )
+        .unwrap();
+    assert_eq!(miss.selected_count, 0);
+    assert_eq!(miss.mask, vec![0]);
+    assert!(miss.z_mean.is_none());
 }
 
 #[test]

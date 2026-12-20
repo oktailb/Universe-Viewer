@@ -94,7 +94,7 @@ v3/
 - [x] Exposition `uv-wasm` : `UniverseSession` complet + bundle compilé via `wasm-pack` 0.15.1 (`uv_wasm_bg.wasm` : 257,8 Ko gzippé en dev).
 - [x] Socle rendu **WebGL2** (`WebGl2CosmographyRenderer` avec fallback Canvas 2D, caméra orbitale/zoom et morphing GPU continu A → B).
 - [ ] Vues cosmographiques complètes :
-  - [x] Les 6 projections 2D historiques (*Edge 1–3*, *Front 1–3*) calculées en Rust/WASM (`ProjectionBasis`), avec sliders `(α, δ, β)` verrouillables + rotation directe au glisser. Reste la sélection par hypercube 4D.
+  - [x] Les 6 projections 2D historiques (*Edge 1–3*, *Front 1–3*) calculées en Rust/WASM (`ProjectionBasis`), avec sliders `(α, δ, β)` verrouillables, rotation directe au glisser et **sélection par hypercube 4D** (boîte interactive, surbrillance simultanée, stats en $z$ et recentrage sur centroïde).
   - [ ] Vue **3D interactive** (projection stéréographique / gnomonique de $S^3$ et $H^3$, rotation libre).
 - [x] **Mode pédagogique A/B** :
   - [x] Split-screen synchronisé (même catalogue, même caméra, modèle A à gauche | modèle B à droite via `gl.scissor`).
@@ -118,5 +118,16 @@ v3/
 2. ~~**Implémenter `parse_catalog` (`uv-core::catalog`)**~~ *(fait — `AsciiLegacy`, `Csv`, `VoTableXml`, 6/6 tests verts)*
 3. ~~**Finaliser `TiredLightModel` et `ModelRegistry`**~~ *(fait — preset JSON externe, test analytique vert, 35/35 tests actifs, 0 ignoré)*
 4. ~~**Lancer la première campagne de mutation**~~ *(fait — 759 mutants testés, score passé de 74,4 % à 89,2 % mesurés avant l’ajout des dernières assertions `3-4-12` et fermeture `set_parameter` ; reste `catalog.rs` et `config.rs` à auditer)*
-5. ~~**Implémenter `uv-core::diagnostics` + tests TDD**~~ *(fait pour `compute_distance_curve`, `compute_lookback_curve` et `compare_models_ab` ; restent $a(t)$, $1/\sqrt{P(a)}$ et le diagramme $(\Omega_m, \Omega_\Lambda)$)*
-6. ~~**Câbler le pont `uv-wasm` et la chaîne Web**~~ *(fait — `wasm-pack` 0.15.1, `WebGl2CosmographyRenderer`, `DomUniverseUiController`, i18n `fr.json`, `typecheck`/`vitest`/`vite build` verts ; reste à installer Chromium pour Playwright E2E, puis ajouter les 6 vues 2D + cône isotrope superposé)*
+5. ~~**Implémenter `uv-core::diagnostics` + tests TDD**~~ *(fait pour `compute_distance_curve`, `compute_lookback_curve`, `compare_models_ab` et `compute_omega_plane_curves` ; restent $a(t)$, $1/\sqrt{P(a)}$ et les courbes iso-âges)*
+6. ~~**Câbler le pont `uv-wasm` et la chaîne Web**~~ *(fait — `wasm-pack` 0.15.1, `WebGl2CosmographyRenderer`, `DomUniverseUiController`, mode simple par défaut + A/B optionnel, plan $(\Omega_m, \Omega_\Lambda)$ flottant, 6 projections + hypercube 4D ; reste à installer Chromium pour Playwright E2E)*
+
+---
+
+## 6. Idées d’analyse de données & confort utilisateur (backlog)
+
+- [ ] **Mode « Isoler la sélection »** : masquer temporairement les objets hors hypercube 4D pour étudier un groupe sans bruit de fond.
+- [ ] **Histogramme $N(z)$ comparé à la prédiction isotrope** : fenêtre flottante superposant la distribution en redshift du catalogue (ou de la sélection) à la courbe attendue $\propto dV_C/dz$, pour repérer biais de sélection (Malmquist) et grandes structures (murs, filaments).
+- [ ] **Mode « Règle géodésique » (2 clics)** : sélectionner deux objets pour afficher leurs coordonnées $(RA, Dec, z, mag)$ et leur **distance géodésique exacte** $d(A, B)$ en Mpc selon la courbure ($S^3$, $H^3$, $\mathbb{R}^3$).
+- [ ] **Statistique de paires / fonction de corrélation $\xi(r)$** : sur une sélection, comparer la distribution des distances entre paires réelles à un catalogue isotrope pour tester objectivement la réalité d’un groupe face au hasard.
+- [ ] **Export CSV / JSON de la sélection & lien URL partageable** : sauvegarder un amas ou partager l’état exact d’une scène (modèle, paramètres, `(α, δ, β)`, hypercube) via l’URL pour cours, TP ou revues.
+- [ ] **Optimisation gros catalogues (50k–500k objets)** : table 1D $D_C(z)$ interpolée côté `uv-wasm` (gain ~30× au glissement des sliders) et déport des calculs dans un **Web Worker**.

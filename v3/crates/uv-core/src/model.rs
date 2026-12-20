@@ -160,18 +160,42 @@ pub struct ModelRegistry {
 }
 
 impl ModelRegistry {
+    /// Creates an empty model registry.
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn register(&mut self, _model: Box<dyn CosmologyModel>) {
-        todo!("Register a model in the registry")
+    /// Creates a registry populated with default built-in models (FLRW Planck18 and tired light).
+    pub fn with_default_models() -> Self {
+        let mut registry = Self::new();
+        registry.register(Box::new(crate::models::flrw::FlrwModel::new_planck18()));
+        registry.register(Box::new(crate::models::tired_light::TiredLightModel::new()));
+        registry
     }
 
-    pub fn get(&self, _id: &str) -> Option<&dyn CosmologyModel> {
-        todo!("Look up a model by identifier")
+    /// Registers a model in the registry, replacing any existing entry with the same identifier.
+    pub fn register(&mut self, model: Box<dyn CosmologyModel>) {
+        if let Some(pos) = self.models.iter().position(|m| m.id() == model.id()) {
+            self.models[pos] = model;
+        } else {
+            self.models.push(model);
+        }
     }
 
+    /// Looks up an immutable reference to a registered model by identifier.
+    pub fn get(&self, id: &str) -> Option<&dyn CosmologyModel> {
+        self.models.iter().find(|m| m.id() == id).map(AsRef::as_ref)
+    }
+
+    /// Looks up a mutable reference to a registered model by identifier.
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut (dyn CosmologyModel + 'static)> {
+        self.models
+            .iter_mut()
+            .find(|m| m.id() == id)
+            .map(AsMut::as_mut)
+    }
+
+    /// Lists all registered model identifiers in insertion order.
     pub fn list_ids(&self) -> Vec<&str> {
         self.models.iter().map(|m| m.id()).collect()
     }

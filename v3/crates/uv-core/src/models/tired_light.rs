@@ -1,22 +1,109 @@
 //! Alternative tired-light model (static Euclidean universe without expansion).
 //!
 //! Designed for direct A/B comparison against expanding FLRW cosmologies.
-//! In classic tired light, $d(z) = \frac{c}{H_0} \ln(1+z)$ and the Etherington
-//! distance-duality relation is intentionally broken.
+//!
+//! # Equations
+//! In the classic static Euclidean tired-light model, photon energy decays exponentially
+//! with propagation distance ($1 + z = e^{H_0 d / c}$):
+//!
+//! - Distance: $d(z) = \frac{c}{H_0} \ln(1 + z)$ (Mpc)
+//! - Luminosity distance (energy loss only, no time dilation): $d_L(z) = \sqrt{1 + z}\,d(z)$ (Mpc)
+//! - Angular diameter distance (static Euclidean geometry): $d_A(z) = d(z)$ (Mpc)
+//! - Cumulative volume: $V_C(z) = \frac{4}{3}\pi d(z)^3$ ($\mathrm{Mpc}^3$)
+//! - Lookback time: `None` (no cosmic expansion origin)
+//!
+//! Notice that the Etherington distance-duality relation $d_L = (1+z)^2 d_A$ is intentionally
+//! broken, providing a direct observational discriminator against FLRW models.
+//!
+//! # References
+//! - Zwicky, F. (1929), *On the Red Shift of Spectral Lines through Interstellar Space*, PNAS 15(10), 773–779.
+//! - Peebles, P. J. E. (1993), *Principles of Physical Cosmology*, Princeton University Press.
 
 use crate::catalog::CatalogObject;
+use crate::config::{PhysicalConstants, TiredLightConfig};
 use crate::geometry::{MetricSignature, Vec4};
 use crate::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
+
+/// Embedded default tired-light preset loaded from `v3/config/models/tired_light.json`.
+pub const DEFAULT_TIRED_LIGHT_JSON: &str =
+    include_str!("../../../../config/models/tired_light.json");
+
+/// Full-sky volume factor for a Euclidean sphere: $V = \frac{4}{3}\pi d^3$.
+const EUCLIDEAN_SPHERE_VOLUME_FACTOR: f64 = 4.0 / 3.0;
+/// Hubble constant parameter ID shared by config and accessors.
+const PARAM_H0: &str = "H0";
 
 /// Static tired-light cosmological model.
 #[derive(Debug, Clone)]
 pub struct TiredLightModel {
+    id: String,
+    name_key: String,
+    description_key: String,
     specs: Vec<ParameterSpec>,
+    constants: PhysicalConstants,
+    h0: f64,
 }
 
 impl TiredLightModel {
+    /// Builds a [`TiredLightModel`] from a validated runtime [`TiredLightConfig`].
+    pub fn from_config(config: TiredLightConfig) -> Result<Self, ModelError> {
+        let constants = match config.constants {
+            Some(c) => {
+                c.validate()?;
+                c
+            }
+            None => PhysicalConstants::default_preset()?,
+        };
+        Self::from_config_with_constants(config, constants)
+    }
+
+    /// Builds a [`TiredLightModel`] with explicit [`PhysicalConstants`].
+    pub fn from_config_with_constants(
+        config: TiredLightConfig,
+        constants: PhysicalConstants,
+    ) -> Result<Self, ModelError> {
+        config.validate()?;
+        constants.validate()?;
+        let h0 = config.required_default(PARAM_H0)?;
+        Ok(Self {
+            id: config.id,
+            name_key: config.name_key,
+            description_key: config.description_key,
+            specs: config.parameters,
+            constants,
+            h0,
+        })
+    }
+
+    /// Parses a JSON preset configuration at runtime without recompiling.
+    pub fn from_json(json: &str) -> Result<Self, ModelError> {
+        let config = TiredLightConfig::from_json(json)?;
+        Self::from_config(config)
+    }
+
+    /// Instantiates the default tired-light preset from `v3/config/models/tired_light.json`.
     pub fn new() -> Self {
-        todo!("Initialize tired-light parameters from external config")
+        Self::from_json(DEFAULT_TIRED_LIGHT_JSON)
+            .expect("embedded v3/config/models/tired_light.json must be valid")
+    }
+
+    /// Returns the physical constants currently bound to this model.
+    pub fn constants(&self) -> &PhysicalConstants {
+        &self.constants
+    }
+
+    /// Replaces the physical constants at runtime after validation.
+    pub fn set_constants(&mut self, constants: PhysicalConstants) -> Result<(), ModelError> {
+        constants.validate()?;
+        self.constants = constants;
+        Ok(())
+    }
+
+    /// Static distance-redshift law $d(z) = \frac{c}{H_0} \ln(1 + z)$, in Mpc.
+    ///
+    /// Uses `ln_1p` for numerical accuracy near $z = 0$.
+    fn distance_mpc(&self, z: f64) -> f64 {
+        (self.constants.speed_of_light_km_s / self.h0) * z.ln_1p()
     }
 }
 
@@ -28,15 +115,15 @@ impl Default for TiredLightModel {
 
 impl CosmologyModel for TiredLightModel {
     fn id(&self) -> &str {
-        "tired_light"
+        &self.id
     }
 
     fn name(&self) -> &str {
-        "model.tired_light.name"
+        &self.name_key
     }
 
     fn description(&self) -> &str {
-        "model.tired_light.description"
+        &self.description_key
     }
 
     fn metric_signature(&self) -> MetricSignature {
@@ -47,23 +134,88 @@ impl CosmologyModel for TiredLightModel {
         &self.specs
     }
 
-    fn get_parameter(&self, _id: &str) -> Result<f64, ModelError> {
-        todo!("Read a tired-light parameter")
+    fn get_parameter(&self, id: &str) -> Result<f64, ModelError> {
+        match id {
+            PARAM_H0 => Ok(self.h0),
+            _ => Err(ModelError::UnknownParameter(id.to_string())),
+        }
     }
 
-    fn set_parameter(&mut self, _id: &str, _value: f64) -> Result<(), ModelError> {
-        todo!("Update a tired-light parameter")
+    fn set_parameter(&mut self, id: &str, value: f64) -> Result<(), ModelError> {
+        if !value.is_finite() {
+            return Err(ModelError::OutOfRange {
+                name: id.to_string(),
+                value,
+            });
+        }
+        let spec = self
+            .specs
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| ModelError::UnknownParameter(id.to_string()))?;
+        if value < spec.min || value > spec.max {
+            return Err(ModelError::OutOfRange {
+                name: id.to_string(),
+                value,
+            });
+        }
+        match id {
+            PARAM_H0 => {
+                self.h0 = value;
+                Ok(())
+            }
+            _ => Err(ModelError::UnknownParameter(id.to_string())),
+        }
     }
 
-    fn embed_object(&self, _obj: &CatalogObject) -> Result<Vec4, ModelError> {
-        todo!("Embed (ra, dec, z) into R^3 using d(z)")
+    fn embed_object(&self, obj: &CatalogObject) -> Result<Vec4, ModelError> {
+        if !obj.redshift.is_finite() || obj.redshift < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: "z".to_string(),
+                value: obj.redshift,
+            });
+        }
+        let d = self.distance_mpc(obj.redshift);
+        let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
+        let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
+        Ok(Vec4 {
+            x: d * cos_dec * cos_ra,
+            y: d * cos_dec * sin_ra,
+            z: d * sin_dec,
+            t: 0.0,
+        })
     }
 
-    fn geodesic_distance(&self, _a: Vec4, _b: Vec4) -> Result<f64, ModelError> {
-        todo!("Compute Euclidean distance in R^3")
+    fn geodesic_distance(&self, a: Vec4, b: Vec4) -> Result<f64, ModelError> {
+        let dx = a.x - b.x;
+        let dy = a.y - b.y;
+        let dz = a.z - b.z;
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        if !dist.is_finite() {
+            return Err(ModelError::numerical(
+                "error.numerical.non_finite_geodesic_distance",
+            ));
+        }
+        Ok(dist)
     }
 
-    fn observables_at(&self, _z: f64) -> Result<Observables, ModelError> {
-        todo!("Compute d(z), d_L(z), d_A(z); lookback_time = None")
+    fn observables_at(&self, z: f64) -> Result<Observables, ModelError> {
+        if !z.is_finite() || z < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: "z".to_string(),
+                value: z,
+            });
+        }
+        let d = self.distance_mpc(z);
+        let d_l = (1.0 + z).sqrt() * d;
+        let d_a = d;
+        let volume = EUCLIDEAN_SPHERE_VOLUME_FACTOR * std::f64::consts::PI * d.powi(3);
+        Ok(Observables {
+            comoving_distance_mpc: Some(d),
+            luminosity_distance_mpc: Some(d_l),
+            angular_diameter_distance_mpc: Some(d_a),
+            lookback_time_gyr: None,
+            comoving_volume_mpc3: Some(volume),
+        })
     }
 }

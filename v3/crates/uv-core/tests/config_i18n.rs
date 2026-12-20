@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use uv_core::catalog::{CatalogError, CatalogObject};
-use uv_core::config::{FlrwConfig, NumericsConfig, PhysicalConstants};
+use uv_core::config::{FlrwConfig, NumericsConfig, PhysicalConstants, TiredLightConfig};
 use uv_core::geometry::MetricSignature;
-use uv_core::model::{CosmologyModel, ModelError};
+use uv_core::model::{CosmologyModel, ModelError, ModelRegistry};
 use uv_core::models::flrw::{DEFAULT_FLRW_PLANCK18_JSON, FlrwModel};
+use uv_core::models::tired_light::{DEFAULT_TIRED_LIGHT_JSON, TiredLightModel};
 use uv_core::sandbox::SandboxError;
 
 const I18N_FR_JSON: &str = include_str!("../../../config/i18n/fr.json");
@@ -48,6 +49,33 @@ fn embedded_configs_parse_and_validate() {
     let flrw = FlrwConfig::from_json(DEFAULT_FLRW_PLANCK18_JSON)
         .expect("default FLRW Planck18 config must be valid");
     assert_eq!(flrw.id, "flrw_lcdm");
+
+    let tired = TiredLightConfig::from_json(DEFAULT_TIRED_LIGHT_JSON)
+        .expect("default tired-light config must be valid");
+    assert_eq!(tired.id, "tired_light");
+}
+
+#[test]
+fn model_registry_registers_replaces_and_retrieves_models() {
+    let mut registry = ModelRegistry::with_default_models();
+    assert_eq!(registry.list_ids(), vec!["flrw_lcdm", "tired_light"]);
+    assert!(registry.get("flrw_lcdm").is_some());
+    assert!(registry.get("tired_light").is_some());
+    assert!(registry.get("unknown").is_none());
+
+    // Replacing an existing model ID should not create duplicates.
+    let mut custom_tl = TiredLightModel::new();
+    custom_tl.set_parameter("H0", CUSTOM_H0_VALUE).unwrap();
+    registry.register(Box::new(custom_tl));
+    assert_eq!(registry.list_ids(), vec!["flrw_lcdm", "tired_light"]);
+    assert_eq!(
+        registry
+            .get("tired_light")
+            .unwrap()
+            .get_parameter("H0")
+            .unwrap(),
+        CUSTOM_H0_VALUE
+    );
 }
 
 #[test]

@@ -12,7 +12,10 @@ use uv_core::models::flrw::FlrwModel;
 use uv_core::models::tired_light::TiredLightModel;
 
 const ASTROPY_REL_TOL: f64 = 1e-8;
+const ANALYTIC_REL_TOL: f64 = 1e-12;
 const REL_ERR_DENOM_FLOOR: f64 = 1e-12;
+const TIRED_LIGHT_Z_LOW: f64 = 0.5;
+const TIRED_LIGHT_Z_HIGH: f64 = 2.0;
 
 #[derive(Debug, Deserialize)]
 struct AstropyFixtureFile {
@@ -113,12 +116,35 @@ fn flrw_matches_astropy_reference_within_1e_8() {
 }
 
 #[test]
-#[ignore = "TDD: implémenter TiredLightModel"]
 fn tired_light_is_static_and_monotone() {
     let model = TiredLightModel::new();
-    let o1 = model.observables_at(0.5).unwrap();
-    let o2 = model.observables_at(2.0).unwrap();
+    let o1 = model.observables_at(TIRED_LIGHT_Z_LOW).unwrap();
+    let o2 = model.observables_at(TIRED_LIGHT_Z_HIGH).unwrap();
 
     assert!(o1.lookback_time_gyr.is_none());
-    assert!(o2.comoving_distance_mpc.unwrap() > o1.comoving_distance_mpc.unwrap());
+    assert!(o2.lookback_time_gyr.is_none());
+
+    let d1 = o1.comoving_distance_mpc.unwrap();
+    let d2 = o2.comoving_distance_mpc.unwrap();
+    assert!(d2 > d1);
+
+    // Exact analytic check: d(z) = (c / H0) * ln(1 + z), d_L = sqrt(1+z) * d, d_A = d.
+    let d_h = model.constants().speed_of_light_km_s / model.get_parameter("H0").unwrap();
+    let expected_d2 = d_h * (1.0 + TIRED_LIGHT_Z_HIGH).ln();
+    assert_rel_close("tired_light d(z=2)", d2, expected_d2, ANALYTIC_REL_TOL);
+    assert_rel_close(
+        "tired_light d_L(z=2)",
+        o2.luminosity_distance_mpc.unwrap(),
+        (1.0 + TIRED_LIGHT_Z_HIGH).sqrt() * expected_d2,
+        ANALYTIC_REL_TOL,
+    );
+    assert_rel_close(
+        "tired_light d_A(z=2)",
+        o2.angular_diameter_distance_mpc.unwrap(),
+        expected_d2,
+        ANALYTIC_REL_TOL,
+    );
+    // Etherington duality d_L / d_A = (1+z)^2 is intentionally broken.
+    let ratio = o2.luminosity_distance_mpc.unwrap() / o2.angular_diameter_distance_mpc.unwrap();
+    assert!(ratio < (1.0 + TIRED_LIGHT_Z_HIGH).powi(2));
 }

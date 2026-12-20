@@ -1,0 +1,17 @@
+{
+  "id": "tired_light",
+  "name_key": "model.tired_light.name",
+  "description_key": "model.tired_light.description",
+  "parameters": [
+    {
+      "id": "H0",
+      "label": "param.h0.label",
+      "symbol": "H₀",
+      "unit": "unit.km_s_mpc",
+      "default_value": 67.66,
+      "min": 10.0,
+      "max": 200.0,
+      "step": 0.1
+    }
+  ]
+}

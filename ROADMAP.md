@@ -66,7 +66,7 @@ v3/
 ### Phase 1 — Moteur `uv-core` : socle FLRW & parité scientifique V1 *(en cours)*
 - [x] Types de base : `Vec4`, `MetricSignature`, `CatalogObject`, `Catalog`, `ParameterSpec`.
 - [x] Trait `CosmologyModel` + erreurs structurées à clés i18n (`ModelError`, `CatalogError`, `SandboxError`).
-- [ ] Implémentation complète de `ModelRegistry` (`register`, `get`, chargement de presets).
+- [x] `ModelRegistry` (`register`, `get`, `get_mut`, `with_default_models`).
 - [x] Méthodes numériques de base : quadrature de Simpson adaptative, `VolumeTable` (échantillonnage monotone + inversion dichotomique), PRNG déterministe SplitMix64.
 - [x] Modèle **FLRW courbe ($\Lambda$CDM avec $\Omega_\Lambda, \Omega_m, \Omega_k, \Omega_r$ + extension $w_0 w_a$CDM)** :
   - [x] Distance comobile $d_C(z)$, $d_M(z)$, $d_L(z)$, $d_A(z)$, temps de regard en arrière $t_L(z)$, volume comobile total $V_C(z)$ (développement limité près de la platitude).
@@ -80,7 +80,7 @@ v3/
 ### Phase 2 — Ouverture multi-modèles & bac à sable d’équations
 - [ ] Modèles alternatifs intégrés implémentant `CosmologyModel` :
   - [x] Extension **$w_0 w_a$CDM** (énergie noire dynamique CPL intégrée dans `FlrwModel` et validée contre `astropy.cosmology.w0waCDM` à `1e-8`).
-  - [ ] **Lumière fatiguée** (univers statique, $d(z) = \frac{c}{H_0}\ln(1+z)$, brisure de la relation d’Etherington).
+  - [x] **Lumière fatiguée** (univers statique, $d(z) = \frac{c}{H_0}\ln(1+z)$, brisure de la relation d’Etherington, preset `v3/config/models/tired_light.json`).
   - **Univers de Milne** et **$R_h = ct$** (Melia).
   - **Constantes variables** ($c(z)$ / VSL, $G(z)$).
   - **Cosmologie à rebond / trou noir** (ex. modèle à torsion type Poplawski ou métrique interne paramétrique).
@@ -116,7 +116,7 @@ v3/
 
 1. ~~**Valider `FlrwModel` contre `astropy.cosmology`**~~ *(fait — Astropy 8.0.3, 5 cas dont `w0waCDM`, tolérance `1e-8`)*
 2. ~~**Implémenter `parse_catalog` (`uv-core::catalog`)**~~ *(fait — `AsciiLegacy`, `Csv`, `VoTableXml`, 6/6 tests verts)*
-3. **Finaliser `TiredLightModel` et `ModelRegistry`** : implémenter `TiredLightModel` (avec preset externe `v3/config/models/tired_light.json`), activer `tired_light_is_static_and_monotone`, et câbler `ModelRegistry::{register, get}`.
+3. ~~**Finaliser `TiredLightModel` et `ModelRegistry`**~~ *(fait — preset JSON externe, test analytique vert, 35/35 tests actifs, 0 ignoré)*
 4. **Lancer la première campagne de mutation** : installer `cargo-mutants` et auditer `uv-core::numerics`, `uv-core::geometry` et `uv-core::models::flrw` (renforcer les tests pour tout mutant survivant, notamment sur les signes de courbure et les branches Taylor).
 5. **Implémenter `uv-core::diagnostics` + tests TDD** : courbes $d(z)$, $t_L(z)$, $1/\sqrt{P(a)}$ et `compare_models_ab` (préparation directe du mode pédagogique A/B).
 6. **Câbler le pont `uv-wasm` et la chaîne Web** : implémenter `UniverseSession::{load_catalog, compute_positions_f32}`, exécuter `wasm-pack build` + Vitest + Playwright E2E, puis démarrer le renderer WebGL2 (vues 2D/3D + morphing A/B).

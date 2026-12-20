@@ -230,3 +230,52 @@ impl FlrwConfig {
             })
     }
 }
+
+/// Runtime preset configuration for a static tired-light cosmological model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TiredLightConfig {
+    /// Stable model identifier (e.g. `"tired_light"`).
+    pub id: String,
+    /// i18n key for the model display name.
+    pub name_key: String,
+    /// i18n key for the model scientific description.
+    pub description_key: String,
+    /// Optional override of SI/IAU physical constants (defaults to `v3/config/constants.json`).
+    #[serde(default)]
+    pub constants: Option<PhysicalConstants>,
+    /// Declarative parameter specifications and default values.
+    pub parameters: Vec<ParameterSpec>,
+}
+
+impl TiredLightConfig {
+    /// Parses and validates a [`TiredLightConfig`] from a JSON string.
+    pub fn from_json(json: &str) -> Result<Self, ModelError> {
+        let cfg: Self = serde_json::from_str(json).map_err(|err| {
+            ModelError::invalid_config("error.config.parse", vec![("detail", err.to_string())])
+        })?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Validates optional physical constants and parameter specifications.
+    pub fn validate(&self) -> Result<(), ModelError> {
+        if let Some(constants) = &self.constants {
+            constants.validate()?;
+        }
+        validate_parameter_specs(&self.parameters)
+    }
+
+    /// Looks up the default value of a required parameter by ID.
+    pub fn required_default(&self, id: &str) -> Result<f64, ModelError> {
+        self.parameters
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.default_value)
+            .ok_or_else(|| {
+                ModelError::invalid_config(
+                    "error.config.missing_parameter",
+                    vec![("name", id.to_string())],
+                )
+            })
+    }
+}

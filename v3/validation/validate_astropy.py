@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 
 import astropy
-from astropy.cosmology import FlatLambdaCDM, LambdaCDM
+from astropy.cosmology import FlatLambdaCDM, LambdaCDM, w0waCDM
 
 REDSHIFTS = [0.01, 0.1, 0.5, 1.0, 2.0, 4.0, 10.0]
 
@@ -27,7 +27,7 @@ OUT_PATH = (
 )
 
 
-def sample_case(name: str, cosmo: LambdaCDM) -> dict:
+def sample_case(name: str, cosmo: LambdaCDM | w0waCDM) -> dict:
     points = []
     for z in REDSHIFTS:
         points.append(
@@ -50,6 +50,8 @@ def sample_case(name: str, cosmo: LambdaCDM) -> dict:
         "Ode0": float(cosmo.Ode0),
         "Ok0": float(cosmo.Ok0),
         "Or0": float(cosmo.Ogamma0 + cosmo.Onu0),
+        "w0": float(getattr(cosmo, "w0", -1.0)),
+        "wa": float(getattr(cosmo, "wa", 0.0)),
         "age_gyr": float(cosmo.age(0).to_value("Gyr")),
         "points": points,
     }
@@ -73,6 +75,10 @@ def main() -> None:
         sample_case(
             "closed_lcdm_k_pos",
             LambdaCDM(H0=70.0, Om0=0.40, Ode0=0.90, Tcmb0=0.0),
+        ),
+        sample_case(
+            "curved_w0wa_cdm",
+            w0waCDM(H0=68.0, Om0=0.30, Ode0=0.68, w0=-0.83, wa=-0.75, Tcmb0=0.0),
         ),
     ]
 

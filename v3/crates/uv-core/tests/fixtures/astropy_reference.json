@@ -1,0 +1,359 @@
+{
+  "astropy_version": "8.0.3",
+  "redshifts": [
+    0.01,
+    0.1,
+    0.5,
+    1.0,
+    2.0,
+    4.0,
+    10.0
+  ],
+  "cases": [
+    {
+      "name": "flat_lcdm_no_rad",
+      "H0": 67.4,
+      "Om0": 0.315,
+      "Ode0": 0.685,
+      "Ok0": 0.0,
+      "Or0": 0.0,
+      "w0": -1.0,
+      "wa": 0.0,
+      "age_gyr": 13.79623464400717,
+      "points": [
+        {
+          "z": 0.01,
+          "comoving_distance_mpc": 44.374308862349324,
+          "luminosity_distance_mpc": 44.818051950972816,
+          "angular_diameter_distance_mpc": 43.93495926965279,
+          "lookback_time_gyr": 0.14401134583924424,
+          "comoving_volume_mpc3": 366001.9632811011
+        },
+        {
+          "z": 0.1,
+          "comoving_distance_mpc": 434.1109946354975,
+          "luminosity_distance_mpc": 477.52209409904725,
+          "angular_diameter_distance_mpc": 394.64635875954315,
+          "lookback_time_gyr": 1.3500098685947108,
+          "comoving_volume_mpc3": 342681741.32345945
+        },
+        {
+          "z": 0.5,
+          "comoving_distance_mpc": 1951.3869861584071,
+          "luminosity_distance_mpc": 2927.0804792376107,
+          "angular_diameter_distance_mpc": 1300.924657438938,
+          "lookback_time_gyr": 5.20996519819159,
+          "comoving_volume_mpc3": 31125678146.248505
+        },
+        {
+          "z": 1.0,
+          "comoving_distance_mpc": 3401.262917346902,
+          "luminosity_distance_mpc": 6802.525834693804,
+          "angular_diameter_distance_mpc": 1700.631458673451,
+          "lookback_time_gyr": 7.9506126999637265,
+          "comoving_volume_mpc3": 164819738885.85587
+        },
+        {
+          "z": 2.0,
+          "comoving_distance_mpc": 5312.075392455687,
+          "luminosity_distance_mpc": 15936.22617736706,
+          "angular_diameter_distance_mpc": 1770.6917974852288,
+          "lookback_time_gyr": 10.522877283872795,
+          "comoving_volume_mpc3": 627886723177.2689
+        },
+        {
+          "z": 4.0,
+          "comoving_distance_mpc": 7332.510405944706,
+          "luminosity_distance_mpc": 36662.55202972353,
+          "angular_diameter_distance_mpc": 1466.5020811889412,
+          "lookback_time_gyr": 12.259376187475636,
+          "comoving_volume_mpc3": 1651378679547.0632
+        },
+        {
+          "z": 10.0,
+          "comoving_distance_mpc": 9633.734681282043,
+          "luminosity_distance_mpc": 105971.08149410247,
+          "angular_diameter_distance_mpc": 875.7940619347312,
+          "lookback_time_gyr": 13.324027090902877,
+          "comoving_volume_mpc3": 3745179638279.9927
+        }
+      ]
+    },
+    {
+      "name": "flat_lcdm_planck18_like",
+      "H0": 67.4,
+      "Om0": 0.315,
+      "Ode0": 0.6849079039454902,
+      "Ok0": 0.0,
+      "Or0": 9.209605450976796e-05,
+      "w0": -1.0,
+      "wa": 0.0,
+      "age_gyr": 13.790686825027569,
+      "points": [
+        {
+          "z": 0.01,
+          "comoving_distance_mpc": 44.37426787771905,
+          "luminosity_distance_mpc": 44.81801055649624,
+          "angular_diameter_distance_mpc": 43.93491869081094,
+          "lookback_time_gyr": 0.144011213049846,
+          "comoving_volume_mpc3": 366000.94915096526
+        },
+        {
+          "z": 0.1,
+          "comoving_distance_mpc": 434.10689310367064,
+          "luminosity_distance_mpc": 477.51758241403775,
+          "angular_diameter_distance_mpc": 394.642630094246,
+          "lookback_time_gyr": 1.3499973209485654,
+          "comoving_volume_mpc3": 342672028.3228231
+        },
+        {
+          "z": 0.5,
+          "comoving_distance_mpc": 1951.2907324133234,
+          "luminosity_distance_mpc": 2926.9360986199854,
+          "angular_diameter_distance_mpc": 1300.860488275549,
+          "lookback_time_gyr": 5.209726928069331,
+          "comoving_volume_mpc3": 31121072475.509872
+        },
+        {
+          "z": 1.0,
+          "comoving_distance_mpc": 3400.9356378350717,
+          "luminosity_distance_mpc": 6801.871275670143,
+          "angular_diameter_distance_mpc": 1700.4678189175359,
+          "lookback_time_gyr": 7.9499448282244884,
+          "comoving_volume_mpc3": 164772165145.13943
+        },
+        {
+          "z": 2.0,
+          "comoving_distance_mpc": 5311.169409731244,
+          "luminosity_distance_mpc": 15933.508229193732,
+          "angular_diameter_distance_mpc": 1770.389803243748,
+          "lookback_time_gyr": 10.521446274330463,
+          "comoving_volume_mpc3": 627565516792.6206
+        },
+        {
+          "z": 4.0,
+          "comoving_distance_mpc": 7330.5089925131115,
+          "luminosity_distance_mpc": 36652.54496256556,
+          "angular_diameter_distance_mpc": 1466.1017985026224,
+          "lookback_time_gyr": 12.257026458360725,
+          "comoving_volume_mpc3": 1650026813988.5288
+        },
+        {
+          "z": 10.0,
+          "comoving_distance_mpc": 9629.257884018922,
+          "luminosity_distance_mpc": 105921.83672420814,
+          "angular_diameter_distance_mpc": 875.3870803653565,
+          "lookback_time_gyr": 13.320590247773648,
+          "comoving_volume_mpc3": 3739960908359.4033
+        }
+      ]
+    },
+    {
+      "name": "open_lcdm_k_neg",
+      "H0": 70.0,
+      "Om0": 0.25,
+      "Ode0": 0.5,
+      "Ok0": 0.25,
+      "Or0": 0.0,
+      "w0": -1.0,
+      "wa": 0.0,
+      "age_gyr": 13.062031501885235,
+      "points": [
+        {
+          "z": 0.01,
+          "comoving_distance_mpc": 42.69378291248297,
+          "luminosity_distance_mpc": 43.12089929136262,
+          "angular_diameter_distance_mpc": 42.271247222196465,
+          "lookback_time_gyr": 0.13855757976200953,
+          "comoving_volume_mpc3": 325975.2894740921
+        },
+        {
+          "z": 0.1,
+          "comoving_distance_mpc": 415.03409450793697,
+          "luminosity_distance_mpc": 456.71616852283853,
+          "angular_diameter_distance_mpc": 377.4513789444946,
+          "lookback_time_gyr": 1.290825948336455,
+          "comoving_volume_mpc3": 299601414.5827955
+        },
+        {
+          "z": 0.5,
+          "comoving_distance_mpc": 1831.2336164670885,
+          "luminosity_distance_mpc": 2767.8233209165564,
+          "angular_diameter_distance_mpc": 1230.1436981851361,
+          "lookback_time_gyr": 4.896403106685909,
+          "comoving_volume_mpc3": 25959065429.0592
+        },
+        {
+          "z": 1.0,
+          "comoving_distance_mpc": 3164.925020376074,
+          "luminosity_distance_mpc": 6474.8700366158,
+          "angular_diameter_distance_mpc": 1618.71750915395,
+          "lookback_time_gyr": 7.41747376823774,
+          "comoving_volume_mpc3": 136467661728.36784
+        },
+        {
+          "z": 2.0,
+          "comoving_distance_mpc": 4946.478669963983,
+          "luminosity_distance_mpc": 15678.107588165196,
+          "angular_diameter_distance_mpc": 1742.0119542405773,
+          "lookback_time_gyr": 9.813503053330598,
+          "comoving_volume_mpc3": 541871806482.2352
+        },
+        {
+          "z": 4.0,
+          "comoving_distance_mpc": 6900.863698896939,
+          "luminosity_distance_mpc": 38360.055835747706,
+          "angular_diameter_distance_mpc": 1534.4022334299084,
+          "lookback_time_gyr": 11.490174639961396,
+          "comoving_volume_mpc3": 1566729424395.6707
+        },
+        {
+          "z": 10.0,
+          "comoving_distance_mpc": 9230.785774522588,
+          "luminosity_distance_mpc": 122366.05516742691,
+          "angular_diameter_distance_mpc": 1011.289712127495,
+          "lookback_time_gyr": 12.564925601747955,
+          "comoving_volume_mpc3": 4150212028916.1196
+        }
+      ]
+    },
+    {
+      "name": "closed_lcdm_k_pos",
+      "H0": 70.0,
+      "Om0": 0.4,
+      "Ode0": 0.9,
+      "Ok0": -0.30000000000000004,
+      "Or0": 0.0,
+      "w0": -1.0,
+      "wa": 0.0,
+      "age_gyr": 13.538151742345768,
+      "points": [
+        {
+          "z": 0.01,
+          "comoving_distance_mpc": 42.76280456086962,
+          "luminosity_distance_mpc": 43.19021730652101,
+          "angular_diameter_distance_mpc": 42.339199398608976,
+          "lookback_time_gyr": 0.13878121018678552,
+          "comoving_volume_mpc3": 327555.2406919549
+        },
+        {
+          "z": 0.1,
+          "comoving_distance_mpc": 421.41759621013097,
+          "luminosity_distance_mpc": 463.3349716247114,
+          "angular_diameter_distance_mpc": 382.921464152654,
+          "lookback_time_gyr": 1.3103685137502739,
+          "comoving_volume_mpc3": 313310033.7570754
+        },
+        {
+          "z": 0.5,
+          "comoving_distance_mpc": 1937.7336735392157,
+          "luminosity_distance_mpc": 2876.9409627748028,
+          "angular_diameter_distance_mpc": 1278.6404278999123,
+          "lookback_time_gyr": 5.164245732175864,
+          "comoving_volume_mpc3": 30104748622.42271
+        },
+        {
+          "z": 1.0,
+          "comoving_distance_mpc": 3411.105100804671,
+          "luminosity_distance_mpc": 6607.868599692746,
+          "angular_diameter_distance_mpc": 1651.9671499231865,
+          "lookback_time_gyr": 7.949451825993268,
+          "comoving_volume_mpc3": 160040131740.94144
+        },
+        {
+          "z": 2.0,
+          "comoving_distance_mpc": 5311.390128368845,
+          "luminosity_distance_mpc": 14736.752946067874,
+          "angular_diameter_distance_mpc": 1637.4169940075417,
+          "lookback_time_gyr": 10.510988612285809,
+          "comoving_volume_mpc3": 572203960632.8063
+        },
+        {
+          "z": 4.0,
+          "comoving_distance_mpc": 7227.577836549047,
+          "luminosity_distance_mpc": 31207.27025705354,
+          "angular_diameter_distance_mpc": 1248.2908102821416,
+          "lookback_time_gyr": 12.161417148988544,
+          "comoving_volume_mpc3": 1332224518659.212
+        },
+        {
+          "z": 10.0,
+          "comoving_distance_mpc": 9306.84676654225,
+          "luminosity_distance_mpc": 79858.270219678,
+          "angular_diameter_distance_mpc": 659.9857042948596,
+          "lookback_time_gyr": 13.126116840959394,
+          "comoving_volume_mpc3": 2539396675890.623
+        }
+      ]
+    },
+    {
+      "name": "curved_w0wa_cdm",
+      "H0": 68.0,
+      "Om0": 0.3,
+      "Ode0": 0.68,
+      "Ok0": 0.019999999999999907,
+      "Or0": 0.0,
+      "w0": -0.83,
+      "wa": -0.75,
+      "age_gyr": 13.765009018435572,
+      "points": [
+        {
+          "z": 0.01,
+          "comoving_distance_mpc": 43.94614714744047,
+          "luminosity_distance_mpc": 44.38562331964816,
+          "angular_diameter_distance_mpc": 43.511051190714795,
+          "lookback_time_gyr": 0.14262199459315555,
+          "comoving_volume_mpc3": 355509.4901827021
+        },
+        {
+          "z": 0.1,
+          "comoving_distance_mpc": 427.44311754909353,
+          "luminosity_distance_mpc": 470.2021621591373,
+          "angular_diameter_distance_mpc": 388.59682823069187,
+          "lookback_time_gyr": 1.3293967779455318,
+          "comoving_volume_mpc3": 327144727.3384817
+        },
+        {
+          "z": 0.5,
+          "comoving_distance_mpc": 1912.4554739534547,
+          "luminosity_distance_mpc": 2870.482919332586,
+          "angular_diameter_distance_mpc": 1275.7701863700381,
+          "lookback_time_gyr": 5.106592048946459,
+          "comoving_volume_mpc3": 29321723404.91671
+        },
+        {
+          "z": 1.0,
+          "comoving_distance_mpc": 3357.2987286732478,
+          "luminosity_distance_mpc": 6727.584401240522,
+          "angular_diameter_distance_mpc": 1681.8961003101306,
+          "lookback_time_gyr": 7.836308372407949,
+          "comoving_volume_mpc3": 158878784540.81485
+        },
+        {
+          "z": 2.0,
+          "comoving_distance_mpc": 5294.171179919254,
+          "luminosity_distance_mpc": 15958.966903773877,
+          "angular_diameter_distance_mpc": 1773.218544863764,
+          "lookback_time_gyr": 10.442780692103591,
+          "comoving_volume_mpc3": 625154345849.2206
+        },
+        {
+          "z": 4.0,
+          "comoving_distance_mpc": 7346.754558007456,
+          "luminosity_distance_mpc": 37074.74398768785,
+          "angular_diameter_distance_mpc": 1482.989759507514,
+          "lookback_time_gyr": 12.207117531445352,
+          "comoving_volume_mpc3": 1679569464315.365
+        },
+        {
+          "z": 10.0,
+          "comoving_distance_mpc": 9678.93397016675,
+          "luminosity_distance_mpc": 108187.06603334198,
+          "angular_diameter_distance_mpc": 894.1079837466278,
+          "lookback_time_gyr": 13.286160523788293,
+          "comoving_volume_mpc3": 3872043360728.707
+        }
+      ]
+    }
+  ]
+}

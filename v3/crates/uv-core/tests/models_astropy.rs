@@ -11,6 +11,9 @@ use uv_core::model::CosmologyModel;
 use uv_core::models::flrw::FlrwModel;
 use uv_core::models::tired_light::TiredLightModel;
 
+const ASTROPY_REL_TOL: f64 = 1e-8;
+const REL_ERR_DENOM_FLOOR: f64 = 1e-12;
+
 #[derive(Debug, Deserialize)]
 struct AstropyFixtureFile {
     astropy_version: String,
@@ -28,6 +31,8 @@ struct CosmologyCase {
     ode0: f64,
     #[serde(rename = "Or0")]
     or0: f64,
+    w0: f64,
+    wa: f64,
     points: Vec<ReferencePoint>,
 }
 
@@ -46,7 +51,7 @@ fn fixture_path() -> PathBuf {
 }
 
 fn assert_rel_close(label: &str, actual: f64, expected: f64, rel_tol: f64) {
-    let denom = expected.abs().max(1e-12);
+    let denom = expected.abs().max(REL_ERR_DENOM_FLOOR);
     let rel_err = (actual - expected).abs() / denom;
     assert!(
         rel_err <= rel_tol,
@@ -55,7 +60,6 @@ fn assert_rel_close(label: &str, actual: f64, expected: f64, rel_tol: f64) {
 }
 
 #[test]
-#[ignore = "TDD: implémenter FlrwModel et générer tests/fixtures/astropy_reference.json"]
 fn flrw_matches_astropy_reference_within_1e_8() {
     let raw = std::fs::read_to_string(fixture_path()).expect(
         "Fixture Astropy absente : lancez `v3/validation/validate_astropy.py` (ou `./scripts/uv.ps1 astropy`).",
@@ -69,6 +73,8 @@ fn flrw_matches_astropy_reference_within_1e_8() {
         model.set_parameter("Om0", case.om0).unwrap();
         model.set_parameter("Ode0", case.ode0).unwrap();
         model.set_parameter("Or0", case.or0).unwrap();
+        model.set_parameter("w0", case.w0).unwrap();
+        model.set_parameter("wa", case.wa).unwrap();
 
         for pt in &case.points {
             let obs = model.observables_at(pt.z).unwrap();
@@ -76,31 +82,31 @@ fn flrw_matches_astropy_reference_within_1e_8() {
                 &format!("{} d_C(z={})", case.name, pt.z),
                 obs.comoving_distance_mpc.unwrap(),
                 pt.comoving_distance_mpc,
-                1e-8,
+                ASTROPY_REL_TOL,
             );
             assert_rel_close(
                 &format!("{} d_L(z={})", case.name, pt.z),
                 obs.luminosity_distance_mpc.unwrap(),
                 pt.luminosity_distance_mpc,
-                1e-8,
+                ASTROPY_REL_TOL,
             );
             assert_rel_close(
                 &format!("{} d_A(z={})", case.name, pt.z),
                 obs.angular_diameter_distance_mpc.unwrap(),
                 pt.angular_diameter_distance_mpc,
-                1e-8,
+                ASTROPY_REL_TOL,
             );
             assert_rel_close(
                 &format!("{} t_L(z={})", case.name, pt.z),
                 obs.lookback_time_gyr.unwrap(),
                 pt.lookback_time_gyr,
-                1e-8,
+                ASTROPY_REL_TOL,
             );
             assert_rel_close(
                 &format!("{} V_C(z={})", case.name, pt.z),
                 obs.comoving_volume_mpc3.unwrap(),
                 pt.comoving_volume_mpc3,
-                1e-8,
+                ASTROPY_REL_TOL,
             );
         }
     }

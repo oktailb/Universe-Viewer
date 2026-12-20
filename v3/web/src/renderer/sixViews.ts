@@ -24,6 +24,7 @@ const CANVAS_WIDTH_PX = 360;
 const CANVAS_HEIGHT_PX = 280;
 const PLOT_PADDING_RATIO = 0.88;
 const POINT_SIZE_PX = 2;
+const MAX_DEVICE_PIXEL_RATIO = 3;
 const DRAG_SENSITIVITY_DEG_PER_PX = 0.45;
 const BG_COLOR = "#080a12";
 const AXIS_COLOR = "rgba(147, 161, 190, 0.25)";
@@ -49,6 +50,7 @@ export class SixViewsGridRenderer {
   private lastX = 0;
   private lastY = 0;
   private onDragDelta: ((delta: FrameDeltaDeg) => void) | null = null;
+  private resizeObserver: ResizeObserver | null = null;
 
   mount(root: HTMLElement, onDragDelta: (delta: FrameDeltaDeg) => void): void {
     this.onDragDelta = onDragDelta;
@@ -109,6 +111,14 @@ export class SixViewsGridRenderer {
       this.contexts.push(canvas.getContext("2d"));
     }
 
+    this.resizeObserver?.disconnect();
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.render();
+      });
+      this.resizeObserver.observe(root);
+    }
+
     this.render();
   }
 
@@ -128,6 +138,8 @@ export class SixViewsGridRenderer {
     const floatsPerView = Math.floor(totalFloats / VIEW_COUNT);
     const pointsPerView = Math.floor(floatsPerView / STRIDE_XY);
 
+    const dpr = Math.max(1, Math.min(MAX_DEVICE_PIXEL_RATIO, window.devicePixelRatio || 1));
+
     for (let v = 0; v < VIEW_COUNT; v += 1) {
       const ctx = this.contexts[v];
       const canvas = this.canvases[v];
@@ -135,16 +147,26 @@ export class SixViewsGridRenderer {
         continue;
       }
 
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const targetW = Math.max(1, Math.round(rect.width * dpr));
+        const targetH = Math.max(1, Math.round(rect.height * dpr));
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
+      }
+
       const w = canvas.width;
       const h = canvas.height;
       ctx.fillStyle = BG_COLOR;
       ctx.fillRect(0, 0, w, h);
 
-      // Draw centered axes.
-      const cx = w / 2;
-      const cy = h / 2;
+      // Draw centered axes aligned to physical pixels.
+      const cx = Math.floor(w / 2) + 0.5;
+      const cy = Math.floor(h / 2) + 0.5;
       ctx.strokeStyle = AXIS_COLOR;
-      ctx.lineWidth = 1;
+      ctx.lineWidth = Math.max(1, dpr);
       ctx.beginPath();
       ctx.moveTo(0, cy);
       ctx.lineTo(w, cy);
@@ -170,16 +192,17 @@ export class SixViewsGridRenderer {
         if (by > maxExtent) maxExtent = by;
       }
 
-      const scale = (Math.min(w, h) / 2) * PLOT_PADDING_RATIO / maxExtent;
+      const scale = ((Math.min(w, h) / 2) * PLOT_PADDING_RATIO) / maxExtent;
+      const pointPx = Math.max(1, Math.round(POINT_SIZE_PX * dpr));
 
       // Render morphed points or dual A/B overlay depending on morph slider.
       if (this.morph <= 0.01) {
-        this.plotBlock(ctx, this.projA, offset, pointsPerView, cx, cy, scale, COLOR_A_RGBA);
+        this.plotBlock(ctx, this.projA, offset, pointsPerView, cx, cy, scale, pointPx, COLOR_A_RGBA);
       } else if (this.morph >= 0.99) {
-        this.plotBlock(ctx, this.projB, offset, pointsPerView, cx, cy, scale, COLOR_B_RGBA);
+        this.plotBlock(ctx, this.projB, offset, pointsPerView, cx, cy, scale, pointPx, COLOR_B_RGBA);
       } else {
-        this.plotBlock(ctx, this.projA, offset, pointsPerView, cx, cy, scale, COLOR_A_RGBA);
-        this.plotBlock(ctx, this.projB, offset, pointsPerView, cx, cy, scale, COLOR_B_RGBA);
+        this.plotBlock(ctx, this.projA, offset, pointsPerView, cx, cy, scale, pointPx, COLOR_A_RGBA);
+        this.plotBlock(ctx, this.projB, offset, pointsPerView, cx, cy, scale, pointPx, COLOR_B_RGBA);
       }
     }
   }
@@ -192,6 +215,7 @@ export class SixViewsGridRenderer {
     cx: number,
     cy: number,
     scale: number,
+    pointPx: number,
     color: string,
   ): void {
     ctx.fillStyle = color;
@@ -199,7 +223,7 @@ export class SixViewsGridRenderer {
       const idx = offset + i * STRIDE_XY;
       const sx = cx + buffer[idx] * scale;
       const sy = cy - buffer[idx + 1] * scale;
-      ctx.fillRect(sx, sy, POINT_SIZE_PX, POINT_SIZE_PX);
+      ctx.fillRect(sx, sy, pointPx, pointPx);
     }
   }
 }

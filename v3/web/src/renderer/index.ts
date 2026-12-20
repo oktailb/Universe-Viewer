@@ -16,6 +16,23 @@ const FOV_Y_RAD = Math.PI / 3;
 const NEAR_CLIP_MPC = 10;
 const FAR_CLIP_MPC = 200000;
 const POINT_SIZE_PX = 2.6;
+const MAX_DEVICE_PIXEL_RATIO = 3;
+
+function getDisplayDpr(): number {
+  return Math.max(1, Math.min(MAX_DEVICE_PIXEL_RATIO, window.devicePixelRatio || 1));
+}
+
+function syncCanvasBackingSize(canvas: HTMLCanvasElement): { width: number; height: number; dpr: number } {
+  const dpr = getDisplayDpr();
+  const rect = canvas.getBoundingClientRect();
+  const targetWidth = Math.max(1, Math.round(rect.width * dpr));
+  const targetHeight = Math.max(1, Math.round(rect.height * dpr));
+  if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+  }
+  return { width: canvas.width, height: canvas.height, dpr };
+}
 
 /** Deep observatory background color (RGBA in [0, 1]). */
 const CLEAR_COLOR_RGBA: readonly [number, number, number, number] = [0.03, 0.04, 0.07, 1.0];
@@ -188,6 +205,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private dragging = false;
   private lastX = 0;
   private lastY = 0;
+  private resizeObserver: ResizeObserver | null = null;
+  private currentDpr = 1;
 
   private readonly onPointerDown = (e: PointerEvent): void => {
     this.dragging = true;
@@ -233,6 +252,13 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     canvas.addEventListener("pointerup", this.onPointerUp);
     canvas.addEventListener("pointercancel", this.onPointerUp);
     canvas.addEventListener("wheel", this.onWheel, { passive: false });
+
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.render();
+      });
+      this.resizeObserver.observe(canvas);
+    }
 
     const gl = canvas.getContext("webgl2", { antialias: true });
     if (!gl) {
@@ -353,7 +379,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const mvp = buildMvpMatrix(this.yaw, this.pitch, this.distance, aspect);
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(this.uMvp, false, mvp);
-    gl.uniform1f(this.uPointSize, POINT_SIZE_PX);
+    gl.uniform1f(this.uPointSize, POINT_SIZE_PX * this.currentDpr);
 
     if (this.isoVisible && this.posIso.length >= POSITION_STRIDE && this.vaoIso) {
       gl.uniform1f(this.uMorph, 0);
@@ -417,6 +443,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   render(): void {
     const canvas = this.canvas;
     if (!canvas) {
+      return;
+    }
+
+    const { width, height, dpr } = syncCanvasBackingSize(canvas);
+    this.currentDpr = dpr;
+    if (width <= 1 && height <= 1) {
       return;
     }
 
@@ -493,6 +525,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.canvas.removeEventListener("pointercancel", this.onPointerUp);
       this.canvas.removeEventListener("wheel", this.onWheel);
     }
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     if (this.gl) {
       this.gl.deleteBuffer(this.bufA);
       this.gl.deleteBuffer(this.bufB);

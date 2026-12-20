@@ -24,16 +24,22 @@ Moderniser Universe Viewer pour en faire un **atelier interactif de cosmographie
 ```text
 v3/
 ├── Cargo.toml                  # Workspace Rust
+├── config/                     # Configuration runtime externe (modifiable sans recompilation)
+│   ├── constants.json          # Constantes physiques SI/IAU (c, Mpc, année julienne)
+│   ├── numerics.json           # Tolérances de quadrature, résolution des tables, seuils
+│   ├── i18n/                   # Catalogues de traduction (clés anglaises, 1 langue : fr.json)
+│   └── models/                 # Presets de modèles (flrw_planck18.json, …)
 ├── crates/
 │   ├── uv-core/                # Cœur mathématique & physique (Rust pur, sans UI ni dépendance Web)
 │   │   └── src/
-│   │       ├── model/          # Trait CosmologyModel, métadonnées de paramètres, signature métrique
-│   │       ├── models/         # Implémentations : FLRW, w0waCDM, lumière fatiguée, VSL, trou noir, etc.
-│   │       ├── sandbox/        # Évaluateur d'équations personnalisées (surcharge live sans recompilation)
-│   │       ├── geometry/       # Plongement 4D (S³, H³, R³), projections 6 vues, distances géodésiques, hypercube
-│   │       ├── numerics/       # Intégration numérique, abaques, inversion, générateur isotrope
-│   │       ├── catalog/        # Structures d'objets (RA, Dec, z, mag) + parseurs ASCII / CSV / VOTable
-│   │       └── diagnostics/    # Courbes a(t), τ(z), 1/√P(a), plans de paramètres (Ω vs Λ), comparaison A/B
+│   │       ├── config.rs       # Schémas typés & validation JSON (PhysicalConstants, NumericsConfig, FlrwConfig)
+│   │       ├── model.rs        # Trait CosmologyModel, erreurs structurées i18n, ModelRegistry
+│   │       ├── models/         # Implémentations : FLRW (w₀wₐCDM), lumière fatiguée, Sandbox
+│   │       ├── sandbox.rs      # Évaluateur d'équations personnalisées (surcharge live sans recompilation)
+│   │       ├── geometry.rs     # Plongement 4D (S³, H³, R³), projections 6 vues, hypercube
+│   │       ├── numerics.rs     # Quadrature adaptative, VolumeTable, PRNG SplitMix64, cône isotrope
+│   │       ├── catalog.rs      # Structures d'objets (RA, Dec, z, mag) + parseurs ASCII / CSV / VOTable
+│   │       └── diagnostics.rs  # Courbes a(t), τ(z), 1/√P(a), plans de paramètres (Ω vs Λ), comparaison A/B
 │   └── uv-wasm/                # Pont Rust ↔ JavaScript/TypeScript (wasm-bindgen, buffers typés pour GPU)
 ├── validation/                 # Validation croisée automatisée contre astropy.cosmology (Python)
 └── web/                        # Frontend TypeScript + Vite + WebGL/WebGPU (vues 2D/3D, mode A/B, éditeur d'équations)
@@ -48,29 +54,33 @@ v3/
 
 ## 4. Feuille de route par phases
 
-### Phase 0 — Socle & chaîne de build *(en cours)*
+### Phase 0 — Socle & chaîne de build *(quasi terminée)*
 - [x] Audit des versions historiques (V1 GTK2 et V2 CMake) et recensement des bugs connus du moteur historique.
 - [x] Rédaction de cette `ROADMAP.md`.
+- [x] Rédaction de [`AGENTS.md`](./AGENTS.md) (zéro valeur magique, i18n, TDD/preuves, documentation scientifique, tests de mutation, configurabilité runtime).
 - [x] Mise en place de l’arborescence `v3/` (workspace Cargo `uv-core` + `uv-wasm`, squelette `web/` Vite/TS, squelette `validation/`).
-- [ ] Vérification complète du pipeline de build local (`cargo test`, `wasm-pack build`, `npm run dev`).
+- [x] Externalisation de la configuration runtime et des constantes SI/IAU (`v3/config/constants.json`, `numerics.json`, `models/flrw_planck18.json`, `i18n/fr.json`) avec validation JSON.
+- [x] Validation locale Rust complète (`cargo fmt`, `clippy -D warnings`, `cargo test --workspace` : 27/27 tests actifs, `cargo check -p uv-wasm --target wasm32-unknown-unknown`).
+- [ ] Vérification complète de la chaîne Web/WASM locale (`wasm-pack build`, `npm run typecheck`, `test:unit`, `test:e2e`, `npm run dev`).
 
-### Phase 1 — Moteur `uv-core` : socle FLRW & parité scientifique V1
-- [ ] Types de base : `Vec4`, `MetricSignature`, `CatalogObject`, `Catalog`, `ParameterSpec`.
-- [ ] Trait `CosmologyModel` + registre de modèles.
-- [ ] Méthodes numériques propres (quadrature adaptative / Gauss-Kronrod ou Romberg borné, gestion propre des univers rebond / singularités, pas de débordement d’abaque).
-- [ ] Modèle **FLRW courbe ($\Lambda$CDM avec $\Omega_\Lambda, \Omega_m, \Omega_k, \Omega_r$)** :
-  - Distance comobile $\tau(z)$, $d_L(z)$, $d_A(z)$, âge de l’univers $t(z)$.
-  - Plongement 4D ($S^3, H^3, \mathbb{R}^3$), repère mobile $(\alpha, \delta, \beta)$ et 6 projections 2D.
-  - Sélection par hypercube 4D et distance géodésique entre 2 objets.
-  - Courbes de diagnostic : $a(t)$, $1/\sqrt{P(a)}$, $\tau(z)$, diagramme $(\Omega_m, \Omega_\Lambda)$ (platitude, rebond, iso-âges, cellules causales corrigées).
-  - Générateur isotrope rigoureux sur $S^2$ (rotation 3D exacte, sans singularité polaire).
-- [ ] Parseurs de catalogues : ASCII historique (`Burbridge-p.txt` / virgules locales), CSV, **VOTable (XML)** conforme IVOA (`Burbridge.xml`).
-- [ ] Suite de validation croisée Python (`validation/`) contre `astropy.cosmology` (Planck18, univers ouverts/fermés, $w_0 w_a$CDM).
+### Phase 1 — Moteur `uv-core` : socle FLRW & parité scientifique V1 *(en cours)*
+- [x] Types de base : `Vec4`, `MetricSignature`, `CatalogObject`, `Catalog`, `ParameterSpec`.
+- [x] Trait `CosmologyModel` + erreurs structurées à clés i18n (`ModelError`, `CatalogError`, `SandboxError`).
+- [ ] Implémentation complète de `ModelRegistry` (`register`, `get`, chargement de presets).
+- [x] Méthodes numériques de base : quadrature de Simpson adaptative, `VolumeTable` (échantillonnage monotone + inversion dichotomique), PRNG déterministe SplitMix64.
+- [x] Modèle **FLRW courbe ($\Lambda$CDM avec $\Omega_\Lambda, \Omega_m, \Omega_k, \Omega_r$ + extension $w_0 w_a$CDM)** :
+  - [x] Distance comobile $d_C(z)$, $d_M(z)$, $d_L(z)$, $d_A(z)$, temps de regard en arrière $t_L(z)$, volume comobile total $V_C(z)$ (développement limité près de la platitude).
+  - [x] Plongement 4D ($S^3, H^3, \mathbb{R}^3$), repère mobile $(\alpha, \delta, \beta)$, 6 projections 2D, sélection par hypercube 4D et distance géodésique entre 2 objets.
+  - [ ] Courbes de diagnostic : $a(t)$, $1/\sqrt{P(a)}$, $\tau(z)$, diagramme $(\Omega_m, \Omega_\Lambda)$ (platitude, rebond, iso-âges, cellules causales corrigées).
+  - [x] Générateur isotrope rigoureux sur $S^2$ (base orthonormée 3D exacte, sans singularité polaire, reproductible par graine, configuration runtime).
+- [x] Parseurs de catalogues : ASCII historique (`Burbridge-p.txt` / virgules locales, 7 236 quasars), CSV (`,`/`;`, conversion deg→rad), **VOTable (XML)** conforme IVOA (`Burbridge.xml`, 7 237 entrées avec suffixes VizieR gérés).
+- [x] Suite de validation croisée Python (`validation/`) contre `astropy.cosmology` : `tests/fixtures/astropy_reference.json` généré (Astropy 8.0.3, 5 cas dont `flat_lcdm_planck18_like`, `open`, `closed` et `curved_w0wa_cdm`), `flrw_matches_astropy_reference_within_1e_8` vert (`1e-8`).
+- [ ] Campagne de tests de mutation (`cargo-mutants`) sur `uv-core::numerics`, `geometry` et `models::flrw`.
 
 ### Phase 2 — Ouverture multi-modèles & bac à sable d’équations
 - [ ] Modèles alternatifs intégrés implémentant `CosmologyModel` :
-  - **$w_0 w_a$CDM** (énergie noire dynamique, actualité DESI).
-  - **Lumière fatiguée** (univers statique, $d(z) = \frac{c}{H_0}\ln(1+z)$, brisure de la relation d’Etherington).
+  - [x] Extension **$w_0 w_a$CDM** (énergie noire dynamique CPL intégrée dans `FlrwModel` et validée contre `astropy.cosmology.w0waCDM` à `1e-8`).
+  - [ ] **Lumière fatiguée** (univers statique, $d(z) = \frac{c}{H_0}\ln(1+z)$, brisure de la relation d’Etherington).
   - **Univers de Milne** et **$R_h = ct$** (Melia).
   - **Constantes variables** ($c(z)$ / VSL, $G(z)$).
   - **Cosmologie à rebond / trou noir** (ex. modèle à torsion type Poplawski ou métrique interne paramétrique).
@@ -99,3 +109,14 @@ v3/
   - **Cône de lumière passé** et tranches temporelles.
 - [ ] Export de figures vectorielles (SVG/PNG haute résolution) et export de presets/scénarios partageables par URL (pour cours et TP).
 - [ ] Optionnel : bindings Python (`uv-py` via `PyO3`) pour utiliser les modèles personnalisés de `uv-core` dans Jupyter aux côtés d’`astropy`.
+
+---
+
+## 5. Prochaines étapes recommandées (ordre de priorité)
+
+1. ~~**Valider `FlrwModel` contre `astropy.cosmology`**~~ *(fait — Astropy 8.0.3, 5 cas dont `w0waCDM`, tolérance `1e-8`)*
+2. ~~**Implémenter `parse_catalog` (`uv-core::catalog`)**~~ *(fait — `AsciiLegacy`, `Csv`, `VoTableXml`, 6/6 tests verts)*
+3. **Finaliser `TiredLightModel` et `ModelRegistry`** : implémenter `TiredLightModel` (avec preset externe `v3/config/models/tired_light.json`), activer `tired_light_is_static_and_monotone`, et câbler `ModelRegistry::{register, get}`.
+4. **Lancer la première campagne de mutation** : installer `cargo-mutants` et auditer `uv-core::numerics`, `uv-core::geometry` et `uv-core::models::flrw` (renforcer les tests pour tout mutant survivant, notamment sur les signes de courbure et les branches Taylor).
+5. **Implémenter `uv-core::diagnostics` + tests TDD** : courbes $d(z)$, $t_L(z)$, $1/\sqrt{P(a)}$ et `compare_models_ab` (préparation directe du mode pédagogique A/B).
+6. **Câbler le pont `uv-wasm` et la chaîne Web** : implémenter `UniverseSession::{load_catalog, compute_positions_f32}`, exécuter `wasm-pack build` + Vitest + Playwright E2E, puis démarrer le renderer WebGL2 (vues 2D/3D + morphing A/B).

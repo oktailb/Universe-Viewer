@@ -4,6 +4,18 @@
 
 import { t } from "../i18n.js";
 
+const BASE_FLOATING_Z_INDEX = 20;
+let topFloatingZIndex = BASE_FLOATING_Z_INDEX;
+const focusBoundContainers = new WeakSet<HTMLElement>();
+
+/**
+ * Raises a floating window above sibling `.floating-window` panels.
+ */
+export function bringFloatingWindowToFront(container: HTMLElement): void {
+  topFloatingZIndex += 1;
+  container.style.zIndex = String(topFloatingZIndex);
+}
+
 /**
  * Creates a draggable title bar with a close button for a `.floating-window` element.
  */
@@ -12,6 +24,13 @@ export function createFloatingTitleBar(
   titleText: string,
   onClose: () => void,
 ): HTMLElement {
+  if (!focusBoundContainers.has(container)) {
+    focusBoundContainers.add(container);
+    container.addEventListener("pointerdown", () => {
+      bringFloatingWindowToFront(container);
+    });
+  }
+
   const titleBar = document.createElement("div");
   titleBar.className = "floating-titlebar";
 

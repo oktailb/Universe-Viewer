@@ -33,7 +33,7 @@ import {
   type OmegaPlaneCurvesDto,
 } from "./ui/omegaPlane.js";
 import { DiagnosticsWindow, type DiagnosticCurveKind } from "./ui/diagnosticsWindow.js";
-import { createFloatingTitleBar } from "./ui/floatingWindow.js";
+import { bringFloatingWindowToFront, createFloatingTitleBar } from "./ui/floatingWindow.js";
 import { mountSandboxWindow } from "./ui/sandboxWindow.js";
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -714,6 +714,21 @@ export async function bootstrap(): Promise<void> {
     ui?.applyFrameDelta(dRaDeg, dDecDeg, dBetaDeg, rawDxDeg, rawDyDeg);
   });
 
+  const bindFloatingToggle = (
+    toggle: HTMLButtonElement,
+    win: HTMLElement,
+    onOpen?: () => void,
+  ): void => {
+    toggle.addEventListener("click", () => {
+      win.hidden = !win.hidden;
+      toggle.classList.toggle("active", !win.hidden);
+      if (!win.hidden) {
+        bringFloatingWindowToFront(win);
+        onOpen?.();
+      }
+    });
+  };
+
   if (omegaToggle && omegaWindow) {
     omegaToggle.textContent = t("ui.omega_plane.toggle");
     const syncToggleState = (): void => {
@@ -723,10 +738,7 @@ export async function bootstrap(): Promise<void> {
       omegaWindow.hidden = true;
       syncToggleState();
     });
-    omegaToggle.addEventListener("click", () => {
-      omegaWindow.hidden = !omegaWindow.hidden;
-      syncToggleState();
-    });
+    bindFloatingToggle(omegaToggle, omegaWindow);
     syncToggleState();
   }
 
@@ -785,10 +797,7 @@ export async function bootstrap(): Promise<void> {
     body.append(resetBtn);
     colorsWindow.append(titleBar, body);
 
-    colorsToggle.addEventListener("click", () => {
-      colorsWindow.hidden = !colorsWindow.hidden;
-      colorsToggle.classList.toggle("active", !colorsWindow.hidden);
-    });
+    bindFloatingToggle(colorsToggle, colorsWindow);
     applyPalette();
   }
 
@@ -835,10 +844,7 @@ export async function bootstrap(): Promise<void> {
       },
     );
 
-    sandboxToggle.addEventListener("click", () => {
-      sandboxWindow.hidden = !sandboxWindow.hidden;
-      sandboxToggle.classList.toggle("active", !sandboxWindow.hidden);
-    });
+    bindFloatingToggle(sandboxToggle, sandboxWindow);
   }
 
   if (diagnosticsToggle && diagnosticsWindowEl) {
@@ -883,12 +889,8 @@ export async function bootstrap(): Promise<void> {
       },
     );
 
-    diagnosticsToggle.addEventListener("click", () => {
-      diagnosticsWindowEl.hidden = !diagnosticsWindowEl.hidden;
-      diagnosticsToggle.classList.toggle("active", !diagnosticsWindowEl.hidden);
-      if (!diagnosticsWindowEl.hidden) {
-        diagnosticsWindow.refresh();
-      }
+    bindFloatingToggle(diagnosticsToggle, diagnosticsWindowEl, () => {
+      diagnosticsWindow.refresh();
     });
   }
 

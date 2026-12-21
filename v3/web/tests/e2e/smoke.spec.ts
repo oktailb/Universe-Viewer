@@ -104,10 +104,8 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
       await kindSelect.selectOption(kind);
       await expect(page.getByTestId("diagnostics-status")).toHaveText("");
     }
-    await page.getByTestId("diagnostics-toggle").click();
-    await expect(page.getByTestId("diagnostics-window")).toBeHidden();
 
-    // Fenêtre Sandbox : application sur le slot B en préservant le modèle A.
+    // Fenêtre Sandbox : ouverte par-dessus Diagnostics et appliquée sur le slot B sans écraser A.
     await page.getByTestId("sandbox-toggle").click();
     await expect(page.getByTestId("sandbox-window")).toBeVisible();
     await page.getByTestId("sandbox-target-slot").selectOption("B");

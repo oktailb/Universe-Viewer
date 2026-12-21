@@ -86,6 +86,13 @@ interface WasmSessionHandle {
   object_count(): number;
   compute_positions_f32(slot: string): Float32Array;
   compute_positions_projected_f32(slot: string, projection: string): Float32Array;
+  compute_positions_4d_f32(slot: string): Float32Array;
+  compute_observer_basis_f32(
+    slot: string,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+  ): Float32Array;
   compute_six_projections_f32(
     slot: string,
     raRad: number,
@@ -297,9 +304,12 @@ export async function bootstrap(): Promise<void> {
   let dirtyIsoSix = false;
   let dirtySixA = true;
   let dirtySixB = true;
+  let dirtySixBasis = true;
   let lastIsoAgeH0 = NaN;
-  let cachedSixA: Float32Array = new Float32Array(0);
-  let cachedSixB: Float32Array = new Float32Array(0);
+  let cached4dA: Float32Array = new Float32Array(0);
+  let cached4dB: Float32Array = new Float32Array(0);
+  let cachedBasisA: Float32Array = new Float32Array(10);
+  let cachedBasisB: Float32Array = new Float32Array(10);
   let rafHandle: number | null = null;
 
   const UNBOUNDED_BOUND = 1e12;
@@ -554,16 +564,34 @@ export async function bootstrap(): Promise<void> {
         dirtySixB = false;
       } else {
         if (activeViewMode === "six") {
-          if (dirtySixA || (abEnabled && dirtySixB)) {
+          const dataChanged = dirtySixA || (abEnabled && dirtySixB);
+          if (dataChanged) {
             if (dirtySixA) {
-              cachedSixA = session.compute_six_projections_f32("A", ra, dec, beta);
+              cached4dA = session.compute_positions_4d_f32("A");
               dirtySixA = false;
             }
             if (abEnabled && dirtySixB) {
-              cachedSixB = session.compute_six_projections_f32("B", ra, dec, beta);
+              cached4dB = session.compute_positions_4d_f32("B");
               dirtySixB = false;
             }
-            sixViews.setProjections(cachedSixA, abEnabled ? cachedSixB : cachedSixA);
+            dirtySixBasis = true;
+          }
+          if (dirtySixBasis) {
+            cachedBasisA = session.compute_observer_basis_f32("A", ra, dec, beta);
+            cachedBasisB = abEnabled
+              ? session.compute_observer_basis_f32("B", ra, dec, beta)
+              : cachedBasisA;
+            dirtySixBasis = false;
+            if (dataChanged) {
+              sixViews.setEmbedded4d(
+                cached4dA,
+                abEnabled ? cached4dB : cached4dA,
+                cachedBasisA,
+                cachedBasisB,
+              );
+            } else {
+              sixViews.setObserverBasis(cachedBasisA, cachedBasisB);
+            }
           }
         } else {
           if (dirtyA) {
@@ -809,8 +837,7 @@ export async function bootstrap(): Promise<void> {
         nextFrame.decDeg * DEG_TO_RAD,
         nextFrame.betaDeg * DEG_TO_RAD,
       );
-      dirtySixA = true;
-      dirtySixB = true;
+      dirtySixBasis = true;
       dirtyIsoSix = isoEnabled;
       scheduleRefresh();
     },
@@ -853,8 +880,7 @@ export async function bootstrap(): Promise<void> {
         betaDeg: frameDeg.betaDeg,
       };
       ui?.setFrameAngles(frameDeg);
-      dirtySixA = true;
-      dirtySixB = true;
+      dirtySixBasis = true;
       dirtyIsoSix = isoEnabled;
       scheduleRefresh();
     },

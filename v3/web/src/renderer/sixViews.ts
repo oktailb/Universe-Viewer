@@ -2,16 +2,16 @@
  * Renderer for the six historical orthogonal 2D projections (`Edge 1–3`, `Front 1–3`)
  * arranged in a synchronized 3×2 grid.
  *
- * All projection math is computed in Rust/WASM via `uv_core::geometry::ProjectionBasis`.
- * Dragging on any panel rotates the observer frame `(α, δ)` — or roll `β` while holding Shift —
- * respecting axis locks synchronized with the UI sliders.
+ * Supports both direct 4D `[x, y, z, t]` + 10-float observer basis rotation (eliminating
+ * large WASM buffer copies on `(α, δ, β)` drag) and fast `ImageData`/`Uint32Array`
+ * rasterization for smooth interactive rendering up to 500k+ objects.
  */
 
 import { t } from "../i18n.js";
 import {
   DEFAULT_DISPLAY_PALETTE,
   computeCrossfadeAlphas,
-  hexToRgbaCss,
+  hexToRgb01,
   type DisplayPalette,
 } from "./index.js";
 
@@ -26,24 +26,31 @@ const SIX_VIEW_KEYS = [
 
 const VIEW_COUNT = SIX_VIEW_KEYS.length;
 const STRIDE_XY = 2;
+const STRIDE_XYZT = 4;
 const CANVAS_WIDTH_PX = 360;
 const CANVAS_HEIGHT_PX = 280;
 const PLOT_PADDING_RATIO = 0.88;
 const POINT_SIZE_PX = 2;
-const MAX_DEVICE_PIXEL_RATIO = 3;
+const HIGH_DENSITY_THRESHOLD = 40_000;
+const MAX_NORMAL_DPR = 2;
+const HIGH_DENSITY_DPR = 1;
 const DRAG_SENSITIVITY_DEG_PER_PX = 0.45;
-const AXIS_COLOR = "rgba(147, 161, 190, 0.25)";
+const AXIS_RGB: readonly [number, number, number] = [147, 161, 190];
+const AXIS_ALPHA = 0.25;
 const SELECTED_POINT_SIZE_BONUS_PX = 1;
 const BASE_POINT_ALPHA = 0.85;
 const SELECTION_POINT_ALPHA = 0.96;
 const SELECTION_FILL_ALPHA = 0.16;
 const SELECTION_STROKE_ALPHA = 0.9;
 const MIN_VISIBLE_ALPHA = 0.005;
-const ISOTROPIC_POINT_COLOR = "rgba(74, 245, 155, 0.72)";
+const ISOTROPIC_COLOR_HEX = "#4af59b";
+const ISOTROPIC_POINT_ALPHA = 0.72;
 const RULER_COLOR = "#ffd166";
 const RULER_PICK_RADIUS_PX = 14;
 const RULER_CLICK_DRAG_TOLERANCE_PX = 5;
 const RULER_RING_RADIUS_PX = 5;
+
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 export type HypercubeAxis = "x" | "y" | "z" | "t";
 
@@ -55,6 +62,16 @@ const VIEW_AXES: readonly (readonly [HypercubeAxis, HypercubeAxis])[] = [
   ["x", "z"], // Front 1 (P, R)
   ["x", "y"], // Front 2 (P, Q)
   ["y", "z"], // Front 3 (Q, R)
+];
+
+/** Component offset pair `[ax, ay]` in `[px, py, pz, pt]` for each of the 6 views. */
+const VIEW_AXIS_INDICES: readonly (readonly [number, number])[] = [
+  [0, 3], // Edge 1 (px, pt)
+  [1, 3], // Edge 2 (py, pt)
+  [2, 3], // Edge 3 (pz, pt)
+  [0, 2], // Front 1 (px, pz)
+  [0, 1], // Front 2 (px, py)
+  [1, 2], // Front 3 (py, pz)
 ];
 
 export interface AxisBoxSelection {
@@ -74,6 +91,12 @@ interface ViewTransform {
   scaleY: number;
 }
 
+interface GlobalBounds4D {
+  maxAbs: [number, number, number, number];
+  minY: [number, number, number, number];
+  maxY: [number, number, number, number];
+}
+
 export interface FrameDeltaDeg {
   dRaDeg: number;
   dDecDeg: number;
@@ -82,16 +105,181 @@ export interface FrameDeltaDeg {
   rawDyDeg?: number;
 }
 
+function packRgbaU32(r: number, g: number, b: number, a: number): number {
+  if (IS_LITTLE_ENDIAN) {
+    return ((a & 0xff) << 24) | ((b & 0xff) << 16) | ((g & 0xff) << 8) | (r & 0xff);
+  }
+  return ((r & 0xff) << 24) | ((g & 0xff) << 16) | ((b & 0xff) << 8) | (a & 0xff);
+}
+
+function hexToRgbBytes(hex: string): [number, number, number] {
+  const [rf, gf, bf] = hexToRgb01(hex);
+  return [Math.round(rf * 255), Math.round(gf * 255), Math.round(bf * 255)];
+}
+
+function compositeOverOpaqueU32(
+  fgR: number,
+  fgG: number,
+  fgB: number,
+  alpha: number,
+  bgR: number,
+  bgG: number,
+  bgB: number,
+): number {
+  const inv = 1 - alpha;
+  return packRgbaU32(
+    Math.round(bgR * inv + fgR * alpha),
+    Math.round(bgG * inv + fgG * alpha),
+    Math.round(bgB * inv + fgB * alpha),
+    255,
+  );
+}
+
+function blendOverExistingU32(
+  dst: number,
+  fgR: number,
+  fgG: number,
+  fgB: number,
+  alpha255: number,
+): number {
+  const dstR = IS_LITTLE_ENDIAN ? dst & 0xff : (dst >>> 24) & 0xff;
+  const dstG = IS_LITTLE_ENDIAN ? (dst >>> 8) & 0xff : (dst >>> 16) & 0xff;
+  const dstB = IS_LITTLE_ENDIAN ? (dst >>> 16) & 0xff : (dst >>> 8) & 0xff;
+  const inv = 255 - alpha255;
+  const r = (dstR * inv + fgR * alpha255) >> 8;
+  const g = (dstG * inv + fgG * alpha255) >> 8;
+  const b = (dstB * inv + fgB * alpha255) >> 8;
+  return packRgbaU32(r, g, b, 255);
+}
+
+function blendColorParts(hex: string, alpha: number): [number, number, number, number] {
+  const [r, g, b] = hexToRgbBytes(hex);
+  return [r, g, b, Math.round(Math.max(0, Math.min(1, alpha)) * 255)];
+}
+
 /**
- * Renders 6 contiguous `[x, y, ...]` projection blocks per model onto a 3×2 canvas grid.
+ * Rotates `[x, y, z, t, ...]` 4D coordinates into observer basis `[px, py, pz, pt, ...]`
+ * using `basis = [Px, Py, Pz, Qx, Qy, Qz, Rx, Ry, Rz, tScale]`, accumulating global
+ * per-axis bounds in one linear pass.
+ */
+export function projectXyztToBasis(
+  xyzt: Float32Array,
+  basis: Float32Array,
+  out: Float32Array,
+  bounds?: GlobalBounds4D,
+): void {
+  const n = Math.floor(xyzt.length / STRIDE_XYZT);
+  if (basis.length < 10 || out.length < n * STRIDE_XYZT) {
+    return;
+  }
+  const px0 = basis[0];
+  const px1 = basis[1];
+  const px2 = basis[2];
+  const qx0 = basis[3];
+  const qx1 = basis[4];
+  const qx2 = basis[5];
+  const rx0 = basis[6];
+  const rx1 = basis[7];
+  const rx2 = basis[8];
+  const tScale = basis[9];
+
+  let m0 = 1e-6;
+  let m1 = 1e-6;
+  let m2 = 1e-6;
+  let m3 = 1e-6;
+  let min0 = Infinity;
+  let min1 = Infinity;
+  let min2 = Infinity;
+  let min3 = Infinity;
+  let max0 = -Infinity;
+  let max1 = -Infinity;
+  let max2 = -Infinity;
+  let max3 = -Infinity;
+
+  for (let i = 0; i < n; i += 1) {
+    const off = i * STRIDE_XYZT;
+    const x = xyzt[off];
+    const y = xyzt[off + 1];
+    const z = xyzt[off + 2];
+    const tVal = xyzt[off + 3] * tScale;
+    const px = x * px0 + y * px1 + z * px2;
+    const py = x * qx0 + y * qx1 + z * qx2;
+    const pz = x * rx0 + y * rx1 + z * rx2;
+
+    out[off] = px;
+    out[off + 1] = py;
+    out[off + 2] = pz;
+    out[off + 3] = tVal;
+
+    const apx = px < 0 ? -px : px;
+    const apy = py < 0 ? -py : py;
+    const apz = pz < 0 ? -pz : pz;
+    const apt = tVal < 0 ? -tVal : tVal;
+    if (apx > m0) m0 = apx;
+    if (apy > m1) m1 = apy;
+    if (apz > m2) m2 = apz;
+    if (apt > m3) m3 = apt;
+    if (px < min0) min0 = px;
+    if (px > max0) max0 = px;
+    if (py < min1) min1 = py;
+    if (py > max1) max1 = py;
+    if (pz < min2) min2 = pz;
+    if (pz > max2) max2 = pz;
+    if (tVal < min3) min3 = tVal;
+    if (tVal > max3) max3 = tVal;
+  }
+
+  if (bounds) {
+    if (m0 > bounds.maxAbs[0]) bounds.maxAbs[0] = m0;
+    if (m1 > bounds.maxAbs[1]) bounds.maxAbs[1] = m1;
+    if (m2 > bounds.maxAbs[2]) bounds.maxAbs[2] = m2;
+    if (m3 > bounds.maxAbs[3]) bounds.maxAbs[3] = m3;
+    if (min0 < bounds.minY[0]) bounds.minY[0] = min0;
+    if (min1 < bounds.minY[1]) bounds.minY[1] = min1;
+    if (min2 < bounds.minY[2]) bounds.minY[2] = min2;
+    if (min3 < bounds.minY[3]) bounds.minY[3] = min3;
+    if (max0 > bounds.maxY[0]) bounds.maxY[0] = max0;
+    if (max1 > bounds.maxY[1]) bounds.maxY[1] = max1;
+    if (max2 > bounds.maxY[2]) bounds.maxY[2] = max2;
+    if (max3 > bounds.maxY[3]) bounds.maxY[3] = max3;
+  }
+}
+
+function createEmptyBounds4D(): GlobalBounds4D {
+  return {
+    maxAbs: [1e-6, 1e-6, 1e-6, 1e-6],
+    minY: [Infinity, Infinity, Infinity, Infinity],
+    maxY: [-Infinity, -Infinity, -Infinity, -Infinity],
+  };
+}
+
+/**
+ * Renders 6 orthogonal 2D projection canvases (`Edge 1–3`, `Front 1–3`) via direct pixel buffers.
  */
 export class SixViewsGridRenderer {
   private readonly canvases: HTMLCanvasElement[] = [];
   private readonly contexts: (CanvasRenderingContext2D | null)[] = [];
   private readonly viewTransforms: (ViewTransform | null)[] = [];
+  private readonly cachedImages: (ImageData | null)[] = [];
+  private readonly cachedPix32: (Uint32Array | null)[] = [];
+
+  // Mode 1: Fast cached 4D coordinates + 10-float observer basis (zero WASM buffer copy on rotation).
+  private useEmbedded4d = false;
+  private xyztA: Float32Array = new Float32Array(0);
+  private xyztB: Float32Array = new Float32Array(0);
+  private basisA: Float32Array = new Float32Array(10);
+  private basisB: Float32Array = new Float32Array(10);
+  private rotA: Float32Array = new Float32Array(0);
+  private rotB: Float32Array = new Float32Array(0);
+  private basisDirtyA = true;
+  private basisDirtyB = true;
+  private bounds4d: GlobalBounds4D = createEmptyBounds4D();
+
+  // Mode 2: Precomputed 6-block projection buffers (fallback / tests).
   private projA: Float32Array = new Float32Array(0);
   private projB: Float32Array = new Float32Array(0);
   private projIso: Float32Array = new Float32Array(0);
+
   private isoVisible = false;
   private selectionMask: Uint8Array | null = null;
   private isolateSelection = false;
@@ -100,6 +288,7 @@ export class SixViewsGridRenderer {
   private rulerIndices: [number | null, number | null] = [null, null];
   private morph = 0;
   private palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
+  private sceneDirty = true;
   private dragging = false;
   private movedSinceDown = false;
   private downClientX = 0;
@@ -129,6 +318,8 @@ export class SixViewsGridRenderer {
     this.canvases.length = 0;
     this.contexts.length = 0;
     this.viewTransforms.length = 0;
+    this.cachedImages.length = 0;
+    this.cachedPix32.length = 0;
 
     for (let i = 0; i < VIEW_COUNT; i += 1) {
       const card = document.createElement("figure");
@@ -153,7 +344,7 @@ export class SixViewsGridRenderer {
           this.selCurrX = sx;
           this.selCurrY = sy;
           canvas.setPointerCapture(e.pointerId);
-          this.render();
+          this.render(i);
           return;
         }
         this.dragging = true;
@@ -169,7 +360,7 @@ export class SixViewsGridRenderer {
           const rect = canvas.getBoundingClientRect();
           this.selCurrX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
           this.selCurrY = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
-          this.render();
+          this.render(i);
           return;
         }
         if (!this.dragging || !this.onDragDelta) {
@@ -226,7 +417,7 @@ export class SixViewsGridRenderer {
               });
             }
           }
-          this.render();
+          this.render(i);
         } else if (
           allowPick &&
           this.dragging &&
@@ -252,16 +443,20 @@ export class SixViewsGridRenderer {
       this.canvases.push(canvas);
       this.contexts.push(canvas.getContext("2d"));
       this.viewTransforms.push(null);
+      this.cachedImages.push(null);
+      this.cachedPix32.push(null);
     }
 
     this.resizeObserver?.disconnect();
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => {
+        this.sceneDirty = true;
         this.render();
       });
       this.resizeObserver.observe(root);
     }
 
+    this.sceneDirty = true;
     this.render();
   }
 
@@ -283,22 +478,52 @@ export class SixViewsGridRenderer {
   }
 
   setRulerIndices(indexA: number | null, indexB: number | null): void {
+    if (this.rulerIndices[0] === indexA && this.rulerIndices[1] === indexB) {
+      return;
+    }
     this.rulerIndices = [indexA, indexB];
+    // Reuses cached base ImageData without re-rasterizing 600k points.
     this.render();
+  }
+
+  private activePointCount(): number {
+    if (this.useEmbedded4d) {
+      return Math.floor(Math.min(this.xyztA.length, this.xyztB.length) / STRIDE_XYZT);
+    }
+    const floatsPerView = Math.floor(Math.min(this.projA.length, this.projB.length) / VIEW_COUNT);
+    return Math.floor(floatsPerView / STRIDE_XY);
+  }
+
+  private readViewPoint(
+    useB: boolean,
+    viewIdx: number,
+    objIdx: number,
+  ): [number, number] {
+    if (this.useEmbedded4d) {
+      const [ax, ay] = VIEW_AXIS_INDICES[viewIdx];
+      const buf = useB ? this.rotB : this.rotA;
+      const off = objIdx * STRIDE_XYZT;
+      return [buf[off + ax], buf[off + ay]];
+    }
+    const totalFloats = Math.min(this.projA.length, this.projB.length);
+    const floatsPerView = Math.floor(totalFloats / VIEW_COUNT);
+    const buf = useB ? this.projB : this.projA;
+    const pIdx = viewIdx * floatsPerView + objIdx * STRIDE_XY;
+    return [buf[pIdx], buf[pIdx + 1]];
   }
 
   private pickObjectInView(viewIdx: number, sx: number, sy: number): number | null {
     const tf = this.viewTransforms[viewIdx];
-    const totalFloats = Math.min(this.projA.length, this.projB.length);
-    const floatsPerView = Math.floor(totalFloats / VIEW_COUNT);
-    const pointsPerView = Math.floor(floatsPerView / STRIDE_XY);
+    const pointsPerView = this.activePointCount();
     if (!tf || pointsPerView <= 0) {
       return null;
     }
+    if (this.useEmbedded4d) {
+      this.ensureRotated4d();
+    }
     const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
-    const buf = alphaB > alphaA ? this.projB : this.projA;
-    const offset = viewIdx * floatsPerView;
-    const dpr = Math.max(1, Math.min(MAX_DEVICE_PIXEL_RATIO, window.devicePixelRatio || 1));
+    const useB = alphaB > alphaA;
+    const dpr = this.effectiveDpr(pointsPerView);
     const maxDistSq = (RULER_PICK_RADIUS_PX * dpr) ** 2;
     const isolated =
       this.isolateSelection && this.selectionMask !== null && this.selectionMask.length >= pointsPerView;
@@ -308,9 +533,9 @@ export class SixViewsGridRenderer {
       if (isolated && this.selectionMask?.[i] !== 1) {
         continue;
       }
-      const pIdx = offset + i * STRIDE_XY;
-      const px = tf.cx + buf[pIdx] * tf.scaleX;
-      const py = tf.cy - (buf[pIdx + 1] - tf.yCenter) * tf.scaleY;
+      const [vx, vy] = this.readViewPoint(useB, viewIdx, i);
+      const px = tf.cx + vx * tf.scaleX;
+      const py = tf.cy - (vy - tf.yCenter) * tf.scaleY;
       const d2 = (px - sx) ** 2 + (py - sy) ** 2;
       if (d2 <= bestDistSq) {
         bestDistSq = d2;
@@ -321,51 +546,151 @@ export class SixViewsGridRenderer {
   }
 
   setSelectionMask(mask: Uint8Array | null): void {
+    if (mask === this.selectionMask) {
+      return;
+    }
     this.selectionMask = mask;
+    this.sceneDirty = true;
     this.render();
   }
 
   setIsolateSelection(isolated: boolean): void {
+    if (this.isolateSelection === isolated) {
+      return;
+    }
     this.isolateSelection = isolated;
+    this.sceneDirty = true;
+    this.render();
+  }
+
+  setEmbedded4d(
+    xyztA: Float32Array,
+    xyztB: Float32Array,
+    basisA: Float32Array,
+    basisB: Float32Array,
+  ): void {
+    this.useEmbedded4d = true;
+    this.xyztA = xyztA;
+    this.xyztB = xyztB;
+    this.basisA.set(basisA.subarray(0, 10));
+    this.basisB.set(basisB.subarray(0, 10));
+    this.basisDirtyA = true;
+    this.basisDirtyB = true;
+    this.sceneDirty = true;
+    this.render();
+  }
+
+  setObserverBasis(basisA: Float32Array, basisB: Float32Array): void {
+    this.basisA.set(basisA.subarray(0, 10));
+    this.basisB.set(basisB.subarray(0, 10));
+    this.basisDirtyA = true;
+    this.basisDirtyB = true;
+    this.sceneDirty = true;
     this.render();
   }
 
   setProjections(projA: Float32Array, projB: Float32Array): void {
+    this.useEmbedded4d = false;
     this.projA = projA;
     this.projB = projB;
+    this.sceneDirty = true;
     this.render();
   }
 
   setIsotropicProjections(projIso: Float32Array): void {
     this.projIso = projIso;
+    this.sceneDirty = true;
     this.render();
   }
 
   setIsotropicVisible(visible: boolean): void {
+    if (this.isoVisible === visible) {
+      return;
+    }
     this.isoVisible = visible;
+    this.sceneDirty = true;
     this.render();
   }
 
   setMorphFactor(alpha: number): void {
-    this.morph = Math.max(0, Math.min(1, alpha));
+    const clamped = Math.max(0, Math.min(1, alpha));
+    if (this.morph === clamped) {
+      return;
+    }
+    this.morph = clamped;
+    this.sceneDirty = true;
     this.render();
   }
 
   setPalette(palette: DisplayPalette): void {
     this.palette = { ...palette };
+    this.sceneDirty = true;
     this.render();
   }
 
-  render(): void {
-    const totalFloats = Math.min(this.projA.length, this.projB.length);
-    const floatsPerView = Math.floor(totalFloats / VIEW_COUNT);
-    const pointsPerView = Math.floor(floatsPerView / STRIDE_XY);
+  private effectiveDpr(pointCount: number): number {
+    if (pointCount > HIGH_DENSITY_THRESHOLD) {
+      return HIGH_DENSITY_DPR;
+    }
+    return Math.max(1, Math.min(MAX_NORMAL_DPR, window.devicePixelRatio || 1));
+  }
+
+  private ensureRotated4d(): void {
+    if (!this.useEmbedded4d) {
+      return;
+    }
+    const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
+    const needB = alphaB > MIN_VISIBLE_ALPHA && this.xyztB !== this.xyztA;
+    if (this.basisDirtyA) {
+      if (this.rotA.length !== this.xyztA.length) {
+        this.rotA = new Float32Array(this.xyztA.length);
+      }
+      this.bounds4d = createEmptyBounds4D();
+      projectXyztToBasis(this.xyztA, this.basisA, this.rotA, this.bounds4d);
+      this.basisDirtyA = false;
+      if (!needB && this.xyztB === this.xyztA) {
+        this.rotB = this.rotA;
+        this.basisDirtyB = false;
+      }
+    }
+    if (needB && this.basisDirtyB) {
+      if (this.rotB === this.rotA || this.rotB.length !== this.xyztB.length) {
+        this.rotB = new Float32Array(this.xyztB.length);
+      }
+      projectXyztToBasis(this.xyztB, this.basisB, this.rotB, this.bounds4d);
+      this.basisDirtyB = false;
+    }
+  }
+
+  render(onlyViewIdx?: number): void {
+    const pointsPerView = this.activePointCount();
+    const dpr = this.effectiveDpr(pointsPerView);
     const isoFloatsPerView = this.isoVisible ? Math.floor(this.projIso.length / VIEW_COUNT) : 0;
     const isoPointsPerView = Math.floor(isoFloatsPerView / STRIDE_XY);
 
-    const dpr = Math.max(1, Math.min(MAX_DEVICE_PIXEL_RATIO, window.devicePixelRatio || 1));
+    if (this.sceneDirty && this.useEmbedded4d) {
+      this.ensureRotated4d();
+    }
 
-    for (let v = 0; v < VIEW_COUNT; v += 1) {
+    const [bgR, bgG, bgB] = hexToRgbBytes(this.palette.background);
+    const bgU32 = packRgbaU32(bgR, bgG, bgB, 255);
+    const axisU32 = compositeOverOpaqueU32(
+      AXIS_RGB[0],
+      AXIS_RGB[1],
+      AXIS_RGB[2],
+      AXIS_ALPHA,
+      bgR,
+      bgG,
+      bgB,
+    );
+    const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
+    const pointPx =
+      pointsPerView > HIGH_DENSITY_THRESHOLD ? 1 : Math.max(1, Math.round(POINT_SIZE_PX * dpr));
+
+    const vStart = onlyViewIdx ?? 0;
+    const vEnd = onlyViewIdx !== undefined ? onlyViewIdx + 1 : VIEW_COUNT;
+
+    for (let v = vStart; v < vEnd; v += 1) {
       const ctx = this.contexts[v];
       const canvas = this.canvases[v];
       if (!ctx || !canvas) {
@@ -379,263 +704,384 @@ export class SixViewsGridRenderer {
         if (canvas.width !== targetW || canvas.height !== targetH) {
           canvas.width = targetW;
           canvas.height = targetH;
+          this.sceneDirty = true;
         }
       }
 
       const w = canvas.width;
       const h = canvas.height;
-      ctx.fillStyle = this.palette.background;
-      ctx.fillRect(0, 0, w, h);
-
-      // Draw centered axes aligned to physical pixels.
-      const cx = Math.floor(w / 2) + 0.5;
-      const cy = Math.floor(h / 2) + 0.5;
-      ctx.strokeStyle = AXIS_COLOR;
-      ctx.lineWidth = Math.max(1, dpr);
-      ctx.beginPath();
-      ctx.moveTo(0, cy);
-      ctx.lineTo(w, cy);
-      ctx.moveTo(cx, 0);
-      ctx.lineTo(cx, h);
-      ctx.stroke();
-
-      if (pointsPerView <= 0 && isoPointsPerView <= 0) {
-        continue;
+      let img = this.cachedImages[v];
+      let pix = this.cachedPix32[v];
+      if (!img || !pix || img.width !== w || img.height !== h) {
+        img = ctx.createImageData(w, h);
+        pix = new Uint32Array(img.data.buffer);
+        this.cachedImages[v] = img;
+        this.cachedPix32[v] = pix;
+        this.sceneDirty = true;
       }
 
-      const offset = v * floatsPerView;
-      const isoOffset = v * isoFloatsPerView;
-      const isEdgeView = v < 3;
-      const mask = this.selectionMask;
-      const hasMask = mask !== null && mask.length >= pointsPerView && pointsPerView > 0;
-      const isolated = this.isolateSelection && hasMask;
+      const cx = Math.floor(w / 2);
+      const cy = Math.floor(h / 2);
 
-      let maxExtent = 1e-6;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      let maxAbsX = 1e-6;
-      const accumulateBounds = (
-        buf: Float32Array,
-        base: number,
-        count: number,
-        filterMask: Uint8Array | null,
-      ): number => {
-        let used = 0;
-        for (let i = 0; i < count; i += 1) {
-          if (filterMask && filterMask[i] !== 1) {
-            continue;
+      if (this.sceneDirty) {
+        pix.fill(bgU32);
+        // Bake centered 1px reference axes into pixel buffer before plotting points.
+        const rowOff = cy * w;
+        for (let px = 0; px < w; px += 1) {
+          pix[rowOff + px] = axisU32;
+        }
+        for (let py = 0; py < h; py += 1) {
+          pix[py * w + cx] = axisU32;
+        }
+
+        if (pointsPerView > 0 || isoPointsPerView > 0) {
+          const isEdgeView = v < 3;
+          const mask = this.selectionMask;
+          const hasMask = mask !== null && mask.length >= pointsPerView && pointsPerView > 0;
+          const isolated = this.isolateSelection && hasMask;
+          const [ax, ay] = VIEW_AXIS_INDICES[v];
+
+          let maxExtent = 1e-6;
+          let minY = Infinity;
+          let maxY = -Infinity;
+          let maxAbsX = 1e-6;
+
+          if (this.useEmbedded4d && !isolated) {
+            maxAbsX = this.bounds4d.maxAbs[ax];
+            minY = this.bounds4d.minY[ay];
+            maxY = this.bounds4d.maxY[ay];
+            maxExtent = Math.max(maxAbsX, this.bounds4d.maxAbs[ay]);
+          } else {
+            const totalFloats = Math.min(this.projA.length, this.projB.length);
+            const floatsPerView = Math.floor(totalFloats / VIEW_COUNT);
+            const projOffset = v * floatsPerView;
+            const accBounds = (buf: Float32Array, stride: number, base: number, count: number, fMask: Uint8Array | null): number => {
+              let used = 0;
+              for (let i = 0; i < count; i += 1) {
+                if (fMask && fMask[i] !== 1) continue;
+                const x = stride === STRIDE_XYZT ? buf[i * STRIDE_XYZT + ax] : buf[base + i * STRIDE_XY];
+                const y = stride === STRIDE_XYZT ? buf[i * STRIDE_XYZT + ay] : buf[base + i * STRIDE_XY + 1];
+                const axv = x < 0 ? -x : x;
+                const ayv = y < 0 ? -y : y;
+                if (axv > maxAbsX) maxAbsX = axv;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                if (axv > maxExtent) maxExtent = axv;
+                if (ayv > maxExtent) maxExtent = ayv;
+                used += 1;
+              }
+              return used;
+            };
+            if (this.useEmbedded4d) {
+              const usedA = accBounds(this.rotA, STRIDE_XYZT, 0, pointsPerView, mask);
+              if (alphaB > MIN_VISIBLE_ALPHA && this.rotB !== this.rotA) {
+                accBounds(this.rotB, STRIDE_XYZT, 0, pointsPerView, mask);
+              }
+              if (usedA === 0) {
+                maxAbsX = this.bounds4d.maxAbs[ax];
+                minY = this.bounds4d.minY[ay];
+                maxY = this.bounds4d.maxY[ay];
+                maxExtent = Math.max(maxAbsX, this.bounds4d.maxAbs[ay]);
+              }
+            } else {
+              const usedA = accBounds(this.projA, STRIDE_XY, projOffset, pointsPerView, isolated ? mask : null);
+              accBounds(this.projB, STRIDE_XY, projOffset, pointsPerView, isolated ? mask : null);
+              if (isolated && usedA === 0) {
+                accBounds(this.projA, STRIDE_XY, projOffset, pointsPerView, null);
+                accBounds(this.projB, STRIDE_XY, projOffset, pointsPerView, null);
+              }
+            }
           }
-          const idx = base + i * STRIDE_XY;
-          const x = buf[idx];
-          const y = buf[idx + 1];
-          if (Math.abs(x) > maxAbsX) maxAbsX = Math.abs(x);
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-          const abs = Math.max(Math.abs(x), Math.abs(y));
-          if (abs > maxExtent) maxExtent = abs;
-          used += 1;
-        }
-        return used;
-      };
-      const usedA = accumulateBounds(this.projA, offset, pointsPerView, isolated ? mask : null);
-      accumulateBounds(this.projB, offset, pointsPerView, isolated ? mask : null);
-      if (isolated && usedA === 0) {
-        accumulateBounds(this.projA, offset, pointsPerView, null);
-        accumulateBounds(this.projB, offset, pointsPerView, null);
-      }
-      if (this.isoVisible && isoPointsPerView > 0) {
-        accumulateBounds(this.projIso, isoOffset, isoPointsPerView, null);
-      }
 
-      // On Edge views (P/Q/R, T), auto-frame vertically around the curved sheet midpoint
-      // so realistic small curvatures (|Ω_k| ≈ 0.05) stay clearly visible instead of
-      // collapsing to the top/bottom edge around t = ±R₀.
-      const spanY = maxY - minY;
-      const useEdgeAutoFrame = isEdgeView && Number.isFinite(spanY) && spanY > 1e-3;
-      const scaleX = useEdgeAutoFrame
-        ? ((w / 2) * PLOT_PADDING_RATIO) / maxAbsX
-        : ((Math.min(w, h) / 2) * PLOT_PADDING_RATIO) / maxExtent;
-      const scaleY = useEdgeAutoFrame
-        ? ((h / 2) * PLOT_PADDING_RATIO) / (0.5 * spanY)
-        : scaleX;
-      const yCenter = useEdgeAutoFrame ? 0.5 * (minY + maxY) : 0;
-      const pointPx = Math.max(1, Math.round(POINT_SIZE_PX * dpr));
-      this.viewTransforms[v] = { cx, cy, yCenter, scaleX, scaleY };
+          if (this.isoVisible && isoPointsPerView > 0) {
+            const isoBase = v * isoFloatsPerView;
+            for (let i = 0; i < isoPointsPerView; i += 1) {
+              const x = this.projIso[isoBase + i * STRIDE_XY];
+              const y = this.projIso[isoBase + i * STRIDE_XY + 1];
+              const axv = x < 0 ? -x : x;
+              const ayv = y < 0 ? -y : y;
+              if (axv > maxAbsX) maxAbsX = axv;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+              if (axv > maxExtent) maxExtent = axv;
+              if (ayv > maxExtent) maxExtent = ayv;
+            }
+          }
 
-      if (this.isoVisible && isoPointsPerView > 0) {
-        this.plotBlock(
-          ctx,
-          this.projIso,
-          isoOffset,
-          isoPointsPerView,
-          cx,
-          cy,
-          yCenter,
-          scaleX,
-          scaleY,
-          pointPx,
-          ISOTROPIC_POINT_COLOR,
-        );
-      }
+          const spanY = maxY - minY;
+          const useEdgeAutoFrame = isEdgeView && Number.isFinite(spanY) && spanY > 1e-3;
+          const scaleX = useEdgeAutoFrame
+            ? ((w / 2) * PLOT_PADDING_RATIO) / maxAbsX
+            : ((Math.min(w, h) / 2) * PLOT_PADDING_RATIO) / maxExtent;
+          const scaleY = useEdgeAutoFrame
+            ? ((h / 2) * PLOT_PADDING_RATIO) / (0.5 * spanY)
+            : scaleX;
+          const yCenter = useEdgeAutoFrame ? 0.5 * (minY + maxY) : 0;
+          this.viewTransforms[v] = { cx: cx + 0.5, cy: cy + 0.5, yCenter, scaleX, scaleY };
 
-      const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
-      if (isolated && mask) {
-        if (alphaA > MIN_VISIBLE_ALPHA) {
-          ctx.fillStyle = hexToRgbaCss(this.palette.modelA, BASE_POINT_ALPHA * alphaA);
-          this.plotMaskedBlock(
-            ctx,
-            this.projA,
-            offset,
-            pointsPerView,
-            mask,
-            cx,
-            cy,
-            yCenter,
-            scaleX,
-            scaleY,
-            pointPx,
-          );
-        }
-        if (alphaB > MIN_VISIBLE_ALPHA) {
-          ctx.fillStyle = hexToRgbaCss(this.palette.modelB, BASE_POINT_ALPHA * alphaB);
-          this.plotMaskedBlock(
-            ctx,
-            this.projB,
-            offset,
-            pointsPerView,
-            mask,
-            cx,
-            cy,
-            yCenter,
-            scaleX,
-            scaleY,
-            pointPx,
-          );
-        }
-      } else {
-        if (alphaA > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
-          this.plotBlock(
-            ctx,
-            this.projA,
-            offset,
-            pointsPerView,
-            cx,
-            cy,
-            yCenter,
-            scaleX,
-            scaleY,
-            pointPx,
-            hexToRgbaCss(this.palette.modelA, BASE_POINT_ALPHA * alphaA),
-          );
-        }
-        if (alphaB > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
-          this.plotBlock(
-            ctx,
-            this.projB,
-            offset,
-            pointsPerView,
-            cx,
-            cy,
-            yCenter,
-            scaleX,
-            scaleY,
-            pointPx,
-            hexToRgbaCss(this.palette.modelB, BASE_POINT_ALPHA * alphaB),
-          );
-        }
+          const stride = this.useEmbedded4d ? STRIDE_XYZT : STRIDE_XY;
+          const dataOffsetX = this.useEmbedded4d ? ax : 0;
+          const dataOffsetY = this.useEmbedded4d ? ay : 1;
+          const projBase = this.useEmbedded4d
+            ? 0
+            : v * Math.floor(Math.min(this.projA.length, this.projB.length) / VIEW_COUNT);
+          const bufA = this.useEmbedded4d ? this.rotA : this.projA;
+          const bufB = this.useEmbedded4d ? this.rotB : this.projB;
 
-        // Highlight objects inside the active 4D hypercube across ALL 6 views simultaneously.
-        if (hasMask && mask) {
-          const hiPx = pointPx + SELECTED_POINT_SIZE_BONUS_PX;
-          ctx.fillStyle = hexToRgbaCss(this.palette.hypercube, SELECTION_POINT_ALPHA);
-          if (alphaA > MIN_VISIBLE_ALPHA) {
-            this.plotMaskedBlock(
-              ctx,
-              this.projA,
-              offset,
-              pointsPerView,
-              mask,
+          if (this.isoVisible && isoPointsPerView > 0) {
+            const isoColorU32 = compositeOverOpaqueU32(
+              ...hexToRgbBytes(ISOTROPIC_COLOR_HEX),
+              ISOTROPIC_POINT_ALPHA,
+              bgR,
+              bgG,
+              bgB,
+            );
+            this.rasterizePoints(
+              pix,
+              w,
+              h,
+              this.projIso,
+              STRIDE_XY,
+              v * isoFloatsPerView,
+              0,
+              1,
+              isoPointsPerView,
+              null,
               cx,
               cy,
               yCenter,
               scaleX,
               scaleY,
-              hiPx,
+              pointPx,
+              isoColorU32,
+              null,
             );
           }
-          if (alphaB > MIN_VISIBLE_ALPHA) {
-            this.plotMaskedBlock(
-              ctx,
-              this.projB,
-              offset,
+
+          const blendA = alphaA > MIN_VISIBLE_ALPHA && alphaB > MIN_VISIBLE_ALPHA;
+          const rgbaA = blendA ? blendColorParts(this.palette.modelA, BASE_POINT_ALPHA * alphaA) : null;
+          const solidA = compositeOverOpaqueU32(
+            ...hexToRgbBytes(this.palette.modelA),
+            BASE_POINT_ALPHA * alphaA,
+            bgR,
+            bgG,
+            bgB,
+          );
+          const rgbaB = blendA ? blendColorParts(this.palette.modelB, BASE_POINT_ALPHA * alphaB) : null;
+          const solidB = compositeOverOpaqueU32(
+            ...hexToRgbBytes(this.palette.modelB),
+            BASE_POINT_ALPHA * alphaB,
+            bgR,
+            bgG,
+            bgB,
+          );
+          const activeMask = isolated ? mask : null;
+
+          if (alphaA > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
+            this.rasterizePoints(
+              pix,
+              w,
+              h,
+              bufA,
+              stride,
+              projBase,
+              dataOffsetX,
+              dataOffsetY,
               pointsPerView,
-              mask,
+              activeMask,
               cx,
               cy,
               yCenter,
               scaleX,
               scaleY,
-              hiPx,
+              pointPx,
+              solidA,
+              rgbaA,
             );
+          }
+          if (alphaB > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
+            this.rasterizePoints(
+              pix,
+              w,
+              h,
+              bufB,
+              stride,
+              projBase,
+              dataOffsetX,
+              dataOffsetY,
+              pointsPerView,
+              activeMask,
+              cx,
+              cy,
+              yCenter,
+              scaleX,
+              scaleY,
+              pointPx,
+              solidB,
+              rgbaB,
+            );
+          }
+
+          if (!isolated && hasMask && mask) {
+            const hiPx = pointPx + SELECTED_POINT_SIZE_BONUS_PX;
+            const hiColor = compositeOverOpaqueU32(
+              ...hexToRgbBytes(this.palette.hypercube),
+              SELECTION_POINT_ALPHA,
+              bgR,
+              bgG,
+              bgB,
+            );
+            if (alphaA > MIN_VISIBLE_ALPHA) {
+              this.rasterizePoints(
+                pix,
+                w,
+                h,
+                bufA,
+                stride,
+                projBase,
+                dataOffsetX,
+                dataOffsetY,
+                pointsPerView,
+                mask,
+                cx,
+                cy,
+                yCenter,
+                scaleX,
+                scaleY,
+                hiPx,
+                hiColor,
+                null,
+              );
+            }
+            if (alphaB > MIN_VISIBLE_ALPHA) {
+              this.rasterizePoints(
+                pix,
+                w,
+                h,
+                bufB,
+                stride,
+                projBase,
+                dataOffsetX,
+                dataOffsetY,
+                pointsPerView,
+                mask,
+                cx,
+                cy,
+                yCenter,
+                scaleX,
+                scaleY,
+                hiPx,
+                hiColor,
+                null,
+              );
+            }
           }
         }
       }
 
-      // Draw geodesic ruler markers & connecting segment across all 6 views.
+      ctx.putImageData(img, 0, 0);
+
+      // Draw lightweight vector overlays (geodesic ruler & selection rubber-band).
+      const tf = this.viewTransforms[v];
       const [idxA, idxB] = this.rulerIndices;
-      if ((idxA !== null || idxB !== null) && pointsPerView > 0) {
-        const rulerBuf = alphaB > alphaA ? this.projB : this.projA;
-        this.drawRulerOverlay(
-          ctx,
-          rulerBuf,
-          offset,
-          pointsPerView,
-          idxA,
-          idxB,
-          cx,
-          cy,
-          yCenter,
-          scaleX,
-          scaleY,
-          dpr,
-        );
+      if (tf && (idxA !== null || idxB !== null) && pointsPerView > 0) {
+        this.drawRulerOverlay(ctx, v, pointsPerView, idxA, idxB, alphaB > alphaA, tf, dpr);
       }
 
-      // Draw interactive selection box preview while dragging.
       if (this.selectingViewIdx === v) {
         const x0 = Math.min(this.selStartX, this.selCurrX);
         const y0 = Math.min(this.selStartY, this.selCurrY);
         const rw = Math.abs(this.selCurrX - this.selStartX);
         const rh = Math.abs(this.selCurrY - this.selStartY);
-        ctx.fillStyle = hexToRgbaCss(this.palette.hypercube, SELECTION_FILL_ALPHA);
-        ctx.strokeStyle = hexToRgbaCss(this.palette.hypercube, SELECTION_STROKE_ALPHA);
+        const [hr, hg, hb] = hexToRgbBytes(this.palette.hypercube);
+        ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, ${SELECTION_FILL_ALPHA})`;
+        ctx.strokeStyle = `rgba(${hr}, ${hg}, ${hb}, ${SELECTION_STROKE_ALPHA})`;
         ctx.lineWidth = Math.max(1, dpr);
         ctx.fillRect(x0, y0, rw, rh);
         ctx.strokeRect(x0, y0, rw, rh);
+      }
+    }
+
+    if (onlyViewIdx === undefined) {
+      this.sceneDirty = false;
+    }
+  }
+
+  private rasterizePoints(
+    pix: Uint32Array,
+    w: number,
+    h: number,
+    buf: Float32Array,
+    stride: number,
+    base: number,
+    ax: number,
+    ay: number,
+    count: number,
+    mask: Uint8Array | null,
+    cx: number,
+    cy: number,
+    yCenter: number,
+    scaleX: number,
+    scaleY: number,
+    pointPx: number,
+    solidU32: number,
+    blendRgba: [number, number, number, number] | null,
+  ): void {
+    const blendMode = blendRgba !== null;
+    const br = blendRgba ? blendRgba[0] : 0;
+    const bg = blendRgba ? blendRgba[1] : 0;
+    const bb = blendRgba ? blendRgba[2] : 0;
+    const ba = blendRgba ? blendRgba[3] : 255;
+
+    if (pointPx <= 1) {
+      for (let i = 0; i < count; i += 1) {
+        if (mask && mask[i] !== 1) continue;
+        const off = base + i * stride;
+        const sx = (cx + buf[off + ax] * scaleX) | 0;
+        const sy = (cy - (buf[off + ay] - yCenter) * scaleY) | 0;
+        if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
+        const pIdx = sy * w + sx;
+        pix[pIdx] = blendMode ? blendOverExistingU32(pix[pIdx], br, bg, bb, ba) : solidU32;
+      }
+      return;
+    }
+
+    const half = pointPx >> 1;
+    for (let i = 0; i < count; i += 1) {
+      if (mask && mask[i] !== 1) continue;
+      const off = base + i * stride;
+      const sx0 = ((cx + buf[off + ax] * scaleX) | 0) - half;
+      const sy0 = ((cy - (buf[off + ay] - yCenter) * scaleY) | 0) - half;
+      for (let dy = 0; dy < pointPx; dy += 1) {
+        const py = sy0 + dy;
+        if (py < 0 || py >= h) continue;
+        const row = py * w;
+        for (let dx = 0; dx < pointPx; dx += 1) {
+          const px = sx0 + dx;
+          if (px < 0 || px >= w) continue;
+          const pIdx = row + px;
+          pix[pIdx] = blendMode ? blendOverExistingU32(pix[pIdx], br, bg, bb, ba) : solidU32;
+        }
       }
     }
   }
 
   private drawRulerOverlay(
     ctx: CanvasRenderingContext2D,
-    buffer: Float32Array,
-    offset: number,
+    viewIdx: number,
     pointsPerView: number,
     idxA: number | null,
     idxB: number | null,
-    cx: number,
-    cy: number,
-    yCenter: number,
-    scaleX: number,
-    scaleY: number,
+    useB: boolean,
+    tf: ViewTransform,
     dpr: number,
   ): void {
     const projectPoint = (index: number | null): [number, number] | null => {
       if (index === null || index < 0 || index >= pointsPerView) {
         return null;
       }
-      const pIdx = offset + index * STRIDE_XY;
-      return [cx + buffer[pIdx] * scaleX, cy - (buffer[pIdx + 1] - yCenter) * scaleY];
+      const [vx, vy] = this.readViewPoint(useB, viewIdx, index);
+      return [tf.cx + vx * tf.scaleX, tf.cy - (vy - tf.yCenter) * tf.scaleY];
     };
     const p1 = projectPoint(idxA);
     const p2 = projectPoint(idxB);
@@ -659,51 +1105,5 @@ export class SixViewsGridRenderer {
       ctx.stroke();
     }
     ctx.restore();
-  }
-
-  private plotBlock(
-    ctx: CanvasRenderingContext2D,
-    buffer: Float32Array,
-    offset: number,
-    count: number,
-    cx: number,
-    cy: number,
-    yCenter: number,
-    scaleX: number,
-    scaleY: number,
-    pointPx: number,
-    color: string,
-  ): void {
-    ctx.fillStyle = color;
-    for (let i = 0; i < count; i += 1) {
-      const idx = offset + i * STRIDE_XY;
-      const sx = cx + buffer[idx] * scaleX;
-      const sy = cy - (buffer[idx + 1] - yCenter) * scaleY;
-      ctx.fillRect(sx, sy, pointPx, pointPx);
-    }
-  }
-
-  private plotMaskedBlock(
-    ctx: CanvasRenderingContext2D,
-    buffer: Float32Array,
-    offset: number,
-    count: number,
-    mask: Uint8Array,
-    cx: number,
-    cy: number,
-    yCenter: number,
-    scaleX: number,
-    scaleY: number,
-    hiPx: number,
-  ): void {
-    for (let i = 0; i < count; i += 1) {
-      if (mask[i] !== 1) {
-        continue;
-      }
-      const idx = offset + i * STRIDE_XY;
-      const sx = cx + buffer[idx] * scaleX;
-      const sy = cy - (buffer[idx + 1] - yCenter) * scaleY;
-      ctx.fillRect(sx - 0.5, sy - 0.5, hiPx, hiPx);
-    }
   }
 }

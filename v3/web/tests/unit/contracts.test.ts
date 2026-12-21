@@ -13,6 +13,7 @@ import {
   type Projection3DMode,
 } from "../../src/renderer/index.js";
 import { DEFAULT_ISOTROPIC_PARAMS, type ModelSlot, type ParameterSpecDto } from "../../src/ui/index.js";
+import { SixViewsGridRenderer, projectXyztToBasis } from "../../src/renderer/sixViews.js";
 import type { DiagnosticCurveKind } from "../../src/ui/diagnosticsWindow.js";
 
 describe("Frontend contracts", () => {
@@ -208,5 +209,13 @@ describe("Frontend contracts", () => {
       formatErrorMessage({ key: "error.catalog.invalid_format", params: { detail: "votable_xml" } }),
     ).toBe("Format de catalogue invalide : votable_xml");
     expect(formatErrorMessage("error.wasm.no_catalog")).toBe("Aucun catalogue chargé en mémoire");
+
+    // 4D basis projection helper matches exact dot products and metric t sign.
+    const xyzt = new Float32Array([10, 20, 30, 50, -5, 0, 10, 25]);
+    const basis = new Float32Array([1, 0, 0, 0, 0, 1, 0, -1, 0, -1]);
+    const out = new Float32Array(8);
+    projectXyztToBasis(xyzt, basis, out);
+    expect(Array.from(out.slice(0, 4))).toEqual([10, 30, -20, -50]);
+    expect(typeof SixViewsGridRenderer).toBe("function");
   });
 });

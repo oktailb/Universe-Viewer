@@ -8,6 +8,7 @@ import type { Projection3DMode, ViewMode } from "../renderer/index.js";
 import { OmegaPlaneWidget, type Curve2DDto, type OmegaPlaneCurvesDto } from "./omegaPlane.js";
 
 export type ModelSlot = "A" | "B";
+export type ControlsTabId = "models" | "view" | "analysis";
 
 export interface IsotropicConeParams {
   enabled: boolean;
@@ -96,6 +97,7 @@ export interface UniverseUiController {
   setModelParameters(slot: ModelSlot, specs: ParameterSpecDto[]): void;
   syncParameterValues(slot: ModelSlot, values: Record<string, number>): void;
   setAbEnabled(enabled: boolean): void;
+  setActiveTab(tab: ControlsTabId): void;
   setIsolateSelection(isolated: boolean): void;
   setProjection3dVisible(visible: boolean): void;
   setProjection3dCurvedActive(curved: boolean): void;
@@ -161,6 +163,8 @@ export class DomUniverseUiController implements UniverseUiController {
   private selectionIsolateBox: HTMLInputElement | null = null;
   private selectionCenterBtn: HTMLButtonElement | null = null;
   private selectionClearBtn: HTMLButtonElement | null = null;
+  private readonly tabButtons = new Map<ControlsTabId, HTMLButtonElement>();
+  private readonly tabPanels = new Map<ControlsTabId, HTMLElement>();
   private readonly omegaPlane = new OmegaPlaneWidget();
   private readonly paramControls: Record<
     ModelSlot,
@@ -203,10 +207,43 @@ export class DomUniverseUiController implements UniverseUiController {
     this.catalogStatus = document.createElement("p");
     this.catalogStatus.dataset.testid = "catalog-status";
     this.catalogStatus.textContent = t("ui.catalog.empty");
-    fileGroup.append(fileLabel, fileInput, this.catalogStatus);
+    this.curvatureEl = document.createElement("p");
+    this.curvatureEl.className = "curvature-badge";
+    this.curvatureEl.dataset.testid = "curvature-badge";
+    fileGroup.append(fileLabel, fileInput, this.catalogStatus, this.curvatureEl);
 
-    const morphGroup = document.createElement("section");
-    morphGroup.className = "panel-group";
+    const tabBar = document.createElement("div");
+    tabBar.className = "controls-tabs";
+    tabBar.setAttribute("role", "tablist");
+    tabBar.dataset.testid = "controls-tabs";
+
+    this.tabButtons.clear();
+    this.tabPanels.clear();
+    const createTab = (id: ControlsTabId, labelKey: string): HTMLElement => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "controls-tab-btn";
+      btn.textContent = t(labelKey);
+      btn.setAttribute("role", "tab");
+      btn.dataset.testid = `tab-${id}`;
+      btn.addEventListener("click", () => this.setActiveTab(id));
+      tabBar.append(btn);
+
+      const panel = document.createElement("div");
+      panel.className = "controls-tabpanel";
+      panel.setAttribute("role", "tabpanel");
+      panel.dataset.testid = `panel-${id}`;
+      this.tabButtons.set(id, btn);
+      this.tabPanels.set(id, panel);
+      return panel;
+    };
+
+    const modelsPanel = createTab("models", "ui.tab.models");
+    const viewPanel = createTab("view", "ui.tab.view");
+    const analysisPanel = createTab("analysis", "ui.tab.analysis");
+
+    const viewGroup = document.createElement("section");
+    viewGroup.className = "panel-group";
     const viewModeLabel = document.createElement("label");
     viewModeLabel.textContent = t("ui.view.mode.label");
     const viewModeSelect = document.createElement("select");
@@ -255,6 +292,8 @@ export class DomUniverseUiController implements UniverseUiController {
     this.proj3dSelectEl = proj3dSelect;
     this.proj3dFlatHintEl = proj3dFlatHint;
 
+    const abGroup = document.createElement("section");
+    abGroup.className = "panel-group";
     const abRow = document.createElement("label");
     abRow.className = "checkbox-row";
     const abCheckbox = document.createElement("input");
@@ -293,6 +332,7 @@ export class DomUniverseUiController implements UniverseUiController {
     this.setComparisonReport(null);
     abControls.append(morphLabel, morphInput, this.meanDiffEl, this.maxDiffEl);
     this.abControlsEl = abControls;
+    abGroup.append(abRow, abControls);
 
     const isoParamsEl = document.createElement("div");
     isoParamsEl.className = "iso-params";
@@ -367,19 +407,7 @@ export class DomUniverseUiController implements UniverseUiController {
     isoText.textContent = t("ui.isotropic.toggle.label");
     isoRow.append(isoCheckbox, isoText);
 
-    this.curvatureEl = document.createElement("p");
-    this.curvatureEl.className = "curvature-badge";
-    this.curvatureEl.dataset.testid = "curvature-badge";
-    morphGroup.append(
-      viewModeLabel,
-      viewModeSelect,
-      proj3dWrap,
-      abRow,
-      abControls,
-      isoRow,
-      isoParamsEl,
-      this.curvatureEl,
-    );
+    viewGroup.append(viewModeLabel, viewModeSelect, proj3dWrap, isoRow, isoParamsEl);
 
     const frameGroup = this.createFrameSection();
     const selectionGroup = this.createSelectionSection();
@@ -392,14 +420,23 @@ export class DomUniverseUiController implements UniverseUiController {
     this.slotBParams = slotBGroup.params;
     this.slotBSection = slotBGroup.section;
 
-    root.append(
-      fileGroup,
-      morphGroup,
-      frameGroup,
-      selectionGroup,
-      slotAGroup.section,
-      slotBGroup.section,
-    );
+    modelsPanel.append(abGroup, slotAGroup.section, slotBGroup.section);
+    viewPanel.append(viewGroup, frameGroup);
+    analysisPanel.append(selectionGroup);
+
+    this.setActiveTab("models");
+    root.append(fileGroup, tabBar, modelsPanel, viewPanel, analysisPanel);
+  }
+
+  setActiveTab(tab: ControlsTabId): void {
+    for (const [id, btn] of this.tabButtons.entries()) {
+      const active = id === tab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+    for (const [id, panel] of this.tabPanels.entries()) {
+      panel.hidden = id !== tab;
+    }
   }
 
   private createSelectionSection(): HTMLElement {

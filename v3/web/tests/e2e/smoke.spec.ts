@@ -37,31 +37,37 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("catalog-file-input").setInputFiles(BURBRIDGE_PATH);
     await expect(page.getByTestId("catalog-status")).toContainText("7236");
 
-    // La projection 3D est désactivée sur espace plat puis activée dès que Ω_k != 0.
-    const proj3dSelect = page.getByTestId("projection-3d-select");
-    await expect(proj3dSelect).toBeDisabled();
-    await expect(page.getByTestId("projection-3d-flat-hint")).toBeVisible();
-
-    await page.getByTestId("param-input-A-Ok0").fill("-0.4");
-    await page.getByTestId("param-input-A-Ok0").dispatchEvent("change");
-    await expect(proj3dSelect).toBeEnabled();
-    await proj3dSelect.selectOption("stereographic");
-
-    // Cône isotrope & mode A/B.
-    await page.getByTestId("isotropic-toggle").check();
-    await expect(page.getByTestId("iso-params")).toBeVisible();
-
+    // Onglet Modèles : active A/B puis courbe Ω_k de A.
     await page.getByTestId("ab-toggle").check();
     await expect(page.getByTestId("model-select-B")).toBeVisible();
     await expect(page.getByTestId("ab-mean-diff")).toContainText("%");
     await expect(page.getByTestId("ab-max-diff")).toContainText("%");
 
-    // Bascule vers les 6 projections et sélection par hypercube 4D.
+    // Onglet Vue & Repère : projection 3D désactivée sur espace plat, puis activée si Ω_k != 0.
+    await page.getByTestId("tab-view").click();
+    const proj3dSelect = page.getByTestId("projection-3d-select");
+    await expect(proj3dSelect).toBeDisabled();
+    await expect(page.getByTestId("projection-3d-flat-hint")).toBeVisible();
+
+    await page.getByTestId("tab-models").click();
+    await page.getByTestId("param-input-A-Ok0").fill("-0.4");
+    await page.getByTestId("param-input-A-Ok0").dispatchEvent("change");
+
+    await page.getByTestId("tab-view").click();
+    await expect(proj3dSelect).toBeEnabled();
+    await proj3dSelect.selectOption("stereographic");
+
+    // Cône isotrope & bascule vers les 6 projections.
+    await page.getByTestId("isotropic-toggle").check();
+    await expect(page.getByTestId("iso-params")).toBeVisible();
+
     await page.getByTestId("view-mode-select").selectOption("six");
     await expect(page.getByTestId("six-views")).toBeVisible();
     const firstCanvas = page.getByTestId("six-views").locator("canvas").first();
     await expect(firstCanvas).toBeVisible();
 
+    // Onglet Sélection : hypercube 4D + mode isoler.
+    await page.getByTestId("tab-analysis").click();
     const isolateToggle = page.getByTestId("selection-isolate-toggle");
     await expect(isolateToggle).toBeDisabled();
 

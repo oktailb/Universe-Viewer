@@ -91,6 +91,9 @@ describe("Frontend contracts", () => {
       "ui.diagnostics.z_max",
       "ui.diagnostics.unavailable",
       "ui.selection.isolate",
+      "ui.tab.models",
+      "ui.tab.view",
+      "ui.tab.analysis",
     ];
     for (const key of requiredKeys) {
       const translated = t(key);

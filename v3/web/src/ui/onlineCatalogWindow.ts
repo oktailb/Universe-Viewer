@@ -119,6 +119,9 @@ export function mountOnlineCatalogWindow(
         status.dataset.state = "error";
         if (err instanceof OnlineCatalogError) {
           status.textContent = t(err.key, err.params);
+        } else if (typeof err === "object" && err !== null && "key" in err) {
+          const dto = err as { key: string; params?: Record<string, string | number> };
+          status.textContent = t(dto.key, dto.params);
         } else {
           status.textContent = t(err instanceof Error ? err.message : String(err));
         }

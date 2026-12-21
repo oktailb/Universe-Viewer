@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { activeLocale, t } from "../../src/i18n.js";
-import { inferCatalogFormat } from "../../src/main.js";
+import { formatErrorMessage, inferCatalogFormat } from "../../src/main.js";
 import { buildOnlineQuerySpec, DEFAULT_ONLINE_QUERY_PARAMS } from "../../src/onlineCatalogs.js";
 import {
   computeCrossfadeAlphas,
@@ -159,5 +159,9 @@ describe("Frontend contracts", () => {
     expect(gaia.requiresDevProxy).toBe(true);
     expect(gaia.url).toContain("/api/tap-proxy/gaia");
     expect(gaia.sql).toContain("gaiadr3.qso_candidates");
+    expect(
+      formatErrorMessage({ key: "error.catalog.invalid_format", params: { detail: "votable_xml" } }),
+    ).toBe("Format de catalogue invalide : votable_xml");
+    expect(formatErrorMessage("error.wasm.no_catalog")).toBe("Aucun catalogue chargé en mémoire");
   });
 });

@@ -201,9 +201,18 @@ export function inferCatalogFormat(filename: string): string {
   return FORMAT_ASCII;
 }
 
-/** Extracts an i18n error key or readable message from an arbitrary thrown value. */
-function formatErrorMessage(err: unknown): string {
-  return t(err instanceof Error ? err.message : String(err));
+/** Resolves a thrown WASM error (bare i18n key, `{ key, params }` DTO, or `Error`) into text. */
+export function formatErrorMessage(err: unknown): string {
+  if (typeof err === "object" && err !== null && "key" in err) {
+    const dto = err as { key: unknown; params?: Record<string, string | number> };
+    if (typeof dto.key === "string") {
+      return t(dto.key, dto.params);
+    }
+  }
+  if (err instanceof Error) {
+    return t(err.message);
+  }
+  return t(String(err));
 }
 
 /** Reads a catalog `File` into raw bytes, transparently decompressing `.gz` files in-browser. */

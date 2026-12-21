@@ -3,6 +3,7 @@ import { gzipSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
 
 const BURBRIDGE_PATH = path.resolve(process.cwd(), "../data/Burbridge-p.txt");
+const BURBRIDGE_XML_PATH = path.resolve(process.cwd(), "../data/Burbridge.xml");
 
 test.describe("Universe Viewer V3 — tests fonctionnels", () => {
   test("l'application démarre sans erreur console et monte le viewport", async ({ page }) => {
@@ -271,6 +272,31 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     await expect(page.getByTestId("online-status")).toContainText("2");
     await expect(page.getByTestId("catalog-status")).toContainText("2");
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("charge Burbridge.xml réel et affiche les détails d'erreur i18n sur fichier invalide", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+
+    await page.getByTestId("catalog-file-input").setInputFiles(BURBRIDGE_XML_PATH);
+    await expect(page.getByTestId("catalog-status")).toContainText("7237");
+
+    await page.getByTestId("catalog-file-input").setInputFiles({
+      name: "broken.xml",
+      mimeType: "application/xml",
+      buffer: Buffer.from("<NOT_A_VOTABLE/>", "utf-8"),
+    });
+    const status = page.getByTestId("wasm-status");
+    await expect(status).toHaveAttribute("data-state", "error");
+    await expect(status).toContainText("votable_xml");
+    await expect(status).not.toContainText("{detail}");
+
     expect(pageErrors).toEqual([]);
   });
 });

@@ -1,9 +1,9 @@
 [package]
 name = "uv-wasm"
 description = "WebAssembly bindings exposing uv-core to the Universe Viewer V3 web frontend"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -17,3 +17,8 @@ serde-wasm-bindgen.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 wasm-bindgen-test.workspace = true
+
+[package.metadata.wasm-pack.profile.release]
+# Rust >= 1.82 emits bulk-memory/sign-ext instructions rejected by wasm-pack's legacy wasm-opt.
+# `[profile.release]` in v3/Cargo.toml (opt-level = "s", lto = true, strip = "symbols") already optimizes the binary.
+wasm-opt = false

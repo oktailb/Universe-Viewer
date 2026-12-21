@@ -90,6 +90,7 @@ describe("Frontend contracts", () => {
       "ui.diagnostics.kind.integrand",
       "ui.diagnostics.z_max",
       "ui.diagnostics.unavailable",
+      "ui.selection.isolate",
     ];
     for (const key of requiredKeys) {
       const translated = t(key);

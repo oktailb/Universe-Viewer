@@ -236,8 +236,11 @@ export async function bootstrap(): Promise<void> {
     cubeFrameRad = null;
     lastSelection = null;
     selectionLockedMask = null;
+    renderer.setIsolateSelection(false);
+    sixViews.setIsolateSelection(false);
     renderer.setSelectionMask(null);
     sixViews.setSelectionMask(null);
+    ui?.setIsolateSelection(false);
     ui?.setSelectionSummary(null);
   };
 
@@ -263,6 +266,10 @@ export async function bootstrap(): Promise<void> {
     );
     lastSelection = summary;
     selectionLockedMask = new Uint8Array(summary.mask);
+    if (summary.selected_count === 0) {
+      renderer.setIsolateSelection(false);
+      sixViews.setIsolateSelection(false);
+    }
     renderer.setSelectionMask(selectionLockedMask);
     sixViews.setSelectionMask(selectionLockedMask);
     ui.setSelectionSummary(summary);
@@ -647,6 +654,10 @@ export async function bootstrap(): Promise<void> {
     },
     onSelectionModeToggle: (enabled: boolean) => {
       sixViews.setSelectMode(enabled);
+    },
+    onSelectionIsolateChange: (isolated: boolean) => {
+      renderer.setIsolateSelection(isolated);
+      sixViews.setIsolateSelection(isolated);
     },
     onSelectionCenter: () => {
       if (

@@ -90,6 +90,7 @@ export class SixViewsGridRenderer {
   private projIso: Float32Array = new Float32Array(0);
   private isoVisible = false;
   private selectionMask: Uint8Array | null = null;
+  private isolateSelection = false;
   private selectMode = false;
   private morph = 0;
   private palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
@@ -237,6 +238,11 @@ export class SixViewsGridRenderer {
     this.render();
   }
 
+  setIsolateSelection(isolated: boolean): void {
+    this.isolateSelection = isolated;
+    this.render();
+  }
+
   setProjections(projA: Float32Array, projB: Float32Array): void {
     this.projA = projA;
     this.projB = projB;
@@ -313,12 +319,25 @@ export class SixViewsGridRenderer {
       const offset = v * floatsPerView;
       const isoOffset = v * isoFloatsPerView;
       const isEdgeView = v < 3;
+      const mask = this.selectionMask;
+      const hasMask = mask !== null && mask.length >= pointsPerView && pointsPerView > 0;
+      const isolated = this.isolateSelection && hasMask;
+
       let maxExtent = 1e-6;
       let minY = Infinity;
       let maxY = -Infinity;
       let maxAbsX = 1e-6;
-      const accumulateBounds = (buf: Float32Array, base: number, count: number): void => {
+      const accumulateBounds = (
+        buf: Float32Array,
+        base: number,
+        count: number,
+        filterMask: Uint8Array | null,
+      ): number => {
+        let used = 0;
         for (let i = 0; i < count; i += 1) {
+          if (filterMask && filterMask[i] !== 1) {
+            continue;
+          }
           const idx = base + i * STRIDE_XY;
           const x = buf[idx];
           const y = buf[idx + 1];
@@ -327,12 +346,18 @@ export class SixViewsGridRenderer {
           if (y > maxY) maxY = y;
           const abs = Math.max(Math.abs(x), Math.abs(y));
           if (abs > maxExtent) maxExtent = abs;
+          used += 1;
         }
+        return used;
       };
-      accumulateBounds(this.projA, offset, pointsPerView);
-      accumulateBounds(this.projB, offset, pointsPerView);
+      const usedA = accumulateBounds(this.projA, offset, pointsPerView, isolated ? mask : null);
+      accumulateBounds(this.projB, offset, pointsPerView, isolated ? mask : null);
+      if (isolated && usedA === 0) {
+        accumulateBounds(this.projA, offset, pointsPerView, null);
+        accumulateBounds(this.projB, offset, pointsPerView, null);
+      }
       if (this.isoVisible && isoPointsPerView > 0) {
-        accumulateBounds(this.projIso, isoOffset, isoPointsPerView);
+        accumulateBounds(this.projIso, isoOffset, isoPointsPerView, null);
       }
 
       // On Edge views (P/Q/R, T), auto-frame vertically around the curved sheet midpoint
@@ -367,70 +392,105 @@ export class SixViewsGridRenderer {
       }
 
       const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
-      if (alphaA > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
-        this.plotBlock(
-          ctx,
-          this.projA,
-          offset,
-          pointsPerView,
-          cx,
-          cy,
-          yCenter,
-          scaleX,
-          scaleY,
-          pointPx,
-          hexToRgbaCss(this.palette.modelA, BASE_POINT_ALPHA * alphaA),
-        );
-      }
-      if (alphaB > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
-        this.plotBlock(
-          ctx,
-          this.projB,
-          offset,
-          pointsPerView,
-          cx,
-          cy,
-          yCenter,
-          scaleX,
-          scaleY,
-          pointPx,
-          hexToRgbaCss(this.palette.modelB, BASE_POINT_ALPHA * alphaB),
-        );
-      }
-
-      // Highlight objects inside the active 4D hypercube across ALL 6 views simultaneously.
-      if (this.selectionMask && this.selectionMask.length >= pointsPerView && pointsPerView > 0) {
-        const hiPx = pointPx + SELECTED_POINT_SIZE_BONUS_PX;
-        ctx.fillStyle = hexToRgbaCss(this.palette.hypercube, SELECTION_POINT_ALPHA);
+      if (isolated && mask) {
         if (alphaA > MIN_VISIBLE_ALPHA) {
+          ctx.fillStyle = hexToRgbaCss(this.palette.modelA, BASE_POINT_ALPHA * alphaA);
           this.plotMaskedBlock(
             ctx,
             this.projA,
             offset,
             pointsPerView,
-            this.selectionMask,
+            mask,
             cx,
             cy,
             yCenter,
             scaleX,
             scaleY,
-            hiPx,
+            pointPx,
           );
         }
         if (alphaB > MIN_VISIBLE_ALPHA) {
+          ctx.fillStyle = hexToRgbaCss(this.palette.modelB, BASE_POINT_ALPHA * alphaB);
           this.plotMaskedBlock(
             ctx,
             this.projB,
             offset,
             pointsPerView,
-            this.selectionMask,
+            mask,
             cx,
             cy,
             yCenter,
             scaleX,
             scaleY,
-            hiPx,
+            pointPx,
           );
+        }
+      } else {
+        if (alphaA > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
+          this.plotBlock(
+            ctx,
+            this.projA,
+            offset,
+            pointsPerView,
+            cx,
+            cy,
+            yCenter,
+            scaleX,
+            scaleY,
+            pointPx,
+            hexToRgbaCss(this.palette.modelA, BASE_POINT_ALPHA * alphaA),
+          );
+        }
+        if (alphaB > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
+          this.plotBlock(
+            ctx,
+            this.projB,
+            offset,
+            pointsPerView,
+            cx,
+            cy,
+            yCenter,
+            scaleX,
+            scaleY,
+            pointPx,
+            hexToRgbaCss(this.palette.modelB, BASE_POINT_ALPHA * alphaB),
+          );
+        }
+
+        // Highlight objects inside the active 4D hypercube across ALL 6 views simultaneously.
+        if (hasMask && mask) {
+          const hiPx = pointPx + SELECTED_POINT_SIZE_BONUS_PX;
+          ctx.fillStyle = hexToRgbaCss(this.palette.hypercube, SELECTION_POINT_ALPHA);
+          if (alphaA > MIN_VISIBLE_ALPHA) {
+            this.plotMaskedBlock(
+              ctx,
+              this.projA,
+              offset,
+              pointsPerView,
+              mask,
+              cx,
+              cy,
+              yCenter,
+              scaleX,
+              scaleY,
+              hiPx,
+            );
+          }
+          if (alphaB > MIN_VISIBLE_ALPHA) {
+            this.plotMaskedBlock(
+              ctx,
+              this.projB,
+              offset,
+              pointsPerView,
+              mask,
+              cx,
+              cy,
+              yCenter,
+              scaleX,
+              scaleY,
+              hiPx,
+            );
+          }
         }
       }
 

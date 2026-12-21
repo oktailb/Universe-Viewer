@@ -130,6 +130,7 @@
     "ui.diagnostics.unavailable": "Indisponible pour ce modèle",
     "ui.selection.title": "Sélection hypercube 4D",
     "ui.selection.mode": "Mode boîte de sélection (Alt + glisser)",
+    "ui.selection.isolate": "Isoler la sélection (masquer le reste)",
     "ui.selection.none": "Aucune sélection active.",
     "ui.selection.count": "{selected} / {total} objets sélectionnés",
     "ui.selection.z_range": "z ∈ [{zMin}, {zMax}] · Δz = {dz} · moy = {zMean}",

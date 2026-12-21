@@ -62,6 +62,9 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     const firstCanvas = page.getByTestId("six-views").locator("canvas").first();
     await expect(firstCanvas).toBeVisible();
 
+    const isolateToggle = page.getByTestId("selection-isolate-toggle");
+    await expect(isolateToggle).toBeDisabled();
+
     await page.getByTestId("selection-mode-toggle").check();
     const box = await firstCanvas.boundingBox();
     expect(box).not.toBeNull();
@@ -72,7 +75,13 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
       await page.mouse.up();
     }
     await expect(page.getByTestId("selection-count")).toContainText("/ 7236");
+    await expect(isolateToggle).toBeEnabled();
+    await isolateToggle.check();
+    await expect(isolateToggle).toBeChecked();
+
     await page.getByTestId("selection-clear-btn").click();
+    await expect(isolateToggle).not.toBeChecked();
+    await expect(isolateToggle).toBeDisabled();
     await expect(page.getByTestId("selection-clear-btn")).toBeDisabled();
 
     expect(pageErrors).toEqual([]);

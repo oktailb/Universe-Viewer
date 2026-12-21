@@ -85,6 +85,7 @@ export interface UiCallbacks {
   onFrameChange: (frame: ObserverFrameDeg) => void;
   onOmegaPlanePick: (om0: number, ode0: number) => void;
   onSelectionModeToggle: (enabled: boolean) => void;
+  onSelectionIsolateChange: (isolated: boolean) => void;
   onSelectionCenter: () => void;
   onSelectionClear: () => void;
 }
@@ -95,6 +96,7 @@ export interface UniverseUiController {
   setModelParameters(slot: ModelSlot, specs: ParameterSpecDto[]): void;
   syncParameterValues(slot: ModelSlot, values: Record<string, number>): void;
   setAbEnabled(enabled: boolean): void;
+  setIsolateSelection(isolated: boolean): void;
   setProjection3dVisible(visible: boolean): void;
   setProjection3dCurvedActive(curved: boolean): void;
   setOmegaPlaneCurves(curves: OmegaPlaneCurvesDto): void;
@@ -156,6 +158,7 @@ export class DomUniverseUiController implements UniverseUiController {
   private curvatureEl: HTMLElement | null = null;
   private selectionCountEl: HTMLElement | null = null;
   private selectionZEl: HTMLElement | null = null;
+  private selectionIsolateBox: HTMLInputElement | null = null;
   private selectionCenterBtn: HTMLButtonElement | null = null;
   private selectionClearBtn: HTMLButtonElement | null = null;
   private readonly omegaPlane = new OmegaPlaneWidget();
@@ -419,6 +422,20 @@ export class DomUniverseUiController implements UniverseUiController {
     modeText.textContent = t("ui.selection.mode");
     modeRow.append(modeBox, modeText);
 
+    const isolateRow = document.createElement("label");
+    isolateRow.className = "checkbox-row";
+    const isolateBox = document.createElement("input");
+    isolateBox.type = "checkbox";
+    isolateBox.disabled = true;
+    isolateBox.dataset.testid = "selection-isolate-toggle";
+    isolateBox.addEventListener("change", () => {
+      this.callbacks.onSelectionIsolateChange(isolateBox.checked);
+    });
+    const isolateText = document.createElement("span");
+    isolateText.textContent = t("ui.selection.isolate");
+    isolateRow.append(isolateBox, isolateText);
+    this.selectionIsolateBox = isolateBox;
+
     this.selectionCountEl = document.createElement("p");
     this.selectionCountEl.dataset.testid = "selection-count";
     this.selectionZEl = document.createElement("p");
@@ -448,8 +465,14 @@ export class DomUniverseUiController implements UniverseUiController {
     hint.textContent = t("ui.selection.hint");
 
     this.setSelectionSummary(null);
-    section.append(title, modeRow, this.selectionCountEl, this.selectionZEl, btnRow, hint);
+    section.append(title, modeRow, isolateRow, this.selectionCountEl, this.selectionZEl, btnRow, hint);
     return section;
+  }
+
+  setIsolateSelection(isolated: boolean): void {
+    if (this.selectionIsolateBox) {
+      this.selectionIsolateBox.checked = isolated;
+    }
   }
 
   setSelectionSummary(summary: SelectionSummaryDto | null): void {
@@ -459,9 +482,20 @@ export class DomUniverseUiController implements UniverseUiController {
     if (!summary) {
       this.selectionCountEl.textContent = t("ui.selection.none");
       this.selectionZEl.textContent = "";
+      if (this.selectionIsolateBox) {
+        this.selectionIsolateBox.checked = false;
+        this.selectionIsolateBox.disabled = true;
+      }
       if (this.selectionCenterBtn) this.selectionCenterBtn.disabled = true;
       if (this.selectionClearBtn) this.selectionClearBtn.disabled = true;
       return;
+    }
+    if (this.selectionIsolateBox) {
+      const hasSelected = summary.selected_count > 0;
+      this.selectionIsolateBox.disabled = !hasSelected;
+      if (!hasSelected) {
+        this.selectionIsolateBox.checked = false;
+      }
     }
     this.selectionCountEl.textContent = t("ui.selection.count", {
       selected: summary.selected_count,

@@ -144,6 +144,7 @@ export interface CosmographyRenderer {
   setIsotropicPositions(positions: Float32Array): void;
   setIsotropicVisible(visible: boolean): void;
   setSelectionMask(mask: Uint8Array | null): void;
+  setIsolateSelection(isolated: boolean): void;
   setObserverFrame(raRad: number, decRad: number, betaRad: number): void;
   setOnFrameDrag?(cb: FrameDragCallback | null): void;
   setViewMode(mode: ViewMode): void;
@@ -337,6 +338,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private posSelA: Float32Array = new Float32Array(0);
   private posSelB: Float32Array = new Float32Array(0);
   private selectionMask: Uint8Array | null = null;
+  private isolateSelection = false;
   private isoVisible = false;
   private viewMode: ViewMode = "morph";
   private morph = 0;
@@ -528,6 +530,11 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.render();
   }
 
+  setIsolateSelection(isolated: boolean): void {
+    this.isolateSelection = isolated;
+    this.render();
+  }
+
   setObserverFrame(raRad: number, decRad: number, betaRad: number): void {
     this.yaw = raRad;
     this.pitch = Math.max(-MAX_PITCH_RAD, Math.min(MAX_PITCH_RAD, decRad));
@@ -602,55 +609,68 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       gl.uniform1f(this.uPointSize, POINT_SIZE_PX * this.currentDpr);
     }
 
-    const countA = Math.floor(this.posA.length / POSITION_STRIDE);
-    if (alphaA > MIN_VISIBLE_ALPHA && countA > 0 && this.vaoA) {
-      gl.uniform4f(
-        this.uColor,
-        this.colorA[0],
-        this.colorA[1],
-        this.colorA[2],
-        BASE_POINT_ALPHA * alphaA,
-      );
-      gl.bindVertexArray(this.vaoA);
-      gl.drawArrays(gl.POINTS, 0, countA);
+    const isolated = this.isolateSelection && this.selectionMask !== null;
+
+    if (!isolated) {
+      const countA = Math.floor(this.posA.length / POSITION_STRIDE);
+      if (alphaA > MIN_VISIBLE_ALPHA && countA > 0 && this.vaoA) {
+        gl.uniform4f(
+          this.uColor,
+          this.colorA[0],
+          this.colorA[1],
+          this.colorA[2],
+          BASE_POINT_ALPHA * alphaA,
+        );
+        gl.bindVertexArray(this.vaoA);
+        gl.drawArrays(gl.POINTS, 0, countA);
+      }
+
+      const countB = Math.floor(this.posB.length / POSITION_STRIDE);
+      if (alphaB > MIN_VISIBLE_ALPHA && countB > 0 && this.vaoB) {
+        gl.uniform4f(
+          this.uColor,
+          this.colorB[0],
+          this.colorB[1],
+          this.colorB[2],
+          BASE_POINT_ALPHA * alphaB,
+        );
+        gl.bindVertexArray(this.vaoB);
+        gl.drawArrays(gl.POINTS, 0, countB);
+      }
     }
 
-    const countB = Math.floor(this.posB.length / POSITION_STRIDE);
-    if (alphaB > MIN_VISIBLE_ALPHA && countB > 0 && this.vaoB) {
-      gl.uniform4f(
-        this.uColor,
-        this.colorB[0],
-        this.colorB[1],
-        this.colorB[2],
-        BASE_POINT_ALPHA * alphaB,
-      );
-      gl.bindVertexArray(this.vaoB);
-      gl.drawArrays(gl.POINTS, 0, countB);
-    }
-
-    const drawSelected = (vao: WebGLVertexArrayObject | null, pos: Float32Array): void => {
+    const drawSelected = (
+      vao: WebGLVertexArrayObject | null,
+      pos: Float32Array,
+      rgb: readonly [number, number, number],
+      alpha: number,
+    ): void => {
       const selCount = Math.floor(pos.length / POSITION_STRIDE);
       if (selCount > 0 && vao) {
         gl.uniform1f(
           this.uPointSize,
-          (POINT_SIZE_PX + SELECTED_POINT_SIZE_BONUS_PX) * this.currentDpr,
+          (POINT_SIZE_PX + (isolated ? 0 : SELECTED_POINT_SIZE_BONUS_PX)) * this.currentDpr,
         );
-        gl.uniform4f(
-          this.uColor,
-          this.colorHypercube[0],
-          this.colorHypercube[1],
-          this.colorHypercube[2],
-          SELECTION_POINT_ALPHA,
-        );
+        gl.uniform4f(this.uColor, rgb[0], rgb[1], rgb[2], alpha);
         gl.bindVertexArray(vao);
         gl.drawArrays(gl.POINTS, 0, selCount);
       }
     };
     if (alphaA > MIN_VISIBLE_ALPHA) {
-      drawSelected(this.vaoSelA, this.posSelA);
+      drawSelected(
+        this.vaoSelA,
+        this.posSelA,
+        isolated ? this.colorA : this.colorHypercube,
+        isolated ? BASE_POINT_ALPHA * alphaA : SELECTION_POINT_ALPHA,
+      );
     }
     if (alphaB > MIN_VISIBLE_ALPHA) {
-      drawSelected(this.vaoSelB, this.posSelB);
+      drawSelected(
+        this.vaoSelB,
+        this.posSelB,
+        isolated ? this.colorB : this.colorHypercube,
+        isolated ? BASE_POINT_ALPHA * alphaB : SELECTION_POINT_ALPHA,
+      );
     }
     gl.bindVertexArray(null);
   }
@@ -695,16 +715,29 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       }
     };
 
+    const isolated = this.isolateSelection && this.selectionMask !== null;
     if (this.isoVisible) {
       plot(this.posIso, COLOR_ISOTROPIC, ISOTROPIC_POINT_ALPHA, 2.5);
     }
-    plot(this.posA, this.colorA, BASE_POINT_ALPHA * alphaA);
-    plot(this.posB, this.colorB, BASE_POINT_ALPHA * alphaB);
+    if (!isolated) {
+      plot(this.posA, this.colorA, BASE_POINT_ALPHA * alphaA);
+      plot(this.posB, this.colorB, BASE_POINT_ALPHA * alphaB);
+    }
     if (alphaA > MIN_VISIBLE_ALPHA) {
-      plot(this.posSelA, this.colorHypercube, SELECTION_POINT_ALPHA, 3);
+      plot(
+        this.posSelA,
+        isolated ? this.colorA : this.colorHypercube,
+        isolated ? BASE_POINT_ALPHA * alphaA : SELECTION_POINT_ALPHA,
+        isolated ? 2 : 3,
+      );
     }
     if (alphaB > MIN_VISIBLE_ALPHA) {
-      plot(this.posSelB, this.colorHypercube, SELECTION_POINT_ALPHA, 3);
+      plot(
+        this.posSelB,
+        isolated ? this.colorB : this.colorHypercube,
+        isolated ? BASE_POINT_ALPHA * alphaB : SELECTION_POINT_ALPHA,
+        isolated ? 2 : 3,
+      );
     }
   }
 

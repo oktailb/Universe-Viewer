@@ -549,4 +549,58 @@ fn session_loads_tsv_and_json_catalogs() {
         .unwrap();
     assert_eq!(count_json, 2);
     assert!((session.object_info_key(1).unwrap().redshift - 1.7).abs() < 1e-12);
+
+    // Binary FITS TABLE HDU loaded through load_catalog_bytes_key.
+    let mut fits = Vec::new();
+    let pad_hdr = |buf: &mut Vec<u8>, cards: &[&str]| {
+        for c in cards {
+            let mut raw = [b' '; 80];
+            let n = c.len().min(80);
+            raw[..n].copy_from_slice(&c.as_bytes()[..n]);
+            buf.extend_from_slice(&raw);
+        }
+        let mut end = [b' '; 80];
+        end[..3].copy_from_slice(b"END");
+        buf.extend_from_slice(&end);
+        while !buf.len().is_multiple_of(2880) {
+            buf.push(b' ');
+        }
+    };
+    pad_hdr(
+        &mut fits,
+        &[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    0",
+        ],
+    );
+    pad_hdr(
+        &mut fits,
+        &[
+            "XTENSION= 'BINTABLE'",
+            "BITPIX  =                    8",
+            "NAXIS   =                    2",
+            "NAXIS1  =                   16",
+            "NAXIS2  =                    1",
+            "PCOUNT  =                    0",
+            "GCOUNT  =                    1",
+            "TFIELDS =                    3",
+            "TTYPE1  = 'RA      '",
+            "TFORM1  = '1D      '",
+            "TTYPE2  = 'DEC     '",
+            "TFORM2  = '1E      '",
+            "TTYPE3  = 'Z       '",
+            "TFORM3  = '1E      '",
+        ],
+    );
+    fits.extend_from_slice(&45.0f64.to_be_bytes());
+    fits.extend_from_slice(&(-12.5f32).to_be_bytes());
+    fits.extend_from_slice(&0.85f32.to_be_bytes());
+    while !fits.len().is_multiple_of(2880) {
+        fits.push(0);
+    }
+
+    let count_fits = session.load_catalog_bytes_key(&fits, "fits").unwrap();
+    assert_eq!(count_fits, 1);
+    assert!((session.object_info_key(0).unwrap().ra_deg - 45.0).abs() < 1e-9);
 }

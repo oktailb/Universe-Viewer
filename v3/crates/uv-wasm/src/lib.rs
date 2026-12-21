@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
 use serde::Serialize;
-use uv_core::catalog::{Catalog, CatalogFormat, parse_catalog};
+use uv_core::catalog::{Catalog, CatalogFormat, parse_catalog, parse_fits_bytes};
 use uv_core::config::{CustomModelConfig, NumericsConfig};
 use uv_core::diagnostics::{
     ComparisonReport, Curve2D, OmegaPlaneCurves, RedshiftHistogram, compute_distance_curve,
@@ -46,6 +46,7 @@ const FORMAT_CSV: &str = "csv";
 const FORMAT_TSV: &str = "tsv";
 const FORMAT_VOTABLE: &str = "votable_xml";
 const FORMAT_JSON: &str = "json";
+const FORMAT_FITS: &str = "fits";
 
 /// Flat float32 components per embedded 3D point `(x, y, z)`.
 const STRIDE_XYZ: usize = 3;
@@ -560,6 +561,23 @@ impl UniverseSession {
         self.catalog = Some(catalog);
         self.invalidate_all_caches();
         Ok(count)
+    }
+
+    /// Parses and stores a binary or UTF-8 catalog buffer in session memory (native-testable core).
+    pub fn load_catalog_bytes_key(
+        &mut self,
+        bytes: &[u8],
+        format: &str,
+    ) -> Result<usize, &'static str> {
+        if format.trim().eq_ignore_ascii_case(FORMAT_FITS) {
+            let catalog = parse_fits_bytes(bytes).map_err(|err| err.i18n_key())?;
+            let count = catalog.objects.len();
+            self.catalog = Some(catalog);
+            self.invalidate_all_caches();
+            return Ok(count);
+        }
+        let raw = std::str::from_utf8(bytes).map_err(|_| "error.catalog.invalid_format")?;
+        self.load_catalog_key(raw, format)
     }
 
     /// Computes flat `[x, y, z, ...]` positions (Mpc, `f32`) for GPU upload (native-testable core).
@@ -1090,9 +1108,16 @@ impl UniverseSession {
             .map_err(JsValue::from_str)
     }
 
-    /// Loads a raw catalog (`"ascii_legacy"`, `"csv"`, or `"votable_xml"`) into WASM memory.
+    /// Loads a raw catalog (`"ascii_legacy"`, `"csv"`, `"tsv"`, `"json"`, or `"votable_xml"`)
+    /// into WASM memory.
     pub fn load_catalog(&mut self, raw: &str, format: &str) -> Result<usize, JsValue> {
         self.load_catalog_key(raw, format)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Loads a binary catalog buffer (`"fits"` or UTF-8 text formats) into WASM memory.
+    pub fn load_catalog_bytes(&mut self, bytes: &[u8], format: &str) -> Result<usize, JsValue> {
+        self.load_catalog_bytes_key(bytes, format)
             .map_err(JsValue::from_str)
     }
 

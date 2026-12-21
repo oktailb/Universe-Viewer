@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use uv_core::catalog::{CatalogFormat, parse_catalog};
+use uv_core::catalog::{CatalogFormat, parse_catalog, parse_fits_bytes};
 
 const SAMPLE_ASCII_COUNT: usize = 10;
 const SAMPLE_XML_COUNT: usize = 8;
@@ -347,6 +347,183 @@ fn parse_json_array_and_tap_json_formats() {
         parse_catalog("{not json", CatalogFormat::Json)
             .unwrap_err()
             .i18n_key(),
+        "error.catalog.invalid_format"
+    );
+}
+
+fn push_fits_header_cards(buf: &mut Vec<u8>, cards: &[&str]) {
+    for card in cards {
+        let mut raw = [b' '; 80];
+        let bytes = card.as_bytes();
+        let len = bytes.len().min(80);
+        raw[..len].copy_from_slice(&bytes[..len]);
+        buf.extend_from_slice(&raw);
+    }
+    let mut end_card = [b' '; 80];
+    end_card[..3].copy_from_slice(b"END");
+    buf.extend_from_slice(&end_card);
+    while !buf.len().is_multiple_of(2880) {
+        buf.push(b' ');
+    }
+}
+
+fn pad_fits_data_block(buf: &mut Vec<u8>) {
+    while !buf.len().is_multiple_of(2880) {
+        buf.push(0);
+    }
+}
+
+#[test]
+fn parse_fits_bintable_and_ascii_table_formats() {
+    // 1) Binary FITS table (BINTABLE) with Primary HDU + 2 rows (row 2 has NaN magnitude).
+    let mut fits_bin = Vec::new();
+    push_fits_header_cards(
+        &mut fits_bin,
+        &[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    0",
+        ],
+    );
+    push_fits_header_cards(
+        &mut fits_bin,
+        &[
+            "XTENSION= 'BINTABLE'",
+            "BITPIX  =                    8",
+            "NAXIS   =                    2",
+            "NAXIS1  =                   32",
+            "NAXIS2  =                    2",
+            "PCOUNT  =                    0",
+            "GCOUNT  =                    1",
+            "TFIELDS =                    5",
+            "TTYPE1  = 'TARGETID'",
+            "TFORM1  = '8A      '",
+            "TTYPE2  = 'RA      '",
+            "TFORM2  = '1D      '",
+            "TUNIT2  = 'deg     '",
+            "TTYPE3  = 'DEC     '",
+            "TFORM3  = '1D      '",
+            "TTYPE4  = 'ZSPEC   '",
+            "TFORM4  = '1E      '",
+            "TTYPE5  = 'RMAG    '",
+            "TFORM5  = '1E      '",
+        ],
+    );
+    // Row 1: DESI-01, RA=180.0, Dec=-45.0, z=1.25, rmag=19.4
+    fits_bin.extend_from_slice(b"DESI-01 ");
+    fits_bin.extend_from_slice(&CSV_TEST_RA_DEG.to_be_bytes());
+    fits_bin.extend_from_slice(&CSV_TEST_DEC_DEG.to_be_bytes());
+    fits_bin.extend_from_slice(&(CSV_TEST_Z as f32).to_be_bytes());
+    fits_bin.extend_from_slice(&(CSV_TEST_MAG as f32).to_be_bytes());
+    // Row 2: DESI-02, RA=90.0, Dec=30.0, z=0.5, rmag=NaN
+    fits_bin.extend_from_slice(b"DESI-02 ");
+    fits_bin.extend_from_slice(&90.0f64.to_be_bytes());
+    fits_bin.extend_from_slice(&30.0f64.to_be_bytes());
+    fits_bin.extend_from_slice(&0.5f32.to_be_bytes());
+    fits_bin.extend_from_slice(&f32::NAN.to_be_bytes());
+    pad_fits_data_block(&mut fits_bin);
+
+    let bin_cat = parse_fits_bytes(&fits_bin).unwrap();
+    assert_eq!(bin_cat.objects.len(), 2);
+    assert_eq!(bin_cat.objects[0].id.as_deref(), Some("DESI-01"));
+    assert!((bin_cat.objects[0].ra_rad - CSV_TEST_RA_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((bin_cat.objects[0].dec_rad - CSV_TEST_DEC_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((bin_cat.objects[0].redshift - CSV_TEST_Z).abs() < 1e-6);
+    assert!((bin_cat.objects[0].magnitude.unwrap() - CSV_TEST_MAG).abs() < 1e-5);
+    assert!(bin_cat.objects[1].magnitude.is_none());
+
+    // 2) Scaled integer + TUNIT='rad' override in BINTABLE.
+    let mut fits_scaled = Vec::new();
+    push_fits_header_cards(
+        &mut fits_scaled,
+        &[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    0",
+        ],
+    );
+    push_fits_header_cards(
+        &mut fits_scaled,
+        &[
+            "XTENSION= 'BINTABLE'",
+            "BITPIX  =                    8",
+            "NAXIS   =                    2",
+            "NAXIS1  =                   20",
+            "NAXIS2  =                    1",
+            "PCOUNT  =                    0",
+            "GCOUNT  =                    1",
+            "TFIELDS =                    4",
+            "TTYPE1  = 'SOURCE_ID'",
+            "TFORM1  = '1J      '",
+            "TTYPE2  = 'RA      '",
+            "TFORM2  = '1J      '",
+            "TUNIT2  = 'rad     '",
+            "TSCAL2  =             0.001",
+            "TZERO2  =               1.0",
+            "TTYPE3  = 'DEC     '",
+            "TFORM3  = '1E      '",
+            "TUNIT3  = 'rad     '",
+            "TTYPE4  = 'Z       '",
+            "TFORM4  = '1D      '",
+        ],
+    );
+    fits_scaled.extend_from_slice(&777i32.to_be_bytes());
+    fits_scaled.extend_from_slice(&500i32.to_be_bytes()); // 500 * 0.001 + 1.0 = 1.5 rad
+    fits_scaled.extend_from_slice(&(-0.25f32).to_be_bytes());
+    fits_scaled.extend_from_slice(&2.1f64.to_be_bytes());
+    pad_fits_data_block(&mut fits_scaled);
+
+    let scaled_cat = parse_fits_bytes(&fits_scaled).unwrap();
+    assert_eq!(scaled_cat.objects[0].id.as_deref(), Some("777"));
+    assert!((scaled_cat.objects[0].ra_rad - 1.5).abs() < 1e-12);
+    assert!((scaled_cat.objects[0].dec_rad + 0.25).abs() < 1e-6);
+
+    // 3) ASCII FITS table (XTENSION = 'TABLE').
+    let mut fits_ascii = Vec::new();
+    push_fits_header_cards(
+        &mut fits_ascii,
+        &[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    0",
+        ],
+    );
+    push_fits_header_cards(
+        &mut fits_ascii,
+        &[
+            "XTENSION= 'TABLE   '",
+            "BITPIX  =                    8",
+            "NAXIS   =                    2",
+            "NAXIS1  =                   40",
+            "NAXIS2  =                    1",
+            "PCOUNT  =                    0",
+            "GCOUNT  =                    1",
+            "TFIELDS =                    4",
+            "TTYPE1  = 'OBJID   '",
+            "TBCOL1  =                    1",
+            "TFORM1  = 'A8      '",
+            "TTYPE2  = 'RA      '",
+            "TBCOL2  =                    9",
+            "TFORM2  = 'F10.4   '",
+            "TTYPE3  = 'DEC     '",
+            "TBCOL3  =                   19",
+            "TFORM3  = 'F10.4   '",
+            "TTYPE4  = 'Z       '",
+            "TBCOL4  =                   29",
+            "TFORM4  = 'D12.4   '",
+        ],
+    );
+    fits_ascii.extend_from_slice(b"SDSS-9  180.0000  -45.0000   1.2500D+00 ");
+    pad_fits_data_block(&mut fits_ascii);
+
+    let ascii_cat = parse_fits_bytes(&fits_ascii).unwrap();
+    assert_eq!(ascii_cat.objects.len(), 1);
+    assert_eq!(ascii_cat.objects[0].id.as_deref(), Some("SDSS-9"));
+    assert!((ascii_cat.objects[0].ra_rad - CSV_TEST_RA_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((ascii_cat.objects[0].redshift - CSV_TEST_Z).abs() < ANGLE_CONV_EPS);
+
+    assert_eq!(
+        parse_fits_bytes(b"NOT_A_FITS_FILE").unwrap_err().i18n_key(),
         "error.catalog.invalid_format"
     );
 }

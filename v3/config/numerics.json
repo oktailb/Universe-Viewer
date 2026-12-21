@@ -5,6 +5,7 @@
     "max_depth": 20
   },
   "volume_table_steps": 512,
+  "distance_table_steps": 512,
   "flat_curvature_epsilon": 1e-12,
   "small_chi_taylor_threshold": 1e-2
 }

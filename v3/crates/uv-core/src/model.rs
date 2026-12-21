@@ -151,6 +151,67 @@ pub trait CosmologyModel: Send + Sync {
 
     /// Evaluates cosmological observables at redshift $z \ge 0$.
     fn observables_at(&self, z: f64) -> Result<Observables, ModelError>;
+
+    /// Evaluates only the radial comoving distance $D_C(z)$ (in Mpc).
+    ///
+    /// Models with expensive secondary integrals (e.g. lookback time) should override this
+    /// method to skip unused observables when evaluating distances over large catalogs.
+    fn comoving_distance_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
+        Ok(self.observables_at(z)?.comoving_distance_mpc)
+    }
+
+    /// Evaluates only the full-sky cumulative comoving volume $V_C(z)$ (in $\mathrm{Mpc}^3$).
+    fn comoving_volume_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
+        Ok(self.observables_at(z)?.comoving_volume_mpc3)
+    }
+
+    /// Embeds an object $(\alpha, \delta, z)$ using a precomputed radial comoving distance
+    /// `comoving_distance_mpc` (in Mpc), avoiding redundant distance integration.
+    fn embed_with_distance(
+        &self,
+        obj: &CatalogObject,
+        comoving_distance_mpc: f64,
+    ) -> Result<Vec4, ModelError> {
+        let _ = comoving_distance_mpc;
+        self.embed_object(obj)
+    }
+
+    /// Samples radial comoving distance $D_C(z)$ (in Mpc) at `steps + 1` uniform nodes
+    /// across $[z_{\min}, z_{\max}]$.
+    ///
+    /// Integral-based models should override this to accumulate sub-interval quadratures
+    /// in a single pass rather than re-integrating from $z = 0$ at every node.
+    fn tabulate_comoving_distance(
+        &self,
+        z_min: f64,
+        z_max: f64,
+        steps: usize,
+        _quadrature: crate::numerics::QuadratureConfig,
+    ) -> Result<Vec<f64>, ModelError> {
+        if steps == 0 {
+            return Err(ModelError::numerical("error.numerical.invalid_table_steps"));
+        }
+        if !z_min.is_finite() || !z_max.is_finite() || z_min < 0.0 || z_max < z_min {
+            return Err(ModelError::InvalidDomain);
+        }
+        let mut out = Vec::with_capacity(steps + 1);
+        let span = z_max - z_min;
+        for i in 0..=steps {
+            let z = if i == steps {
+                z_max
+            } else {
+                z_min + span * (i as f64 / steps as f64)
+            };
+            let d = self.comoving_distance_at(z)?.ok_or_else(|| {
+                ModelError::numerical_with(
+                    "error.diagnostics.missing_distance",
+                    vec![("model_id", self.id().to_string())],
+                )
+            })?;
+            out.push(d);
+        }
+        Ok(out)
+    }
 }
 
 /// Registry of available cosmological models (used for A/B comparison and UI discovery).

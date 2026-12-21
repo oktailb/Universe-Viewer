@@ -117,8 +117,7 @@ pub fn compute_distance_curve(
     samples: usize,
 ) -> Result<Curve2D, ModelError> {
     sample_curve(LABEL_DISTANCE_CURVE, z_max, samples, |z| {
-        let obs = model.observables_at(z)?;
-        obs.comoving_distance_mpc.ok_or_else(|| {
+        model.comoving_distance_at(z)?.ok_or_else(|| {
             ModelError::numerical_with(
                 "error.diagnostics.missing_distance",
                 vec![("model_id", model.id().to_string())],
@@ -147,6 +146,63 @@ pub fn compute_lookback_curve(
     })
 }
 
+/// Incremental accumulator for symmetric relative distance discrepancies.
+#[derive(Default)]
+struct DistanceDiffAccumulator {
+    compared_count: usize,
+    sum_rel_diff: f64,
+    max_rel_diff: f64,
+}
+
+impl DistanceDiffAccumulator {
+    fn push(&mut self, d_a: f64, d_b: f64) {
+        let denom = d_a.abs().max(d_b.abs());
+        if denom == 0.0 {
+            return;
+        }
+        let rel_diff = (d_a - d_b).abs() / denom;
+        self.sum_rel_diff += rel_diff;
+        self.max_rel_diff = self.max_rel_diff.max(rel_diff);
+        self.compared_count += 1;
+    }
+
+    fn finish(self, model_a_id: &str, model_b_id: &str, object_count: usize) -> ComparisonReport {
+        let (mean_relative_distance_diff, max_relative_distance_diff) = if self.compared_count == 0
+        {
+            (None, None)
+        } else {
+            (
+                Some(self.sum_rel_diff / self.compared_count as f64),
+                Some(self.max_rel_diff),
+            )
+        };
+        ComparisonReport {
+            model_a_id: model_a_id.to_string(),
+            model_b_id: model_b_id.to_string(),
+            object_count,
+            mean_relative_distance_diff,
+            max_relative_distance_diff,
+        }
+    }
+}
+
+/// Aggregates a [`ComparisonReport`] from an iterator of precomputed `(d_A, d_B)` pairs.
+pub fn summarize_distance_comparison<I>(
+    model_a_id: &str,
+    model_b_id: &str,
+    object_count: usize,
+    pairs: I,
+) -> ComparisonReport
+where
+    I: IntoIterator<Item = (f64, f64)>,
+{
+    let mut acc = DistanceDiffAccumulator::default();
+    for (d_a, d_b) in pairs {
+        acc.push(d_a, d_b);
+    }
+    acc.finish(model_a_id, model_b_id, object_count)
+}
+
 /// Quantitatively compares two models A and B on the same observed catalog using the
 /// symmetric relative distance discrepancy $\delta_i = |d_A - d_B| / \max(|d_A|, |d_B|)$.
 pub fn compare_models_ab(
@@ -154,56 +210,25 @@ pub fn compare_models_ab(
     model_a: &dyn CosmologyModel,
     model_b: &dyn CosmologyModel,
 ) -> Result<ComparisonReport, ModelError> {
-    let mut compared_count = 0usize;
-    let mut sum_rel_diff = 0.0;
-    let mut max_rel_diff = 0.0_f64;
+    let mut acc = DistanceDiffAccumulator::default();
 
     for obj in &catalog.objects {
-        let d_a = model_a
-            .observables_at(obj.redshift)?
-            .comoving_distance_mpc
-            .ok_or_else(|| {
-                ModelError::numerical_with(
-                    "error.diagnostics.missing_distance",
-                    vec![("model_id", model_a.id().to_string())],
-                )
-            })?;
-        let d_b = model_b
-            .observables_at(obj.redshift)?
-            .comoving_distance_mpc
-            .ok_or_else(|| {
-                ModelError::numerical_with(
-                    "error.diagnostics.missing_distance",
-                    vec![("model_id", model_b.id().to_string())],
-                )
-            })?;
-
-        let denom = d_a.abs().max(d_b.abs());
-        if denom == 0.0 {
-            continue;
-        }
-        let rel_diff = (d_a - d_b).abs() / denom;
-        sum_rel_diff += rel_diff;
-        max_rel_diff = max_rel_diff.max(rel_diff);
-        compared_count += 1;
+        let d_a = model_a.comoving_distance_at(obj.redshift)?.ok_or_else(|| {
+            ModelError::numerical_with(
+                "error.diagnostics.missing_distance",
+                vec![("model_id", model_a.id().to_string())],
+            )
+        })?;
+        let d_b = model_b.comoving_distance_at(obj.redshift)?.ok_or_else(|| {
+            ModelError::numerical_with(
+                "error.diagnostics.missing_distance",
+                vec![("model_id", model_b.id().to_string())],
+            )
+        })?;
+        acc.push(d_a, d_b);
     }
 
-    let (mean_relative_distance_diff, max_relative_distance_diff) = if compared_count == 0 {
-        (None, None)
-    } else {
-        (
-            Some(sum_rel_diff / compared_count as f64),
-            Some(max_rel_diff),
-        )
-    };
-
-    Ok(ComparisonReport {
-        model_a_id: model_a.id().to_string(),
-        model_b_id: model_b.id().to_string(),
-        object_count: catalog.objects.len(),
-        mean_relative_distance_diff,
-        max_relative_distance_diff,
-    })
+    Ok(acc.finish(model_a.id(), model_b.id(), catalog.objects.len()))
 }
 
 /// Collection of classic boundary curves on the dust+$\Lambda$ ($\Omega_r = 0$)

@@ -41,6 +41,7 @@ fn load_fr_catalog() -> I18nCatalog {
 fn embedded_configs_parse_and_validate() {
     let numerics = NumericsConfig::default_preset().expect("default numerics config must be valid");
     assert!(numerics.volume_table_steps >= 1);
+    assert!(numerics.distance_table_steps >= 1);
 
     let constants =
         PhysicalConstants::default_preset().expect("default physical constants must be valid");
@@ -106,6 +107,11 @@ fn invalid_configs_return_i18n_keys() {
 
     let mut cfg = NumericsConfig::default_preset().unwrap();
     cfg.volume_table_steps = 0;
+    let err = cfg.validate().unwrap_err();
+    assert_eq!(err.i18n_key(), "error.config.invalid_value");
+
+    let mut cfg = NumericsConfig::default_preset().unwrap();
+    cfg.distance_table_steps = 0;
     let err = cfg.validate().unwrap_err();
     assert_eq!(err.i18n_key(), "error.config.invalid_value");
 

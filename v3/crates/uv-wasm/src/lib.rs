@@ -3,21 +3,25 @@
 //! All errors exposed to JavaScript carry stable English i18n keys matching
 //! `v3/config/i18n/` rather than hardcoded user-facing prose.
 
+use std::cell::RefCell;
+
 use wasm_bindgen::prelude::*;
 
 use serde::Serialize;
 use uv_core::catalog::{Catalog, CatalogFormat, parse_catalog};
-use uv_core::config::CustomModelConfig;
+use uv_core::config::{CustomModelConfig, NumericsConfig};
 use uv_core::diagnostics::{
-    ComparisonReport, Curve2D, OmegaPlaneCurves, compare_models_ab, compute_distance_curve,
-    compute_omega_plane_curves,
+    ComparisonReport, Curve2D, OmegaPlaneCurves, compute_distance_curve,
+    compute_omega_plane_curves, summarize_distance_comparison,
 };
 use uv_core::geometry::{
     Hypercube4D, MetricSignature, ObserverFrame, ProjectionBasis, Vec4, ViewKind,
 };
-use uv_core::model::{CosmologyModel, ModelRegistry, ParameterSpec};
+use uv_core::model::{CosmologyModel, ModelError, ModelRegistry, ParameterSpec};
 use uv_core::models::custom::CustomEquationModel;
-use uv_core::numerics::{IsotropicConeConfig, generate_isotropic_catalog};
+use uv_core::numerics::{
+    DistanceTable, IsotropicConeConfig, generate_isotropic_catalog_with_config,
+};
 use uv_core::sandbox::{EquationProgram, EquationSource};
 
 /// Slot identifier for model A in comparative A/B mode.
@@ -98,17 +102,156 @@ fn parse_format_key(format: &str) -> Result<CatalogFormat, &'static str> {
     }
 }
 
+/// Per-slot cached comoving distances and 4D embedded coordinates.
+#[derive(Debug, Default)]
+struct SlotCache {
+    distances_mpc: Option<Vec<f64>>,
+    embedded_4d: Option<Vec<Vec4>>,
+    distance_recomputes: usize,
+    embed_recomputes: usize,
+}
+
+impl SlotCache {
+    fn invalidate(&mut self) {
+        self.distances_mpc = None;
+        self.embedded_4d = None;
+    }
+}
+
 /// Cosmography session stored in WASM memory (loaded catalog plus A/B comparison models).
 #[wasm_bindgen]
 pub struct UniverseSession {
     registry: ModelRegistry,
+    numerics: NumericsConfig,
     slot_a_id: String,
     slot_b_id: String,
     catalog: Option<Catalog>,
     last_sandbox_config: Option<CustomModelConfig>,
+    cache_a: RefCell<SlotCache>,
+    cache_b: RefCell<SlotCache>,
 }
 
 impl UniverseSession {
+    fn slot_cache(&self, slot: &str) -> Result<&RefCell<SlotCache>, &'static str> {
+        match slot {
+            SLOT_A => Ok(&self.cache_a),
+            SLOT_B => Ok(&self.cache_b),
+            _ => Err(ERR_INVALID_SLOT),
+        }
+    }
+
+    fn invalidate_all_caches(&self) {
+        self.cache_a.borrow_mut().invalidate();
+        self.cache_b.borrow_mut().invalidate();
+    }
+
+    fn invalidate_slot_cache(&self, slot: &str) {
+        if let Ok(cache) = self.slot_cache(slot) {
+            cache.borrow_mut().invalidate();
+        }
+    }
+
+    fn invalidate_model_caches(&self, model_id: &str) {
+        if self.slot_a_id == model_id {
+            self.cache_a.borrow_mut().invalidate();
+        }
+        if self.slot_b_id == model_id {
+            self.cache_b.borrow_mut().invalidate();
+        }
+    }
+
+    /// Returns `(distance_recomputes, embed_recomputes)` counters for `slot` (native diagnostics).
+    pub fn slot_recompute_counts(&self, slot: &str) -> Result<(usize, usize), &'static str> {
+        let cache = self.slot_cache(slot)?.borrow();
+        Ok((cache.distance_recomputes, cache.embed_recomputes))
+    }
+
+    fn ensure_slot_distances(&self, slot: &str) -> Result<(), &'static str> {
+        if self.slot_cache(slot)?.borrow().distances_mpc.is_some() {
+            return Ok(());
+        }
+        let model = self.slot_model(slot)?;
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+
+        let mut distances = Vec::with_capacity(catalog.objects.len());
+        if !catalog.objects.is_empty() {
+            if catalog.objects.len() > self.numerics.distance_table_steps {
+                let mut z_min = f64::INFINITY;
+                let mut z_max = f64::NEG_INFINITY;
+                for obj in &catalog.objects {
+                    if !obj.redshift.is_finite() || obj.redshift < 0.0 {
+                        return Err(ModelError::OutOfRange {
+                            name: "z".to_string(),
+                            value: obj.redshift,
+                        }
+                        .i18n_key());
+                    }
+                    if obj.redshift < z_min {
+                        z_min = obj.redshift;
+                    }
+                    if obj.redshift > z_max {
+                        z_max = obj.redshift;
+                    }
+                }
+                let table = DistanceTable::build_with_config(model, z_min, z_max, &self.numerics)
+                    .map_err(|err| err.i18n_key())?;
+                for obj in &catalog.objects {
+                    distances.push(table.eval(obj.redshift).map_err(|err| err.i18n_key())?);
+                }
+            } else {
+                for obj in &catalog.objects {
+                    let d = model
+                        .comoving_distance_at(obj.redshift)
+                        .map_err(|err| err.i18n_key())?
+                        .ok_or("error.diagnostics.missing_distance")?;
+                    distances.push(d);
+                }
+            }
+        }
+
+        let mut cache = self.slot_cache(slot)?.borrow_mut();
+        cache.distances_mpc = Some(distances);
+        cache.distance_recomputes += 1;
+        Ok(())
+    }
+
+    fn with_slot_embedded<R>(
+        &self,
+        slot: &str,
+        f: impl FnOnce(&[Vec4]) -> R,
+    ) -> Result<R, &'static str> {
+        if self.slot_cache(slot)?.borrow().embedded_4d.is_none() {
+            self.ensure_slot_distances(slot)?;
+            let model = self.slot_model(slot)?;
+            let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+            let embedded = {
+                let cache = self.slot_cache(slot)?.borrow();
+                let distances = cache
+                    .distances_mpc
+                    .as_deref()
+                    .expect("distances populated above");
+                let mut pts = Vec::with_capacity(catalog.objects.len());
+                for (obj, &d_c) in catalog.objects.iter().zip(distances.iter()) {
+                    pts.push(
+                        model
+                            .embed_with_distance(obj, d_c)
+                            .map_err(|err| err.i18n_key())?,
+                    );
+                }
+                pts
+            };
+            let mut cache = self.slot_cache(slot)?.borrow_mut();
+            cache.embedded_4d = Some(embedded);
+            cache.embed_recomputes += 1;
+        }
+        let cache = self.slot_cache(slot)?.borrow();
+        let pts = cache
+            .embedded_4d
+            .as_deref()
+            .expect("embedded positions populated above");
+        Ok(f(pts))
+    }
+
     /// Resolves a slot label (`"A"` or `"B"`) to its currently bound model ID.
     pub fn slot_model_id(&self, slot: &str) -> Result<&str, &'static str> {
         match slot {
@@ -133,6 +276,7 @@ impl UniverseSession {
             SLOT_B => self.slot_b_id = model_id.to_string(),
             _ => return Err(ERR_INVALID_SLOT),
         }
+        self.invalidate_slot_cache(slot);
         Ok(())
     }
 
@@ -175,11 +319,13 @@ impl UniverseSession {
         self.last_sandbox_config = Some(model.to_config());
         let model_id = model.id().to_string();
         self.registry.register(Box::new(model));
+        self.invalidate_model_caches(&model_id);
         match slot {
             SLOT_A => self.slot_a_id = model_id,
             SLOT_B => self.slot_b_id = model_id,
             _ => return Err(ERR_INVALID_SLOT),
         }
+        self.invalidate_slot_cache(slot);
         Ok(())
     }
 
@@ -196,11 +342,13 @@ impl UniverseSession {
         self.last_sandbox_config = Some(model.to_config());
         let model_id = model.id().to_string();
         self.registry.register(Box::new(model));
+        self.invalidate_model_caches(&model_id);
         match slot {
             SLOT_A => self.slot_a_id = model_id,
             SLOT_B => self.slot_b_id = model_id,
             _ => return Err(ERR_INVALID_SLOT),
         }
+        self.invalidate_slot_cache(slot);
         Ok(())
     }
 
@@ -251,7 +399,9 @@ impl UniverseSession {
         let model = self.registry.get_mut(&id).ok_or(ERR_UNKNOWN_MODEL)?;
         model
             .set_parameter(param_id, value)
-            .map_err(|err| err.i18n_key())
+            .map_err(|err| err.i18n_key())?;
+        self.invalidate_model_caches(&id);
+        Ok(())
     }
 
     /// Parses and stores a catalog in session memory (native-testable core).
@@ -260,36 +410,35 @@ impl UniverseSession {
         let catalog = parse_catalog(raw, fmt).map_err(|err| err.i18n_key())?;
         let count = catalog.objects.len();
         self.catalog = Some(catalog);
+        self.invalidate_all_caches();
         Ok(count)
     }
 
     /// Computes flat `[x, y, z, ...]` positions (Mpc, `f32`) for GPU upload (native-testable core).
     pub fn compute_positions_xyz_key(&self, slot: &str) -> Result<Vec<f32>, &'static str> {
-        let model = self.slot_model(slot)?;
-        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
-        let mut out = Vec::with_capacity(catalog.objects.len() * STRIDE_XYZ);
-        for obj in &catalog.objects {
-            let p = model.embed_object(obj).map_err(|err| err.i18n_key())?;
-            out.push(p.x as f32);
-            out.push(p.y as f32);
-            out.push(p.z as f32);
-        }
-        Ok(out)
+        self.with_slot_embedded(slot, |embedded| {
+            let mut out = Vec::with_capacity(embedded.len() * STRIDE_XYZ);
+            for p in embedded {
+                out.push(p.x as f32);
+                out.push(p.y as f32);
+                out.push(p.z as f32);
+            }
+            out
+        })
     }
 
     /// Computes flat `[x, y, z, t, ...]` 4D embedding positions (Mpc, `f32`) (native-testable core).
     pub fn compute_positions_xyzt_key(&self, slot: &str) -> Result<Vec<f32>, &'static str> {
-        let model = self.slot_model(slot)?;
-        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
-        let mut out = Vec::with_capacity(catalog.objects.len() * STRIDE_XYZT);
-        for obj in &catalog.objects {
-            let p = model.embed_object(obj).map_err(|err| err.i18n_key())?;
-            out.push(p.x as f32);
-            out.push(p.y as f32);
-            out.push(p.z as f32);
-            out.push(p.t as f32);
-        }
-        Ok(out)
+        self.with_slot_embedded(slot, |embedded| {
+            let mut out = Vec::with_capacity(embedded.len() * STRIDE_XYZT);
+            for p in embedded {
+                out.push(p.x as f32);
+                out.push(p.y as f32);
+                out.push(p.z as f32);
+                out.push(p.t as f32);
+            }
+            out
+        })
     }
 
     /// Samples boundary curves on the $(\Omega_m, \Omega_\Lambda)$ plane (native-testable core).
@@ -303,10 +452,27 @@ impl UniverseSession {
 
     /// Computes an A/B comparison report between slot A and slot B (native-testable core).
     pub fn compare_ab_key(&self) -> Result<ComparisonReport, &'static str> {
-        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
-        let model_a = self.slot_model(SLOT_A)?;
-        let model_b = self.slot_model(SLOT_B)?;
-        compare_models_ab(catalog, model_a, model_b).map_err(|err| err.i18n_key())
+        let object_count = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?.objects.len();
+        let model_a_id = self.slot_model_id(SLOT_A)?;
+        let model_b_id = self.slot_model_id(SLOT_B)?;
+        self.ensure_slot_distances(SLOT_A)?;
+        self.ensure_slot_distances(SLOT_B)?;
+        let cache_a = self.cache_a.borrow();
+        let cache_b = self.cache_b.borrow();
+        let dist_a = cache_a
+            .distances_mpc
+            .as_deref()
+            .expect("slot A distances populated above");
+        let dist_b = cache_b
+            .distances_mpc
+            .as_deref()
+            .expect("slot B distances populated above");
+        Ok(summarize_distance_comparison(
+            model_a_id,
+            model_b_id,
+            object_count,
+            dist_a.iter().copied().zip(dist_b.iter().copied()),
+        ))
     }
 
     /// Samples the distance curve $d(z)$ for the model bound to `slot` (native-testable core).
@@ -327,7 +493,8 @@ impl UniverseSession {
         config: IsotropicConeConfig,
     ) -> Result<Vec<f32>, &'static str> {
         let model = self.slot_model(slot)?;
-        let objs = generate_isotropic_catalog(model, config).map_err(|err| err.i18n_key())?;
+        let objs = generate_isotropic_catalog_with_config(model, config, &self.numerics)
+            .map_err(|err| err.i18n_key())?;
         let mut out = Vec::with_capacity(objs.len() * STRIDE_XYZ);
         for obj in &objs {
             let p = model.embed_object(obj).map_err(|err| err.i18n_key())?;
@@ -350,9 +517,7 @@ impl UniverseSession {
         dec_rad: f64,
         beta_rad: f64,
     ) -> Result<Vec<f32>, &'static str> {
-        let model = self.slot_model(slot)?;
-        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
-        let signature = model.metric_signature();
+        let signature = self.slot_model(slot)?.metric_signature();
         let basis = ProjectionBasis::from_observer(
             ObserverFrame {
                 ra_rad,
@@ -362,21 +527,18 @@ impl UniverseSession {
             signature,
         );
 
-        let mut embedded = Vec::with_capacity(catalog.objects.len());
-        for obj in &catalog.objects {
-            embedded.push(model.embed_object(obj).map_err(|err| err.i18n_key())?);
-        }
-
-        let per_view_len = embedded.len() * STRIDE_XY;
-        let mut out = Vec::with_capacity(per_view_len * SIX_VIEWS.len());
-        for view in SIX_VIEWS {
-            for &point in &embedded {
-                let p2 = basis.project(point, view, signature);
-                out.push(p2.x as f32);
-                out.push(p2.y as f32);
+        self.with_slot_embedded(slot, |embedded| {
+            let per_view_len = embedded.len() * STRIDE_XY;
+            let mut out = Vec::with_capacity(per_view_len * SIX_VIEWS.len());
+            for view in SIX_VIEWS {
+                for &point in embedded {
+                    let p2 = basis.project(point, view, signature);
+                    out.push(p2.x as f32);
+                    out.push(p2.y as f32);
+                }
             }
-        }
-        Ok(out)
+            out
+        })
     }
 
     /// Evaluates a 4D [`Hypercube4D`] selection in the model's projected observer basis `(P, Q, R, T)`
@@ -400,9 +562,8 @@ impl UniverseSession {
         max_z: f64,
         max_t: f64,
     ) -> Result<SelectionSummary, &'static str> {
-        let model = self.slot_model(slot)?;
+        let signature = self.slot_model(slot)?.metric_signature();
         let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
-        let signature = model.metric_signature();
         let basis = ProjectionBasis::from_observer(
             ObserverFrame {
                 ra_rad,
@@ -426,75 +587,76 @@ impl UniverseSession {
             },
         };
 
-        let mut mask = Vec::with_capacity(catalog.objects.len());
-        let mut selected_count = 0usize;
-        let mut z_min = f64::INFINITY;
-        let mut z_max = f64::NEG_INFINITY;
-        let mut z_sum = 0.0;
-        let mut ux_sum = 0.0;
-        let mut uy_sum = 0.0;
-        let mut uz_sum = 0.0;
+        self.with_slot_embedded(slot, |embedded| {
+            let mut mask = Vec::with_capacity(catalog.objects.len());
+            let mut selected_count = 0usize;
+            let mut z_min = f64::INFINITY;
+            let mut z_max = f64::NEG_INFINITY;
+            let mut z_sum = 0.0;
+            let mut ux_sum = 0.0;
+            let mut uy_sum = 0.0;
+            let mut uz_sum = 0.0;
 
-        for obj in &catalog.objects {
-            let p = model.embed_object(obj).map_err(|err| err.i18n_key())?;
-            let coords = Vec4 {
-                x: p.dot(basis.p, signature),
-                y: p.dot(basis.q, signature),
-                z: p.dot(basis.r, signature),
-                t: p.dot(basis.t, signature),
-            };
-            if cube.contains(coords) {
-                mask.push(1);
-                selected_count += 1;
-                if obj.redshift < z_min {
-                    z_min = obj.redshift;
+            for (obj, &p) in catalog.objects.iter().zip(embedded.iter()) {
+                let coords = Vec4 {
+                    x: p.dot(basis.p, signature),
+                    y: p.dot(basis.q, signature),
+                    z: p.dot(basis.r, signature),
+                    t: p.dot(basis.t, signature),
+                };
+                if cube.contains(coords) {
+                    mask.push(1);
+                    selected_count += 1;
+                    if obj.redshift < z_min {
+                        z_min = obj.redshift;
+                    }
+                    if obj.redshift > z_max {
+                        z_max = obj.redshift;
+                    }
+                    z_sum += obj.redshift;
+                    let (sd, cd) = obj.dec_rad.sin_cos();
+                    let (sr, cr) = obj.ra_rad.sin_cos();
+                    ux_sum += cd * cr;
+                    uy_sum += cd * sr;
+                    uz_sum += sd;
+                } else {
+                    mask.push(0);
                 }
-                if obj.redshift > z_max {
-                    z_max = obj.redshift;
-                }
-                z_sum += obj.redshift;
-                let (sd, cd) = obj.dec_rad.sin_cos();
-                let (sr, cr) = obj.ra_rad.sin_cos();
-                ux_sum += cd * cr;
-                uy_sum += cd * sr;
-                uz_sum += sd;
-            } else {
-                mask.push(0);
             }
-        }
 
-        let (z_min_opt, z_max_opt, z_mean_opt, ra_opt, dec_opt) = if selected_count == 0 {
-            (None, None, None, None, None)
-        } else {
-            let norm = (ux_sum * ux_sum + uy_sum * uy_sum + uz_sum * uz_sum).sqrt();
-            let (ra_deg, dec_deg) = if norm > 0.0 {
-                let dec = (uz_sum / norm).clamp(-1.0, 1.0).asin().to_degrees();
-                let ra = uy_sum
-                    .atan2(ux_sum)
-                    .rem_euclid(std::f64::consts::TAU)
-                    .to_degrees();
-                (Some(ra), Some(dec))
+            let (z_min_opt, z_max_opt, z_mean_opt, ra_opt, dec_opt) = if selected_count == 0 {
+                (None, None, None, None, None)
             } else {
-                (None, None)
+                let norm = (ux_sum * ux_sum + uy_sum * uy_sum + uz_sum * uz_sum).sqrt();
+                let (ra_deg, dec_deg) = if norm > 0.0 {
+                    let dec = (uz_sum / norm).clamp(-1.0, 1.0).asin().to_degrees();
+                    let ra = uy_sum
+                        .atan2(ux_sum)
+                        .rem_euclid(std::f64::consts::TAU)
+                        .to_degrees();
+                    (Some(ra), Some(dec))
+                } else {
+                    (None, None)
+                };
+                (
+                    Some(z_min),
+                    Some(z_max),
+                    Some(z_sum / selected_count as f64),
+                    ra_deg,
+                    dec_deg,
+                )
             };
-            (
-                Some(z_min),
-                Some(z_max),
-                Some(z_sum / selected_count as f64),
-                ra_deg,
-                dec_deg,
-            )
-        };
 
-        Ok(SelectionSummary {
-            mask,
-            selected_count,
-            total_count: catalog.objects.len(),
-            z_min: z_min_opt,
-            z_max: z_max_opt,
-            z_mean: z_mean_opt,
-            centroid_ra_deg: ra_opt,
-            centroid_dec_deg: dec_opt,
+            SelectionSummary {
+                mask,
+                selected_count,
+                total_count: catalog.objects.len(),
+                z_min: z_min_opt,
+                z_max: z_max_opt,
+                z_mean: z_mean_opt,
+                centroid_ra_deg: ra_opt,
+                centroid_dec_deg: dec_opt,
+            }
         })
     }
 }
@@ -506,10 +668,14 @@ impl UniverseSession {
     pub fn new() -> Self {
         Self {
             registry: ModelRegistry::with_default_models(),
+            numerics: NumericsConfig::default_preset()
+                .expect("embedded v3/config/numerics.json must be valid"),
             slot_a_id: DEFAULT_MODEL_A_ID.to_string(),
             slot_b_id: DEFAULT_MODEL_B_ID.to_string(),
             catalog: None,
             last_sandbox_config: None,
+            cache_a: RefCell::new(SlotCache::default()),
+            cache_b: RefCell::new(SlotCache::default()),
         }
     }
 

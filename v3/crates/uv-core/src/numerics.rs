@@ -38,6 +38,30 @@ const UNIT_F64_MANTISSA_BITS: u32 = 53;
 /// Scaling factor $2^{-53}$ converting a 53-bit unsigned integer into $[0, 1)$.
 const UNIT_F64_SCALE: f64 = 1.0 / (1u64 << UNIT_F64_MANTISSA_BITS) as f64;
 
+/// Maximum slope multiplier relative to adjacent secants for Hyman monotonicity filtering.
+const HERMITE_SLOPE_SECANT_LIMIT: f64 = 3.0;
+/// Fourth-order 4-point endpoint stencil coefficients `(-11, 18, -9, 2) / 6`.
+const ENDPOINT_STENCIL_C0: f64 = -11.0;
+const ENDPOINT_STENCIL_C1: f64 = 18.0;
+const ENDPOINT_STENCIL_C2: f64 = -9.0;
+const ENDPOINT_STENCIL_C3: f64 = 2.0;
+const ONE_SIDED_STENCIL_DIVISOR: f64 = 6.0;
+/// Fourth-order 5-point endpoint stencil coefficients `(-25, 48, -36, 16, -3) / 12`.
+const FIVE_PT_END_C0: f64 = -25.0;
+const FIVE_PT_END_C1: f64 = 48.0;
+const FIVE_PT_END_C2: f64 = -36.0;
+const FIVE_PT_END_C3: f64 = 16.0;
+const FIVE_PT_END_C4: f64 = -3.0;
+/// Fourth-order 5-point near-endpoint stencil coefficients `(-3, -10, 18, -6, 1) / 12`.
+const FIVE_PT_NEAR_C0: f64 = -3.0;
+const FIVE_PT_NEAR_C1: f64 = -10.0;
+const FIVE_PT_NEAR_C2: f64 = 18.0;
+const FIVE_PT_NEAR_C3: f64 = -6.0;
+const FIVE_PT_NEAR_C4: f64 = 1.0;
+/// Fourth-order central stencil weight `8` and divisor `12` (`(f_{i-2} - 8 f_{i-1} + 8 f_{i+1} - f_{i+2}) / 12h`).
+const CENTRAL_STENCIL_INNER_WEIGHT: f64 = 8.0;
+const CENTRAL_STENCIL_DIVISOR: f64 = 12.0;
+
 /// Configuration options for 1D adaptive quadrature.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct QuadratureConfig {
@@ -235,6 +259,281 @@ impl SeededRng {
     }
 }
 
+/// Samples `scale * ∫₀^z f(z') dz'` on `steps + 1` uniform nodes over `[z_min, z_max]`
+/// in a single incremental pass, integrating each sub-interval once rather than from `0.0`.
+///
+/// Each sub-interval uses `abs_tol / steps` so the summed absolute error over all slices
+/// remains bounded by `quadrature.abs_tol`.
+pub fn tabulate_integral<F>(
+    f: F,
+    scale: f64,
+    z_min: f64,
+    z_max: f64,
+    steps: usize,
+    quadrature: QuadratureConfig,
+) -> Result<Vec<f64>, ModelError>
+where
+    F: Fn(f64) -> Result<f64, ModelError>,
+{
+    if steps == 0 {
+        return Err(ModelError::numerical("error.numerical.invalid_table_steps"));
+    }
+    if !z_min.is_finite() || !z_max.is_finite() || z_min < 0.0 || z_max < z_min {
+        return Err(ModelError::InvalidDomain);
+    }
+
+    let mut samples = Vec::with_capacity(steps + 1);
+    let mut acc = if z_min == 0.0 {
+        0.0
+    } else {
+        integrate(&f, 0.0, z_min, quadrature)?
+    };
+    samples.push(scale * acc);
+
+    let span = z_max - z_min;
+    if span == 0.0 {
+        for _ in 1..=steps {
+            samples.push(scale * acc);
+        }
+        return Ok(samples);
+    }
+
+    let slice_quad = QuadratureConfig {
+        abs_tol: (quadrature.abs_tol / steps as f64).max(f64::MIN_POSITIVE),
+        rel_tol: quadrature.rel_tol,
+        max_depth: quadrature.max_depth,
+    };
+
+    let mut prev_z = z_min;
+    for i in 1..=steps {
+        let curr_z = if i == steps {
+            z_max
+        } else {
+            z_min + span * (i as f64 / steps as f64)
+        };
+        acc += integrate(&f, prev_z, curr_z, slice_quad)?;
+        samples.push(scale * acc);
+        prev_z = curr_z;
+    }
+
+    Ok(samples)
+}
+
+/// Applies Hyman's monotonicity filter to a single endpoint slope `d` adjacent to `secant`.
+fn clamp_endpoint_slope(d: f64, secant: f64) -> f64 {
+    if secant == 0.0 || d * secant <= 0.0 {
+        0.0
+    } else if d.abs() > HERMITE_SLOPE_SECANT_LIMIT * secant.abs() {
+        HERMITE_SLOPE_SECANT_LIMIT * secant
+    } else {
+        d
+    }
+}
+
+/// Computes cubic Hermite slopes on a uniform grid with 4th-order stencils and Hyman
+/// monotonicity preservation across kinks or flat segments.
+fn compute_cubic_hermite_slopes(values: &[f64], step: f64) -> Vec<f64> {
+    let n = values.len();
+    if n < 2 || step == 0.0 {
+        return vec![0.0; n];
+    }
+    if n == 2 {
+        let s = (values[1] - values[0]) / step;
+        return vec![s, s];
+    }
+
+    let secant = |idx: usize| (values[idx + 1] - values[idx]) / step;
+    let mut slopes = vec![0.0; n];
+
+    if n == 3 {
+        let s0 = secant(0);
+        let s1 = secant(1);
+        slopes[0] = 0.5 * (3.0 * s0 - s1);
+        slopes[1] = 0.5 * (s0 + s1);
+        slopes[2] = 0.5 * (3.0 * s1 - s0);
+    } else if n == 4 {
+        slopes[0] = (ENDPOINT_STENCIL_C0 * values[0]
+            + ENDPOINT_STENCIL_C1 * values[1]
+            + ENDPOINT_STENCIL_C2 * values[2]
+            + ENDPOINT_STENCIL_C3 * values[3])
+            / (ONE_SIDED_STENCIL_DIVISOR * step);
+        slopes[1] = 0.5 * (secant(0) + secant(1));
+        slopes[2] = 0.5 * (secant(1) + secant(2));
+        slopes[3] = (-ENDPOINT_STENCIL_C3 * values[0]
+            - ENDPOINT_STENCIL_C2 * values[1]
+            - ENDPOINT_STENCIL_C1 * values[2]
+            - ENDPOINT_STENCIL_C0 * values[3])
+            / (ONE_SIDED_STENCIL_DIVISOR * step);
+    } else {
+        let denom = CENTRAL_STENCIL_DIVISOR * step;
+        slopes[0] = (FIVE_PT_END_C0 * values[0]
+            + FIVE_PT_END_C1 * values[1]
+            + FIVE_PT_END_C2 * values[2]
+            + FIVE_PT_END_C3 * values[3]
+            + FIVE_PT_END_C4 * values[4])
+            / denom;
+        slopes[1] = (FIVE_PT_NEAR_C0 * values[0]
+            + FIVE_PT_NEAR_C1 * values[1]
+            + FIVE_PT_NEAR_C2 * values[2]
+            + FIVE_PT_NEAR_C3 * values[3]
+            + FIVE_PT_NEAR_C4 * values[4])
+            / denom;
+        for i in 2..(n - 2) {
+            slopes[i] = (values[i - 2] - CENTRAL_STENCIL_INNER_WEIGHT * values[i - 1]
+                + CENTRAL_STENCIL_INNER_WEIGHT * values[i + 1]
+                - values[i + 2])
+                / denom;
+        }
+        slopes[n - 2] = (-FIVE_PT_NEAR_C4 * values[n - 5]
+            - FIVE_PT_NEAR_C3 * values[n - 4]
+            - FIVE_PT_NEAR_C2 * values[n - 3]
+            - FIVE_PT_NEAR_C1 * values[n - 2]
+            - FIVE_PT_NEAR_C0 * values[n - 1])
+            / denom;
+        slopes[n - 1] = (-FIVE_PT_END_C4 * values[n - 5]
+            - FIVE_PT_END_C3 * values[n - 4]
+            - FIVE_PT_END_C2 * values[n - 3]
+            - FIVE_PT_END_C1 * values[n - 2]
+            - FIVE_PT_END_C0 * values[n - 1])
+            / denom;
+    }
+
+    slopes[0] = clamp_endpoint_slope(slopes[0], secant(0));
+    slopes[n - 1] = clamp_endpoint_slope(slopes[n - 1], secant(n - 2));
+
+    for (i, slope) in slopes.iter_mut().enumerate().take(n - 1).skip(1) {
+        let s_left = secant(i - 1);
+        let s_right = secant(i);
+        if s_left == 0.0 || s_right == 0.0 {
+            *slope = 0.0;
+        } else if s_left * s_right > 0.0 {
+            let max_mag = HERMITE_SLOPE_SECANT_LIMIT * s_left.abs().min(s_right.abs());
+            if *slope * s_left <= 0.0 {
+                *slope = 0.0;
+            } else if slope.abs() > max_mag {
+                *slope = max_mag.copysign(s_left);
+            }
+        }
+    }
+
+    slopes
+}
+
+/// Uniform-grid 1D lookup table with $O(1)$ cubic Hermite interpolation for $D_C(z)$.
+///
+/// Built once over $[z_{\min}, z_{\max}]$ via [`CosmologyModel::tabulate_comoving_distance`]
+/// so large-catalog parameter updates evaluate in $O(1)$ per object instead of running
+/// $N$ adaptive quadratures.
+#[derive(Debug, Clone)]
+pub struct DistanceTable {
+    z_min: f64,
+    z_max: f64,
+    step: f64,
+    distances: Vec<f64>,
+    slopes: Vec<f64>,
+}
+
+impl DistanceTable {
+    /// Builds a [`DistanceTable`] over $[z_{\min}, z_{\max}]$ using default `v3/config/numerics.json`.
+    pub fn build(model: &dyn CosmologyModel, z_min: f64, z_max: f64) -> Result<Self, ModelError> {
+        let numerics = NumericsConfig::default_preset()?;
+        Self::build_with_config(model, z_min, z_max, &numerics)
+    }
+
+    /// Builds a [`DistanceTable`] over $[z_{\min}, z_{\max}]$ using an explicit [`NumericsConfig`].
+    pub fn build_with_config(
+        model: &dyn CosmologyModel,
+        z_min: f64,
+        z_max: f64,
+        numerics: &NumericsConfig,
+    ) -> Result<Self, ModelError> {
+        numerics.validate()?;
+        if !z_min.is_finite() || !z_max.is_finite() || z_min < 0.0 || z_max < z_min {
+            return Err(ModelError::InvalidDomain);
+        }
+
+        if z_max == z_min {
+            let d = model.comoving_distance_at(z_min)?.ok_or_else(|| {
+                ModelError::numerical_with(
+                    "error.diagnostics.missing_distance",
+                    vec![("model_id", model.id().to_string())],
+                )
+            })?;
+            if !d.is_finite() {
+                return Err(ModelError::numerical("error.numerical.non_finite"));
+            }
+            return Ok(Self {
+                z_min,
+                z_max,
+                step: 0.0,
+                distances: vec![d],
+                slopes: vec![0.0],
+            });
+        }
+
+        let steps = numerics.distance_table_steps;
+        let distances =
+            model.tabulate_comoving_distance(z_min, z_max, steps, numerics.quadrature)?;
+        if distances.len() != steps + 1 {
+            return Err(ModelError::numerical("error.numerical.invalid_table_steps"));
+        }
+        for &d in &distances {
+            if !d.is_finite() {
+                return Err(ModelError::numerical("error.numerical.non_finite"));
+            }
+        }
+        let step = (z_max - z_min) / steps as f64;
+        let slopes = compute_cubic_hermite_slopes(&distances, step);
+        Ok(Self {
+            z_min,
+            z_max,
+            step,
+            distances,
+            slopes,
+        })
+    }
+
+    /// Lower redshift bound of the tabulated domain.
+    pub fn z_min(&self) -> f64 {
+        self.z_min
+    }
+
+    /// Upper redshift bound of the tabulated domain.
+    pub fn z_max(&self) -> f64 {
+        self.z_max
+    }
+
+    /// Evaluates the interpolated comoving distance $D_C(z)$ (in Mpc) in $O(1)$ time.
+    pub fn eval(&self, z: f64) -> Result<f64, ModelError> {
+        if !z.is_finite() || z < self.z_min || z > self.z_max {
+            return Err(ModelError::OutOfRange {
+                name: "z".to_string(),
+                value: z,
+            });
+        }
+        if self.distances.len() == 1 || self.step == 0.0 || z == self.z_min {
+            return Ok(self.distances[0]);
+        }
+        if z == self.z_max {
+            return Ok(self.distances[self.distances.len() - 1]);
+        }
+
+        let pos = (z - self.z_min) / self.step;
+        let idx = (pos.floor() as usize).min(self.distances.len() - 2);
+        let t = (pos - idx as f64).clamp(0.0, 1.0);
+        let one_minus_t = 1.0 - t;
+        let t2 = t * t;
+        let h00 = (1.0 + 2.0 * t) * one_minus_t * one_minus_t;
+        let h10 = t * one_minus_t * one_minus_t;
+        let h01 = t2 * (3.0 - 2.0 * t);
+        let h11 = t2 * (t - 1.0);
+        Ok(h00 * self.distances[idx]
+            + h10 * self.step * self.slopes[idx]
+            + h01 * self.distances[idx + 1]
+            + h11 * self.step * self.slopes[idx + 1])
+    }
+}
+
 /// Monotone lookup table $(z_i, V_C(z_i))$ for fast inversion of cumulative comoving volume.
 #[derive(Debug, Clone)]
 struct VolumeTable {
@@ -265,8 +564,7 @@ impl VolumeTable {
             } else {
                 z_min + span * (i as f64 / steps as f64)
             };
-            let obs = model.observables_at(z)?;
-            let v = obs.comoving_volume_mpc3.ok_or_else(|| {
+            let v = model.comoving_volume_at(z)?.ok_or_else(|| {
                 ModelError::numerical_with(
                     "error.numerical.missing_comoving_volume",
                     vec![("model_id", model.id().to_string())],

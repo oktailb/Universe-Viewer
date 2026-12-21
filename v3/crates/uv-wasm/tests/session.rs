@@ -281,3 +281,119 @@ fn session_compiles_and_binds_sandbox_model() {
     let exported = session.export_sandbox_config_json_key().unwrap().unwrap();
     assert!(exported.contains("\"default_value\": 2.0"));
 }
+
+#[test]
+fn session_caches_4d_embeddings_and_invalidates_correctly() {
+    let mut session = UniverseSession::new();
+    session
+        .load_catalog_key("0.4 -0.2 1.2\n1.5 0.3 2.4\n", "ascii_legacy")
+        .unwrap();
+
+    assert_eq!(session.slot_recompute_counts("A").unwrap(), (0, 0));
+    assert_eq!(session.slot_recompute_counts("B").unwrap(), (0, 0));
+
+    // First XYZ query computes distances + 4D embeddings once.
+    let xyz_1 = session.compute_positions_xyz_key("A").unwrap();
+    assert_eq!(session.slot_recompute_counts("A").unwrap(), (1, 1));
+
+    // Subsequent XYZT, 6-views rotations, and hypercube selections reuse the cached Vec4 buffer.
+    let xyzt = session.compute_positions_xyzt_key("A").unwrap();
+    assert_eq!(xyzt.len(), 8);
+    let _six_1 = session
+        .compute_six_projections_xy_key("A", 0.2, -0.1, 0.3)
+        .unwrap();
+    let _six_2 = session
+        .compute_six_projections_xy_key("A", 1.1, 0.4, 0.9)
+        .unwrap();
+    let _sel = session
+        .select_hypercube_key(
+            "A", 0.2, -0.1, 0.3, -1e6, -1e6, -1e6, -1e6, 1e6, 1e6, 1e6, 1e6,
+        )
+        .unwrap();
+    assert_eq!(session.slot_recompute_counts("A").unwrap(), (1, 1));
+
+    // compare_ab_key reuses cached slot A distances and computes slot B distances once.
+    let _report_1 = session.compare_ab_key().unwrap();
+    assert_eq!(session.slot_recompute_counts("A").unwrap(), (1, 1));
+    assert_eq!(session.slot_recompute_counts("B").unwrap(), (1, 0));
+    let _report_2 = session.compare_ab_key().unwrap();
+    assert_eq!(session.slot_recompute_counts("A").unwrap(), (1, 1));
+    assert_eq!(session.slot_recompute_counts("B").unwrap(), (1, 0));
+
+    // Modifying a parameter invalidates the slot's cache and changes coordinates.
+    session.set_model_parameter_key("A", "H0", 80.0).unwrap();
+    let xyz_2 = session.compute_positions_xyz_key("A").unwrap();
+    assert_ne!(xyz_1, xyz_2);
+    assert_eq!(session.slot_recompute_counts("A").unwrap(), (2, 2));
+
+    // When both slots share the same model_id, mutating slot A invalidates slot B too.
+    session.set_slot_model_key("B", "flrw_lcdm").unwrap();
+    let _ = session.compute_positions_xyz_key("B").unwrap();
+    assert_eq!(session.slot_recompute_counts("B").unwrap(), (2, 1));
+    session.set_model_parameter_key("A", "Om0", 0.4).unwrap();
+    let _ = session.compute_positions_xyz_key("B").unwrap();
+    assert_eq!(session.slot_recompute_counts("B").unwrap(), (3, 2));
+
+    // Reloading a catalog invalidates all caches.
+    session
+        .load_catalog_key("0.4 -0.2 1.2\n", "ascii_legacy")
+        .unwrap();
+    let pos_after_reload = session.compute_positions_xyz_key("A").unwrap();
+    assert_eq!(pos_after_reload.len(), 3);
+    assert_eq!(session.slot_recompute_counts("A").unwrap(), (3, 3));
+}
+
+#[test]
+fn session_large_catalog_uses_distance_table_accurately() {
+    use std::fmt::Write;
+    use uv_core::catalog::CatalogObject;
+    use uv_core::model::CosmologyModel;
+    use uv_core::models::flrw::FlrwModel;
+
+    // 700 > distance_table_steps (512) triggers the DistanceTable batch path.
+    let count = 700usize;
+    let mut raw = String::new();
+    for i in 0..count {
+        let ra = 0.01 * (i % 100) as f64;
+        let dec = -0.5 + 0.01 * (i % 100) as f64;
+        let z = 0.05 + 3.45 * (i as f64 / (count - 1) as f64);
+        writeln!(&mut raw, "{ra:.6} {dec:.6} {z:.6}").unwrap();
+    }
+
+    let mut session = UniverseSession::new();
+    assert_eq!(
+        session.load_catalog_key(&raw, "ascii_legacy").unwrap(),
+        count
+    );
+    session.set_model_parameter_key("A", "Ok0", -0.2).unwrap();
+
+    let pos_wasm = session.compute_positions_xyzt_key("A").unwrap();
+    assert_eq!(pos_wasm.len(), count * STRIDE_XYZT);
+
+    let mut ref_flrw = FlrwModel::new_planck18();
+    ref_flrw.set_parameter("Ok0", -0.2).unwrap();
+    for i in [0usize, 17, 250, 511, 699] {
+        let ra = 0.01 * (i % 100) as f64;
+        let dec = -0.5 + 0.01 * (i % 100) as f64;
+        let z = 0.05 + 3.45 * (i as f64 / (count - 1) as f64);
+        let exact = ref_flrw
+            .embed_object(&CatalogObject {
+                id: None,
+                ra_rad: ra,
+                dec_rad: dec,
+                redshift: z,
+                magnitude: None,
+            })
+            .unwrap();
+        let base = i * STRIDE_XYZT;
+        let scale = exact.x.abs().max(exact.t.abs()).max(1.0) as f32;
+        assert!((pos_wasm[base] - exact.x as f32).abs() / scale < 1e-5);
+        assert!((pos_wasm[base + 1] - exact.y as f32).abs() / scale < 1e-5);
+        assert!((pos_wasm[base + 2] - exact.z as f32).abs() / scale < 1e-5);
+        assert!((pos_wasm[base + 3] - exact.t as f32).abs() / scale < 1e-5);
+    }
+
+    let report = session.compare_ab_key().unwrap();
+    assert_eq!(report.object_count, count);
+    assert!(report.mean_relative_distance_diff.unwrap() > 0.0);
+}

@@ -18,7 +18,7 @@ use crate::catalog::CatalogObject;
 use crate::config::{FlrwConfig, PhysicalConstants};
 use crate::geometry::{MetricSignature, Vec4};
 use crate::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
-use crate::numerics::{QuadratureConfig, integrate};
+use crate::numerics::{QuadratureConfig, integrate, tabulate_integral};
 
 /// Embedded default Planck18-like FLRW preset loaded from `v3/config/models/flrw_planck18.json`.
 pub const DEFAULT_FLRW_PLANCK18_JSON: &str =
@@ -379,6 +379,27 @@ impl CosmologyModel for FlrwModel {
             });
         }
         let d_c = self.comoving_distance_mpc(obj.redshift)?;
+        self.embed_with_distance(obj, d_c)
+    }
+
+    fn embed_with_distance(
+        &self,
+        obj: &CatalogObject,
+        comoving_distance_mpc: f64,
+    ) -> Result<Vec4, ModelError> {
+        if !obj.redshift.is_finite() || obj.redshift < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: "z".to_string(),
+                value: obj.redshift,
+            });
+        }
+        if !comoving_distance_mpc.is_finite() || comoving_distance_mpc < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: "d".to_string(),
+                value: comoving_distance_mpc,
+            });
+        }
+        let d_c = comoving_distance_mpc;
         let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
         let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
         let ux = cos_dec * cos_ra;
@@ -502,5 +523,46 @@ impl CosmologyModel for FlrwModel {
             lookback_time_gyr: Some(lookback),
             comoving_volume_mpc3: Some(v_c),
         })
+    }
+
+    fn comoving_distance_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
+        if !z.is_finite() || z < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: "z".to_string(),
+                value: z,
+            });
+        }
+        Ok(Some(self.comoving_distance_mpc(z)?))
+    }
+
+    fn comoving_volume_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
+        if !z.is_finite() || z < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: "z".to_string(),
+                value: z,
+            });
+        }
+        if z == 0.0 {
+            return Ok(Some(0.0));
+        }
+        let d_c = self.comoving_distance_mpc(z)?;
+        Ok(Some(self.comoving_volume_mpc3(d_c)))
+    }
+
+    fn tabulate_comoving_distance(
+        &self,
+        z_min: f64,
+        z_max: f64,
+        steps: usize,
+        quadrature: QuadratureConfig,
+    ) -> Result<Vec<f64>, ModelError> {
+        tabulate_integral(
+            |zp| Ok(1.0 / self.e_z(zp)?),
+            self.hubble_distance_mpc(),
+            z_min,
+            z_max,
+            steps,
+            quadrature,
+        )
     }
 }

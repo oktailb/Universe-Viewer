@@ -176,6 +176,27 @@ impl CosmologyModel for TiredLightModel {
             });
         }
         let d = self.distance_mpc(obj.redshift);
+        self.embed_with_distance(obj, d)
+    }
+
+    fn embed_with_distance(
+        &self,
+        obj: &CatalogObject,
+        comoving_distance_mpc: f64,
+    ) -> Result<Vec4, ModelError> {
+        if !obj.redshift.is_finite() || obj.redshift < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: "z".to_string(),
+                value: obj.redshift,
+            });
+        }
+        if !comoving_distance_mpc.is_finite() || comoving_distance_mpc < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: "d".to_string(),
+                value: comoving_distance_mpc,
+            });
+        }
+        let d = comoving_distance_mpc;
         let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
         let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
         Ok(Vec4 {
@@ -217,5 +238,28 @@ impl CosmologyModel for TiredLightModel {
             lookback_time_gyr: None,
             comoving_volume_mpc3: Some(volume),
         })
+    }
+
+    fn comoving_distance_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
+        if !z.is_finite() || z < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: "z".to_string(),
+                value: z,
+            });
+        }
+        Ok(Some(self.distance_mpc(z)))
+    }
+
+    fn comoving_volume_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
+        if !z.is_finite() || z < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: "z".to_string(),
+                value: z,
+            });
+        }
+        let d = self.distance_mpc(z);
+        Ok(Some(
+            EUCLIDEAN_SPHERE_VOLUME_FACTOR * std::f64::consts::PI * d.powi(3),
+        ))
     }
 }

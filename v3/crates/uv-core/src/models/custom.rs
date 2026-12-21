@@ -30,7 +30,7 @@ use crate::catalog::CatalogObject;
 use crate::config::{CustomModelConfig, NumericsConfig, PhysicalConstants};
 use crate::geometry::{MetricSignature, Vec4};
 use crate::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
-use crate::numerics::{QuadratureConfig, integrate};
+use crate::numerics::{QuadratureConfig, integrate, tabulate_integral};
 use crate::sandbox::{EquationProgram, EquationSource, SandboxError};
 
 /// Embedded Milne preset loaded from `v3/config/models/milne.json`.
@@ -508,6 +508,27 @@ impl CosmologyModel for CustomEquationModel {
             });
         }
         let (d_c, _) = self.comoving_distance_mpc(obj.redshift)?;
+        self.embed_with_distance(obj, d_c)
+    }
+
+    fn embed_with_distance(
+        &self,
+        obj: &CatalogObject,
+        comoving_distance_mpc: f64,
+    ) -> Result<Vec4, ModelError> {
+        if !obj.redshift.is_finite() || obj.redshift < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: VAR_REDSHIFT.to_string(),
+                value: obj.redshift,
+            });
+        }
+        if !comoving_distance_mpc.is_finite() || comoving_distance_mpc < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: VAR_DISTANCE.to_string(),
+                value: comoving_distance_mpc,
+            });
+        }
+        let d_c = comoving_distance_mpc;
         let mut point = if self.program.has_hubble() || self.program.has_distance() {
             let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
             let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
@@ -705,5 +726,79 @@ impl CosmologyModel for CustomEquationModel {
             lookback_time_gyr,
             comoving_volume_mpc3: Some(comoving_volume_mpc3),
         })
+    }
+
+    fn comoving_distance_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
+        if !z.is_finite() || z < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: VAR_REDSHIFT.to_string(),
+                value: z,
+            });
+        }
+        Ok(Some(self.comoving_distance_mpc(z)?.0))
+    }
+
+    fn comoving_volume_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
+        if !z.is_finite() || z < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: VAR_REDSHIFT.to_string(),
+                value: z,
+            });
+        }
+        let (d_c, _) = self.comoving_distance_mpc(z)?;
+        let obs_vars = self.eval_vars_with_distance(z, d_c);
+        let comoving_volume_mpc3 = match self
+            .program
+            .eval_comoving_volume(&obs_vars)
+            .map_err(map_sandbox_error)?
+        {
+            Some(v) => {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(ModelError::InvalidDomain);
+                }
+                v
+            }
+            None => self.comoving_volume_mpc3(d_c)?,
+        };
+        Ok(Some(comoving_volume_mpc3))
+    }
+
+    fn tabulate_comoving_distance(
+        &self,
+        z_min: f64,
+        z_max: f64,
+        steps: usize,
+        quadrature: QuadratureConfig,
+    ) -> Result<Vec<f64>, ModelError> {
+        if !self.program.has_distance() && self.program.has_hubble() {
+            return tabulate_integral(
+                |zp| {
+                    let e_z = self.eval_hubble(zp)?.ok_or(ModelError::InvalidDomain)?;
+                    Ok(1.0 / e_z)
+                },
+                self.hubble_distance_mpc()?,
+                z_min,
+                z_max,
+                steps,
+                quadrature,
+            );
+        }
+        if steps == 0 {
+            return Err(ModelError::numerical("error.numerical.invalid_table_steps"));
+        }
+        if !z_min.is_finite() || !z_max.is_finite() || z_min < 0.0 || z_max < z_min {
+            return Err(ModelError::InvalidDomain);
+        }
+        let mut out = Vec::with_capacity(steps + 1);
+        let span = z_max - z_min;
+        for i in 0..=steps {
+            let z = if i == steps {
+                z_max
+            } else {
+                z_min + span * (i as f64 / steps as f64)
+            };
+            out.push(self.comoving_distance_mpc(z)?.0);
+        }
+        Ok(out)
     }
 }

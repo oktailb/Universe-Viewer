@@ -3,11 +3,15 @@
 //! Retirez `#[ignore = ...]` au fur et à mesure de votre implémentation.
 
 use uv_core::catalog::CatalogObject;
+use uv_core::config::NumericsConfig;
 use uv_core::geometry::{MetricSignature, Vec4};
 use uv_core::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
+use uv_core::models::custom::CustomEquationModel;
 use uv_core::models::flrw::FlrwModel;
+use uv_core::models::tired_light::TiredLightModel;
 use uv_core::numerics::{
-    IsotropicConeConfig, QuadratureConfig, SeededRng, generate_isotropic_catalog, integrate,
+    DistanceTable, IsotropicConeConfig, QuadratureConfig, SeededRng, generate_isotropic_catalog,
+    integrate, tabulate_integral,
 };
 
 fn default_quad_config() -> QuadratureConfig {
@@ -277,4 +281,135 @@ fn isotropic_cone_stays_within_bounds_and_is_reproducible() {
         assert!(obj.redshift >= cfg.z_min && obj.redshift <= cfg.z_max);
         assert!(obj.dec_rad.abs() <= std::f64::consts::FRAC_PI_2);
     }
+}
+
+#[test]
+fn tabulate_integral_matches_direct_quadrature() {
+    let cfg = default_quad_config();
+    let samples = tabulate_integral(|x| Ok(1.0 / (1.0 + x)), 2.5, 0.2, 3.4, 32, cfg).unwrap();
+    assert_eq!(samples.len(), 33);
+    for (i, &actual) in samples.iter().enumerate() {
+        let x = 0.2 + (3.4 - 0.2) * (i as f64 / 32.0);
+        let expected = 2.5 * (1.0 + x).ln();
+        assert!(
+            (actual - expected).abs() < 1e-10,
+            "step {i}: actual={actual}, expected={expected}"
+        );
+    }
+
+    let flat_span = tabulate_integral(Ok, 3.0, 1.0, 1.0, 4, cfg).unwrap();
+    assert_eq!(flat_span.len(), 5);
+    assert!(flat_span.iter().all(|&v| (v - 1.5).abs() < 1e-12));
+
+    assert_eq!(
+        tabulate_integral(Ok, 1.0, 0.0, 1.0, 0, cfg)
+            .unwrap_err()
+            .i18n_key(),
+        "error.numerical.invalid_table_steps"
+    );
+    assert_eq!(
+        tabulate_integral(Ok, 1.0, 2.0, 1.0, 4, cfg)
+            .unwrap_err()
+            .i18n_key(),
+        "error.model.invalid_domain"
+    );
+}
+
+#[test]
+fn distance_table_matches_flrw_and_custom_models_to_high_precision() {
+    let mut curved_flrw = FlrwModel::new_planck18();
+    curved_flrw.set_parameter("Om0", 0.40).unwrap();
+    curved_flrw.set_parameter("Ode0", 0.85).unwrap();
+    curved_flrw.set_parameter("w0", -0.85).unwrap();
+    curved_flrw.set_parameter("wa", -0.4).unwrap();
+
+    let models: Vec<Box<dyn CosmologyModel>> = vec![
+        Box::new(FlrwModel::new_planck18()),
+        Box::new(curved_flrw),
+        Box::new(TiredLightModel::new()),
+        Box::new(CustomEquationModel::milne()),
+        Box::new(CustomEquationModel::einstein_de_sitter()),
+    ];
+
+    for model in &models {
+        let table = DistanceTable::build(model.as_ref(), 0.0, 5.0).unwrap();
+        assert_eq!(table.z_min(), 0.0);
+        assert_eq!(table.z_max(), 5.0);
+        assert_eq!(table.eval(0.0).unwrap(), 0.0);
+
+        for &z in &[0.005, 0.05, 0.37, 1.234, 2.75, 4.91, 5.0] {
+            let exact = model.comoving_distance_at(z).unwrap().unwrap();
+            let interp = table.eval(z).unwrap();
+            let rel_err = (interp - exact).abs() / exact.abs().max(1.0);
+            assert!(
+                rel_err < 1e-7,
+                "{} at z={z}: interp={interp}, exact={exact}, rel_err={rel_err:.3e}",
+                model.id()
+            );
+        }
+
+        // embed_with_distance matches embed_object identically when given exact D_C.
+        let obj = CatalogObject {
+            id: None,
+            ra_rad: 1.2,
+            dec_rad: -0.4,
+            redshift: 1.75,
+            magnitude: None,
+        };
+        let d_exact = model.comoving_distance_at(obj.redshift).unwrap().unwrap();
+        let p_direct = model.embed_object(&obj).unwrap();
+        let p_with_d = model.embed_with_distance(&obj, d_exact).unwrap();
+        assert!((p_direct.x - p_with_d.x).abs() < 1e-10);
+        assert!((p_direct.y - p_with_d.y).abs() < 1e-10);
+        assert!((p_direct.z - p_with_d.z).abs() < 1e-10);
+        assert!((p_direct.t - p_with_d.t).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn distance_table_handles_small_steps_degenerate_span_and_errors() {
+    let flrw = FlrwModel::new_planck18();
+    let mut numerics = NumericsConfig::default_preset().unwrap();
+
+    // Degenerate single-redshift domain z_min == z_max.
+    let single = DistanceTable::build_with_config(&flrw, 1.5, 1.5, &numerics).unwrap();
+    let exact_15 = flrw.comoving_distance_at(1.5).unwrap().unwrap();
+    assert!((single.eval(1.5).unwrap() - exact_15).abs() < 1e-12);
+    assert_eq!(
+        single.eval(1.6).unwrap_err().i18n_key(),
+        "error.model.out_of_range"
+    );
+    assert_eq!(
+        single.eval(f64::NAN).unwrap_err().i18n_key(),
+        "error.model.out_of_range"
+    );
+
+    // Small step counts (1, 2, 3) exercise all slope stencil branches cleanly.
+    for steps in [1usize, 2, 3] {
+        numerics.distance_table_steps = steps;
+        let tbl = DistanceTable::build_with_config(&flrw, 0.2, 2.0, &numerics).unwrap();
+        let mid = tbl.eval(1.1).unwrap();
+        assert!(mid.is_finite() && mid > 0.0);
+        assert!(
+            (tbl.eval(0.2).unwrap() - flrw.comoving_distance_at(0.2).unwrap().unwrap()).abs()
+                < 1e-9
+        );
+        assert!(
+            (tbl.eval(2.0).unwrap() - flrw.comoving_distance_at(2.0).unwrap().unwrap()).abs()
+                < 1e-9
+        );
+    }
+
+    assert_eq!(
+        DistanceTable::build(&flrw, -0.1, 1.0)
+            .unwrap_err()
+            .i18n_key(),
+        "error.model.invalid_domain"
+    );
+    assert_eq!(
+        DistanceTable::build(&flrw, 2.0, 1.0)
+            .unwrap_err()
+            .i18n_key(),
+        "error.model.invalid_domain"
+    );
 }

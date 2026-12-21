@@ -69,6 +69,8 @@ pub struct NumericsConfig {
     pub quadrature: QuadratureConfig,
     /// Number of uniform redshift intervals used to tabulate $V_C(z)$ (dimensionless, $\ge 1$).
     pub volume_table_steps: usize,
+    /// Number of uniform redshift intervals used to tabulate $D_C(z)$ for batch catalogs ($\ge 1$).
+    pub distance_table_steps: usize,
     /// Threshold $|\Omega_k| \le \epsilon_k$ below which spatial curvature is treated as flat.
     pub flat_curvature_epsilon: f64,
     /// Threshold $\chi < \chi_{\mathrm{eps}}$ below which Taylor series are used for $V_C(z)$.
@@ -99,6 +101,15 @@ impl NumericsConfig {
                 vec![
                     ("name", "volume_table_steps".to_string()),
                     ("value", self.volume_table_steps.to_string()),
+                ],
+            ));
+        }
+        if self.distance_table_steps == 0 {
+            return Err(ModelError::invalid_config(
+                "error.config.invalid_value",
+                vec![
+                    ("name", "distance_table_steps".to_string()),
+                    ("value", self.distance_table_steps.to_string()),
                 ],
             ));
         }

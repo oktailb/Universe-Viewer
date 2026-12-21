@@ -8,6 +8,13 @@ export default defineConfig({
     fs: {
       allow: [".."],
     },
+    proxy: {
+      "/api/tap-proxy/gaia": {
+        target: "https://gea.esac.esa.int",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/tap-proxy\/gaia/, "/tap-server/tap/sync"),
+      },
+    },
   },
   preview: {
     port: 4173,

@@ -243,4 +243,31 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("importe un catalogue SDSS DR17 en ligne sans compte (réponse HTTP simulée)", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.route("https://skyserver.sdss.org/**", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "text/csv; charset=utf-8",
+        body: "#Table1\nobjid,ra,dec,z\n1237651,180.1,0.2,1.12\n1237652,180.3,-0.4,1.87\n",
+      });
+    });
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+
+    await page.getByTestId("online-catalog-toggle").click();
+    await expect(page.getByTestId("online-catalog-window")).toBeVisible();
+    await page.getByTestId("online-limit-input").fill("25");
+    await page.getByTestId("online-fetch-btn").click();
+
+    await expect(page.getByTestId("online-status")).toContainText("2");
+    await expect(page.getByTestId("catalog-status")).toContainText("2");
+    expect(pageErrors).toEqual([]);
+  });
 });

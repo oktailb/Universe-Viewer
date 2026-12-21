@@ -93,6 +93,7 @@ export interface GeodesicMeasurementDto {
 
 export interface UiCallbacks {
   onCatalogFileSelected: (file: File) => void;
+  onOpenOnlineCatalog: () => void;
   onModelChange: (slot: ModelSlot, modelId: string) => void;
   onParameterChange: (slot: ModelSlot, paramId: string, value: number) => void;
   onMorphChange: (alpha: number) => void;
@@ -235,13 +236,21 @@ export class DomUniverseUiController implements UniverseUiController {
     dropHint.className = "drop-hint";
     dropHint.dataset.testid = "catalog-drop-hint";
     dropHint.textContent = t("ui.catalog.drop_hint");
+    const onlineBtn = document.createElement("button");
+    onlineBtn.type = "button";
+    onlineBtn.className = "header-btn online-toggle-btn";
+    onlineBtn.dataset.testid = "online-catalog-toggle";
+    onlineBtn.textContent = t("ui.online.toggle");
+    onlineBtn.addEventListener("click", () => {
+      this.callbacks.onOpenOnlineCatalog();
+    });
     this.catalogStatus = document.createElement("p");
     this.catalogStatus.dataset.testid = "catalog-status";
     this.catalogStatus.textContent = t("ui.catalog.empty");
     this.curvatureEl = document.createElement("p");
     this.curvatureEl.className = "curvature-badge";
     this.curvatureEl.dataset.testid = "curvature-badge";
-    fileGroup.append(fileLabel, fileInput, dropHint, this.catalogStatus, this.curvatureEl);
+    fileGroup.append(fileLabel, fileInput, dropHint, onlineBtn, this.catalogStatus, this.curvatureEl);
 
     const tabBar = document.createElement("div");
     tabBar.className = "controls-tabs";

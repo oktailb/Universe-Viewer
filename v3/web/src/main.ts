@@ -40,6 +40,7 @@ import {
   type RedshiftHistogramDto,
 } from "./ui/diagnosticsWindow.js";
 import { bringFloatingWindowToFront, createFloatingTitleBar } from "./ui/floatingWindow.js";
+import { mountOnlineCatalogWindow } from "./ui/onlineCatalogWindow.js";
 import { mountSandboxWindow } from "./ui/sandboxWindow.js";
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -239,6 +240,9 @@ export async function bootstrap(): Promise<void> {
   );
   const diagnosticsToggle = document.querySelector<HTMLButtonElement>(
     "[data-testid='diagnostics-toggle']",
+  );
+  const onlineWindowEl = document.querySelector<HTMLElement>(
+    "[data-testid='online-catalog-window']",
   );
   if (!statusEl) {
     return;
@@ -598,6 +602,17 @@ export async function bootstrap(): Promise<void> {
     syncSlotValues(slot);
   };
 
+  const markCatalogLoaded = (): void => {
+    clearSelectionState();
+    clearRulerState();
+    dirtyA = true;
+    dirtyB = true;
+    dirtyCompare = true;
+    dirtySixA = true;
+    dirtySixB = true;
+    scheduleRefresh();
+  };
+
   const loadCatalogFile = (file: File): void => {
     if (!session) {
       return;
@@ -608,14 +623,7 @@ export async function bootstrap(): Promise<void> {
           return;
         }
         session.load_catalog_bytes(bytes, inferCatalogFormat(file.name));
-        clearSelectionState();
-        clearRulerState();
-        dirtyA = true;
-        dirtyB = true;
-        dirtyCompare = true;
-        dirtySixA = true;
-        dirtySixB = true;
-        scheduleRefresh();
+        markCatalogLoaded();
       })
       .catch((err) => {
         statusEl.textContent = formatErrorMessage(err);
@@ -670,6 +678,15 @@ export async function bootstrap(): Promise<void> {
 
   ui = new DomUniverseUiController({
     onCatalogFileSelected: loadCatalogFile,
+    onOpenOnlineCatalog: () => {
+      if (!onlineWindowEl) {
+        return;
+      }
+      onlineWindowEl.hidden = !onlineWindowEl.hidden;
+      if (!onlineWindowEl.hidden) {
+        bringFloatingWindowToFront(onlineWindowEl);
+      }
+    },
     onModelChange: (slot: ModelSlot, modelId: string) => {
       if (!session) {
         return;
@@ -1059,6 +1076,25 @@ export async function bootstrap(): Promise<void> {
     bindFloatingToggle(diagnosticsToggle, diagnosticsWindowEl, () => {
       diagnosticsWindow.refresh();
     });
+  }
+
+  if (onlineWindowEl) {
+    mountOnlineCatalogWindow(
+      onlineWindowEl,
+      () => {
+        onlineWindowEl.hidden = true;
+      },
+      {
+        onLoadCsv: (csv: string): number => {
+          if (!session) {
+            return 0;
+          }
+          const count = session.load_catalog(csv, FORMAT_CSV);
+          markCatalogLoaded();
+          return count;
+        },
+      },
+    );
   }
 
   try {

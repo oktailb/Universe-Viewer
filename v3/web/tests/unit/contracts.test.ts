@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { activeLocale, t } from "../../src/i18n.js";
 import { inferCatalogFormat } from "../../src/main.js";
+import { buildOnlineQuerySpec, DEFAULT_ONLINE_QUERY_PARAMS } from "../../src/onlineCatalogs.js";
 import {
   computeCrossfadeAlphas,
   hexToRgb01,
@@ -125,6 +126,13 @@ describe("Frontend contracts", () => {
       "ui.catalog.drop_hint",
       "ui.catalog.dropping",
       "error.catalog.gzip_unsupported",
+      "ui.online.toggle",
+      "ui.online.title",
+      "ui.online.source.sdss_qso",
+      "ui.online.source.sdss_galaxy",
+      "ui.online.source.gaia_qso",
+      "error.online.invalid_params",
+      "error.online.proxy_unavailable",
       "error.wasm.invalid_object_index",
     ];
     for (const key of requiredKeys) {
@@ -132,5 +140,19 @@ describe("Frontend contracts", () => {
       expect(translated).not.toBe(key);
       expect(translated.length).toBeGreaterThan(0);
     }
+
+    const sdss = buildOnlineQuerySpec(DEFAULT_ONLINE_QUERY_PARAMS);
+    expect(sdss.requiresDevProxy).toBe(false);
+    expect(sdss.url).toContain("https://skyserver.sdss.org/dr17/");
+    expect(sdss.sql).toContain("fDistanceArcMinEq");
+
+    const gaia = buildOnlineQuerySpec({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "gaia_qso",
+      radiusDeg: 180,
+    });
+    expect(gaia.requiresDevProxy).toBe(true);
+    expect(gaia.url).toContain("/api/tap-proxy/gaia");
+    expect(gaia.sql).toContain("gaiadr3.qso_candidates");
   });
 });

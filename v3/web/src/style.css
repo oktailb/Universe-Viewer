@@ -679,3 +679,53 @@ input[type="range"] {
   font-size: 0.72rem;
   color: var(--muted);
 }
+
+.online-toggle-btn {
+  width: 100%;
+  text-align: center;
+}
+
+.online-catalog-window {
+  width: 380px;
+  left: 22rem;
+  top: 4rem;
+  right: auto;
+}
+
+.online-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.online-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+}
+
+.online-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.online-field input {
+  width: 100%;
+}
+
+.online-status {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.online-status[data-state="ready"] {
+  color: var(--accent);
+}
+
+.online-status[data-state="error"] {
+  color: var(--error);
+}

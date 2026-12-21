@@ -255,11 +255,13 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
+    let sliceHits = 0;
     await page.route("https://skyserver.sdss.org/**", async (route) => {
+      sliceHits += 1;
       await route.fulfill({
         status: 200,
         contentType: "text/csv; charset=utf-8",
-        body: "#Table1\nobjid,ra,dec,z\n1237651,180.1,0.2,1.12\n1237652,180.3,-0.4,1.87\n",
+        body: `#Table1\nobjid,ra,dec,z\n12376${sliceHits}1,180.1,0.2,1.12\n12376${sliceHits}2,180.3,-0.4,1.87\n`,
       });
     });
 
@@ -268,11 +270,16 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     await page.getByTestId("online-catalog-toggle").click();
     await expect(page.getByTestId("online-catalog-window")).toBeVisible();
-    await page.getByTestId("online-limit-input").fill("25");
+    await page.getByTestId("online-limit-input").fill("100");
+    await page.getByTestId("online-settings").locator("summary").click();
+    await page.getByTestId("online-slice-size-input").fill("50");
+    await page.getByTestId("online-delay-input").fill("20");
     await page.getByTestId("online-fetch-btn").click();
 
-    await expect(page.getByTestId("online-status")).toContainText("2");
-    await expect(page.getByTestId("catalog-status")).toContainText("2");
+    await expect(page.getByTestId("online-progress")).toBeVisible();
+    await expect(page.getByTestId("online-status")).toContainText("2 tranche");
+    await expect(page.getByTestId("catalog-status")).toContainText("4");
+    expect(sliceHits).toBe(2);
     expect(pageErrors).toEqual([]);
   });
 

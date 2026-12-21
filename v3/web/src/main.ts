@@ -72,6 +72,7 @@ interface WasmSessionHandle {
   get_model_parameter(slot: string, paramId: string): number;
   set_model_parameter(slot: string, paramId: string, value: number): void;
   load_catalog(raw: string, format: string): number;
+  append_catalog(raw: string, format: string): number;
   load_catalog_bytes(bytes: Uint8Array, format: string): number;
   set_sandbox_model(
     slot: string,
@@ -1118,11 +1119,13 @@ export async function bootstrap(): Promise<void> {
         onlineWindowEl.hidden = true;
       },
       {
-        onLoadCsv: (csv: string): number => {
+        onLoadCsvSlice: (csv: string, isFirstSlice: boolean): number => {
           if (!session) {
             return 0;
           }
-          const count = session.load_catalog(csv, FORMAT_CSV);
+          const count = isFirstSlice
+            ? session.load_catalog(csv, FORMAT_CSV)
+            : session.append_catalog(csv, FORMAT_CSV);
           markCatalogLoaded();
           return count;
         },

@@ -712,8 +712,41 @@ input[type="range"] {
   color: var(--muted);
 }
 
-.online-field input {
+.online-field input,
+.online-field select {
   width: 100%;
+}
+
+.online-settings {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.76rem;
+}
+
+.online-settings summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.online-settings[open] summary {
+  margin-bottom: 0.45rem;
+}
+
+.online-actions {
+  display: flex;
+  gap: 0.45rem;
+}
+
+.online-actions .header-btn:first-child {
+  flex: 1;
+}
+
+.online-progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent);
 }
 
 .online-status {

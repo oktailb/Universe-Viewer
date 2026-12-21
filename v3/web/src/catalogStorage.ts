@@ -1,0 +1,119 @@
+/**
+ * Persistent browser catalog cache (IndexedDB + gzip compression) and local `.csv.gz` export.
+ */
+
+export interface CachedCatalogEntry {
+  key: string;
+  filename: string;
+  format: string;
+  bytes: Uint8Array;
+  objectCount: number;
+  savedAtIso: string;
+}
+
+const DB_NAME = "uv_v3_catalog_cache";
+const DB_VERSION = 1;
+const STORE_NAME = "catalogs";
+const LATEST_KEY = "latest";
+
+/** Compresses a UTF-8 CSV catalog string into `.gz` bytes when `CompressionStream` is available. */
+export async function compressCatalogCsv(
+  csv: string,
+): Promise<{ bytes: Uint8Array; compressed: boolean }> {
+  const utf8 = new TextEncoder().encode(csv);
+  if (typeof CompressionStream !== "function") {
+    return { bytes: utf8, compressed: false };
+  }
+  const stream = new Blob([utf8]).stream().pipeThrough(new CompressionStream("gzip"));
+  const compressedBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  return { bytes: compressedBytes, compressed: true };
+}
+
+/** Triggers a local browser file download from raw bytes without blocking the UI thread. */
+export function triggerBlobDownload(bytes: Uint8Array, filename: string, mimeType: string): void {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy.buffer], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.style.display = "none";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function openCacheDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === "undefined") {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME, { keyPath: "key" });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error("indexedDB open failed"));
+  });
+}
+
+/** Saves compressed catalog bytes + metadata into IndexedDB under key `"latest"`. */
+export async function saveCachedCatalog(
+  entry: Omit<CachedCatalogEntry, "key">,
+): Promise<boolean> {
+  const db = await openCacheDb();
+  if (!db) {
+    return false;
+  }
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    const store = tx.objectStore(STORE_NAME);
+    store.put({
+      key: LATEST_KEY,
+      filename: entry.filename,
+      format: entry.format,
+      bytes: entry.bytes,
+      objectCount: entry.objectCount,
+      savedAtIso: entry.savedAtIso,
+    });
+    tx.oncomplete = () => {
+      db.close();
+      resolve(true);
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error("indexedDB write failed"));
+    };
+  });
+}
+
+/** Reads the latest cached catalog entry from IndexedDB, or `null` if unavailable. */
+export async function loadCachedCatalog(): Promise<CachedCatalogEntry | null> {
+  const db = await openCacheDb();
+  if (!db) {
+    return null;
+  }
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readonly");
+    const store = tx.objectStore(STORE_NAME);
+    const req = store.get(LATEST_KEY);
+    req.onsuccess = () => {
+      db.close();
+      const res = req.result as CachedCatalogEntry | undefined;
+      if (!res || !(res.bytes instanceof Uint8Array)) {
+        resolve(null);
+        return;
+      }
+      resolve(res);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error ?? new Error("indexedDB read failed"));
+    };
+  });
+}

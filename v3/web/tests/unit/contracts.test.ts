@@ -5,7 +5,9 @@ import {
   buildOnlineQueryPlan,
   buildOnlineQuerySpec,
   DEFAULT_ONLINE_QUERY_PARAMS,
+  fetchOnlineCatalogChunked,
 } from "../../src/onlineCatalogs.js";
+import { compressCatalogCsv } from "../../src/catalogStorage.js";
 import {
   computeCrossfadeAlphas,
   hexToRgb01,
@@ -217,5 +219,46 @@ describe("Frontend contracts", () => {
     projectXyztToBasis(xyzt, basis, out);
     expect(Array.from(out.slice(0, 4))).toEqual([10, 30, -20, -50]);
     expect(typeof SixViewsGridRenderer).toBe("function");
+  });
+
+  it("retries transient 503 responses and preserves partial slices", async () => {
+    const { bytes, compressed } = await compressCatalogCsv("ra,dec,z\n10,20,0.5\n");
+    expect(bytes.length).toBeGreaterThan(0);
+    expect(typeof compressed).toBe("boolean");
+
+    const origFetch = globalThis.fetch;
+    try {
+      let calls = 0;
+      globalThis.fetch = (async () => {
+        calls += 1;
+        // Slice 1 succeeds; slice 2 fails once with 503 then permanently with 503 after retries.
+        if (calls === 1) {
+          return new Response("ra,dec,z\n10,1,0.5\n", { status: 200 });
+        }
+        return new Response("Service Unavailable", { status: 503 });
+      }) as typeof fetch;
+
+      let total = 0;
+      const result = await fetchOnlineCatalogChunked(
+        {
+          ...DEFAULT_ONLINE_QUERY_PARAMS,
+          limit: 100,
+          sliceSize: 50,
+          delayMs: 0,
+        },
+        {
+          onSliceCsv: () => {
+            total += 1;
+            return total;
+          },
+        },
+      );
+      expect(result.loadedObjects).toBe(1);
+      expect(result.slicesCompleted).toBe(1);
+      expect(result.partialErrorKey).toBe("error.online.http");
+      expect(result.partialErrorParams).toEqual({ status: 503 });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

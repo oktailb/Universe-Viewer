@@ -95,6 +95,8 @@ export interface ChunkFetchResult {
   slicesCompleted: number;
   totalSlices: number;
   cancelled: boolean;
+  partialErrorKey?: string;
+  partialErrorParams?: Record<string, string | number>;
 }
 
 export class OnlineCatalogError extends Error {
@@ -117,6 +119,9 @@ const MS_PER_SEC = 1000;
 const MAX_DELAY_MS = 10_000;
 const MIN_TIMEOUT_SEC = 5;
 const MAX_TIMEOUT_SEC = 120;
+const MAX_SLICE_RETRIES = 2;
+const MIN_RETRY_BACKOFF_MS = 800;
+const RETRYABLE_HTTP_STATUS = new Set([429, 502, 503, 504]);
 // Upper inclusive bound of Gaia DR3 HEALPix-encoded 64-bit `source_id` space (12 base faces * 2^59).
 const GAIA_MAX_SOURCE_ID = 6_917_529_027_641_081_856n;
 
@@ -399,9 +404,39 @@ async function fetchSliceCsv(
   return body;
 }
 
+async function fetchSliceCsvWithRetry(
+  spec: OnlineQuerySpec,
+  timeoutMs: number,
+  delayMs: number,
+  userSignal?: AbortSignal,
+): Promise<string> {
+  for (let attempt = 0; attempt <= MAX_SLICE_RETRIES; attempt += 1) {
+    try {
+      return await fetchSliceCsv(spec, timeoutMs, userSignal);
+    } catch (err) {
+      if (userSignal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        throw err;
+      }
+      const isRetryable =
+        err instanceof OnlineCatalogError &&
+        (err.key === "error.online.timeout" ||
+          (err.key === "error.online.http" &&
+            typeof err.params?.status === "number" &&
+            RETRYABLE_HTTP_STATUS.has(err.params.status)));
+      if (!isRetryable || attempt >= MAX_SLICE_RETRIES) {
+        throw err;
+      }
+      const waitMs = Math.max(MIN_RETRY_BACKOFF_MS, delayMs * (attempt + 1));
+      await sleepAbortable(waitMs, userSignal);
+    }
+  }
+  throw new OnlineCatalogError("error.online.network");
+}
+
 /**
  * Executes an asynchronous chunked catalog import with configurable slice limits,
- * inter-slice breathing delay, timeout, live progress notifications, and abort support.
+ * inter-slice breathing delay, automatic retry on 429/502/503/504, timeout,
+ * live progress notifications, partial-result preservation, and abort support.
  */
 export async function fetchOnlineCatalogChunked(
   raw: OnlineQueryParams,
@@ -449,7 +484,7 @@ export async function fetchOnlineCatalogChunked(
     });
 
     try {
-      const csv = await fetchSliceCsv(spec, timeoutMs, signal);
+      const csv = await fetchSliceCsvWithRetry(spec, timeoutMs, params.delayMs, signal);
       const rowCount = countCsvDataRows(csv);
       if (rowCount > 0) {
         loadedObjects = handlers.onSliceCsv(csv, isFirstLoaded);
@@ -469,6 +504,17 @@ export async function fetchOnlineCatalogChunked(
           phase: "cancelled",
         });
         return { loadedObjects, slicesCompleted, totalSlices, cancelled: true };
+      }
+      // Preserve partial objects already loaded in WASM rather than throwing them away on 503.
+      if (loadedObjects > 0 && err instanceof OnlineCatalogError) {
+        return {
+          loadedObjects,
+          slicesCompleted,
+          totalSlices,
+          cancelled: false,
+          partialErrorKey: err.key,
+          partialErrorParams: err.params,
+        };
       }
       throw err;
     }

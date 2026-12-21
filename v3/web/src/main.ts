@@ -828,6 +828,35 @@ export async function bootstrap(): Promise<void> {
 
   ui = new DomUniverseUiController({
     onCatalogFileSelected: loadCatalogFile,
+    onLoadSampleCatalog: () => {
+      if (!session) {
+        return;
+      }
+      const base =
+        typeof import.meta !== "undefined" && import.meta.env?.BASE_URL
+          ? import.meta.env.BASE_URL
+          : "/";
+      const sampleUrl = `${base.endsWith("/") ? base : `${base}/`}samples/Burbridge-p.txt`;
+      void fetch(sampleUrl)
+        .then(async (resp) => {
+          if (!resp.ok) {
+            throw new Error(t("ui.catalog.sample_error", { detail: `HTTP ${resp.status}` }));
+          }
+          return resp.text();
+        })
+        .then((raw) => {
+          if (!session) {
+            return;
+          }
+          session.load_catalog(raw, FORMAT_ASCII);
+          updateSyncState(null);
+          markCatalogLoaded();
+        })
+        .catch((err) => {
+          statusEl.textContent = formatErrorMessage(err);
+          statusEl.dataset.state = "error";
+        });
+    },
     onOpenOnlineCatalog: () => {
       if (!onlineWindowEl) {
         return;

@@ -24,6 +24,11 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     const status = page.getByTestId("wasm-status");
     await expect(status).toHaveAttribute("data-state", "ready");
+
+    // Chargement en 1 clic du catalogue d'exemple intégré (7 236 quasars).
+    await page.getByTestId("catalog-sample-btn").click();
+    await expect(page.getByTestId("catalog-status")).toContainText("7236");
+
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });

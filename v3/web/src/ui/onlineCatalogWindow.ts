@@ -41,9 +41,19 @@ export function mountOnlineCatalogWindow(
   const body = document.createElement("div");
   body.className = "floating-body online-body";
 
+  const isDevServer =
+    typeof import.meta !== "undefined" &&
+    Boolean((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV);
+
   const note = document.createElement("p");
   note.className = "drop-hint";
   note.textContent = t("ui.online.note");
+
+  const staticGaiaNote = document.createElement("p");
+  staticGaiaNote.className = "drop-hint";
+  staticGaiaNote.dataset.testid = "online-static-gaia-note";
+  staticGaiaNote.textContent = t("ui.online.static_gaia_note");
+  staticGaiaNote.hidden = true;
 
   const sourceLabel = document.createElement("label");
   sourceLabel.textContent = t("ui.online.source");
@@ -52,10 +62,18 @@ export function mountOnlineCatalogWindow(
   for (const src of ONLINE_CATALOG_SOURCES) {
     const opt = document.createElement("option");
     opt.value = src.id;
-    opt.textContent = t(src.labelKey);
+    opt.textContent =
+      src.id === "gaia_qso" && !isDevServer
+        ? t("ui.online.source.gaia_qso_static")
+        : t(src.labelKey);
     sourceSelect.append(opt);
   }
   sourceSelect.value = DEFAULT_ONLINE_QUERY_PARAMS.source;
+  const syncStaticGaiaHint = (): void => {
+    staticGaiaNote.hidden = isDevServer || sourceSelect.value !== "gaia_qso";
+  };
+  sourceSelect.addEventListener("change", syncStaticGaiaHint);
+  syncStaticGaiaHint();
 
   const makeNumberField = (
     parent: HTMLElement,
@@ -379,6 +397,7 @@ export function mountOnlineCatalogWindow(
     note,
     sourceLabel,
     sourceSelect,
+    staticGaiaNote,
     grid,
     settingsDetails,
     mergeRow,

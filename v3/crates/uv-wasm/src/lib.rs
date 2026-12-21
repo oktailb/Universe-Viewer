@@ -70,6 +70,17 @@ const SIX_VIEWS: [ViewKind; 6] = [
     ViewKind::Front3,
 ];
 
+/// Public metadata of a registered cosmological model (localized via i18n keys).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelInfo {
+    /// Stable programmatic model identifier (e.g. `"flrw_lcdm"`, `"tired_light"`).
+    pub id: String,
+    /// Stable i18n key for the human-readable model display name.
+    pub name_key: String,
+    /// Stable i18n key for the short scientific model description.
+    pub description_key: String,
+}
+
 /// Summary statistics for objects inside a 4D hypercube selection.
 #[derive(Debug, Clone, Serialize)]
 pub struct SelectionSummary {
@@ -419,6 +430,22 @@ impl UniverseSession {
             .as_deref()
             .expect("embedded positions populated above");
         Ok(f(pts))
+    }
+
+    /// Lists metadata (`id`, `name_key`, `description_key`) for all registered models.
+    pub fn list_models_info(&self) -> Vec<ModelInfo> {
+        self.registry
+            .list_ids()
+            .into_iter()
+            .filter_map(|id| {
+                let model = self.registry.get(id)?;
+                Some(ModelInfo {
+                    id: model.id().to_string(),
+                    name_key: model.name().to_string(),
+                    description_key: model.description().to_string(),
+                })
+            })
+            .collect()
     }
 
     /// Resolves a slot label (`"A"` or `"B"`) to its currently bound model ID.
@@ -1410,6 +1437,12 @@ impl UniverseSession {
             .into_iter()
             .map(ToString::to_string)
             .collect()
+    }
+
+    /// Lists metadata (`{ id, name_key, description_key }`) for all registered models.
+    pub fn list_models(&self) -> Result<JsValue, JsValue> {
+        serde_wasm_bindgen::to_value(&self.list_models_info())
+            .map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 
     /// Returns the number of objects in the currently loaded catalog (`0` if empty).

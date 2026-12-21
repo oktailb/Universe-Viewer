@@ -66,6 +66,12 @@ describe("Frontend contracts", () => {
         setLocale(locale);
         expect(activeLocale()).toBe(locale);
         expect(t("ui.diagnostics.toggle")).not.toBe("ui.diagnostics.toggle");
+        expect(t("model.flrw.name")).not.toBe("model.flrw.name");
+        expect(t("model.tired_light.name")).not.toBe("model.tired_light.name");
+        expect(t("model.milne.name")).not.toBe("model.milne.name");
+        expect(t("model.rh_ct.name")).not.toBe("model.rh_ct.name");
+        expect(t("model.eds.name")).not.toBe("model.eds.name");
+        expect(t("model.sandbox.name")).not.toBe("model.sandbox.name");
         expect(t("error.renderer.shader_compile", { detail: "err" })).toContain("err");
       }
       expect(notifications).toBe(SUPPORTED_LOCALES.length - 1);

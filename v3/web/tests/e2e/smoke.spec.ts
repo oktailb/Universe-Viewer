@@ -30,15 +30,20 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("catalog-status")).toContainText("7236");
 
     // Changement de langue immédiat (FR -> EN -> ES -> FR) sans perte de l'état chargé.
+    const modelSelectA = page.getByTestId("model-select-A");
+    await expect(modelSelectA).toHaveValue("flrw_lcdm");
+    await expect(modelSelectA.locator("option[value='flrw_lcdm']")).toHaveText("FLRW ΛCDM (courbe)");
     const localeSelect = page.getByTestId("locale-select");
     await expect(localeSelect).toHaveValue("fr");
     await localeSelect.selectOption("en");
     await expect(page.getByTestId("diagnostics-toggle")).toHaveText("Graphs");
     await expect(page.getByTestId("catalog-status")).toContainText("7236 objects loaded");
+    await expect(modelSelectA.locator("option[value='flrw_lcdm']")).toHaveText("FLRW ΛCDM (curved)");
     await localeSelect.selectOption("es");
     await expect(page.getByTestId("diagnostics-toggle")).toHaveText("Gráficos");
     await localeSelect.selectOption("fr");
     await expect(page.getByTestId("diagnostics-toggle")).toHaveText("Graphes");
+    await expect(modelSelectA.locator("option[value='flrw_lcdm']")).toHaveText("FLRW ΛCDM (courbe)");
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);

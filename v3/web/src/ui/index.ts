@@ -114,9 +114,22 @@ export interface UiCallbacks {
   onRulerClear: () => void;
 }
 
+export interface ModelOptionDto {
+  id: string;
+  name_key: string;
+  description_key: string;
+}
+
+const SANDBOX_SLOT_B_ID = "sandbox_custom_b";
+const SANDBOX_SLOT_B_SUFFIX = " (B)";
+
 export interface UniverseUiController {
   mount(root: HTMLElement): void;
-  setAvailableModels(modelIds: string[], selectedA: string, selectedB: string): void;
+  setAvailableModels(
+    models: Array<string | ModelOptionDto>,
+    selectedA: string,
+    selectedB: string,
+  ): void;
   setModelParameters(slot: ModelSlot, specs: ParameterSpecDto[]): void;
   syncParameterValues(slot: ModelSlot, values: Record<string, number>): void;
   setAbEnabled(enabled: boolean): void;
@@ -171,6 +184,7 @@ export class DomUniverseUiController implements UniverseUiController {
   private readonly callbacks: UiCallbacks;
   private slotASelect: HTMLSelectElement | null = null;
   private slotBSelect: HTMLSelectElement | null = null;
+  private availableModels: ModelOptionDto[] = [];
   private slotAParams: HTMLElement | null = null;
   private slotBParams: HTMLElement | null = null;
   private slotBSection: HTMLElement | null = null;
@@ -990,22 +1004,51 @@ export class DomUniverseUiController implements UniverseUiController {
     return { section, select, params };
   }
 
-  setAvailableModels(modelIds: string[], selectedA: string, selectedB: string): void {
+  setAvailableModels(
+    models: Array<string | ModelOptionDto>,
+    selectedA: string,
+    selectedB: string,
+  ): void {
+    this.availableModels = models.map((entry) =>
+      typeof entry === "string"
+        ? { id: entry, name_key: entry, description_key: "" }
+        : entry,
+    );
     const fill = (select: HTMLSelectElement | null, selected: string): void => {
       if (!select) {
         return;
       }
       select.innerHTML = "";
-      for (const id of modelIds) {
+      for (const model of this.availableModels) {
         const opt = document.createElement("option");
-        opt.value = id;
-        opt.textContent = id;
-        opt.selected = id === selected;
+        opt.value = model.id;
+        opt.selected = model.id === selected;
         select.append(opt);
       }
     };
     fill(this.slotASelect, selectedA);
     fill(this.slotBSelect, selectedB);
+    this.refreshModelOptions();
+  }
+
+  private refreshModelOptions(): void {
+    const byId = new Map(this.availableModels.map((m) => [m.id, m]));
+    for (const select of [this.slotASelect, this.slotBSelect]) {
+      if (!select) {
+        continue;
+      }
+      for (const opt of Array.from(select.options)) {
+        const info = byId.get(opt.value);
+        if (!info) {
+          continue;
+        }
+        const suffix = info.id === SANDBOX_SLOT_B_ID ? SANDBOX_SLOT_B_SUFFIX : "";
+        opt.textContent = `${t(info.name_key)}${suffix}`;
+        if (info.description_key) {
+          opt.title = t(info.description_key);
+        }
+      }
+    }
   }
 
   setModelParameters(slot: ModelSlot, specs: ParameterSpecDto[]): void {
@@ -1181,6 +1224,7 @@ export class DomUniverseUiController implements UniverseUiController {
     this.setComparisonReport(this.lastComparisonReport);
     this.setSelectionSummary(this.lastSelectionSummary);
     this.setRulerState(this.lastRulerFirst, this.lastRulerMeasurement);
+    this.refreshModelOptions();
     this.omegaPlane.refreshLocale();
   }
 }

@@ -42,6 +42,20 @@ fn session_loads_catalog_and_computes_ab_positions_and_report() {
             "einstein_de_sitter"
         ]
     );
+    let models_info = session.list_models_info();
+    assert_eq!(
+        models_info
+            .iter()
+            .map(|m| (m.id.as_str(), m.name_key.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("flrw_lcdm", "model.flrw.name"),
+            ("tired_light", "model.tired_light.name"),
+            ("milne", "model.milne.name"),
+            ("rh_ct", "model.rh_ct.name"),
+            ("einstein_de_sitter", "model.eds.name"),
+        ]
+    );
     assert_eq!(session.slot_model_id("A").unwrap(), "flrw_lcdm");
     assert_eq!(session.slot_model_id("B").unwrap(), "tired_light");
     assert_eq!(session.object_count(), 0);

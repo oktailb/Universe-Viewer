@@ -35,6 +35,7 @@ import {
   type ComparisonReportDto,
   type GeodesicMeasurementDto,
   type IsotropicConeParams,
+  type ModelOptionDto,
   type ModelSlot,
   type ObserverFrameDeg,
   type ParameterSpecDto,
@@ -94,6 +95,7 @@ const ISO_AGE_CURRENT_GYR = 13.8;
 
 interface WasmSessionHandle {
   list_model_ids(): string[];
+  list_models?(): ModelOptionDto[];
   get_slot_model_id(slot: string): string;
   get_slot_geometry(slot: string): string;
   set_slot_model(slot: string, modelId: string): void;
@@ -1196,7 +1198,7 @@ export async function bootstrap(): Promise<void> {
             diagnosticsWindow.setAbEnabled(true);
           }
           ui.setAvailableModels(
-            session.list_model_ids(),
+            session.list_models?.() ?? session.list_model_ids(),
             session.get_slot_model_id("A"),
             session.get_slot_model_id("B"),
           );
@@ -1408,7 +1410,7 @@ export async function bootstrap(): Promise<void> {
     statusEl.dataset.state = "ready";
 
     ui.setAvailableModels(
-      session.list_model_ids(),
+      session.list_models?.() ?? session.list_model_ids(),
       session.get_slot_model_id("A"),
       session.get_slot_model_id("B"),
     );

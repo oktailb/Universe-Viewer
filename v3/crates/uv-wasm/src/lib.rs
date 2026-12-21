@@ -4,7 +4,7 @@
 //! `v3/config/i18n/` rather than hardcoded user-facing prose.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
 use wasm_bindgen::prelude::*;
@@ -605,6 +605,33 @@ impl UniverseSession {
         self.store_catalog(incoming)
     }
 
+    fn merge_catalog_dedup(&mut self, incoming: Catalog) -> usize {
+        let Some(existing) = self.catalog.as_mut() else {
+            return self.store_catalog(incoming);
+        };
+        let mut seen_ids: HashSet<String> = existing
+            .objects
+            .iter()
+            .filter_map(|o| {
+                o.id.as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            })
+            .collect();
+        for obj in incoming.objects {
+            if let Some(id_str) = obj.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && !seen_ids.insert(id_str.to_string())
+            {
+                continue;
+            }
+            existing.objects.push(obj);
+        }
+        let total = existing.objects.len();
+        self.invalidate_all_caches();
+        total
+    }
+
     /// Parses and stores a catalog in session memory (native-testable core).
     pub fn load_catalog_key(&mut self, raw: &str, format: &str) -> Result<usize, &'static str> {
         let fmt = parse_format_key(format)?;
@@ -617,6 +644,17 @@ impl UniverseSession {
         let fmt = parse_format_key(format)?;
         let catalog = parse_catalog(raw, fmt).map_err(|err| err.i18n_key())?;
         Ok(self.merge_catalog(catalog))
+    }
+
+    /// Parses a catalog slice and merges only non-duplicate object IDs into the active catalog.
+    pub fn append_catalog_dedup_key(
+        &mut self,
+        raw: &str,
+        format: &str,
+    ) -> Result<usize, &'static str> {
+        let fmt = parse_format_key(format)?;
+        let catalog = parse_catalog(raw, fmt).map_err(|err| err.i18n_key())?;
+        Ok(self.merge_catalog_dedup(catalog))
     }
 
     /// Parses and stores a binary or text catalog buffer in session memory (native-testable core).
@@ -1286,6 +1324,13 @@ impl UniverseSession {
         let fmt = parse_format_key(format).map_err(|k| key_error_to_js(k, format))?;
         let catalog = parse_catalog(raw, fmt).map_err(catalog_error_to_js)?;
         Ok(self.merge_catalog(catalog))
+    }
+
+    /// Parses a catalog slice and merges only objects whose non-empty `id` is not already loaded.
+    pub fn append_catalog_dedup(&mut self, raw: &str, format: &str) -> Result<usize, JsValue> {
+        let fmt = parse_format_key(format).map_err(|k| key_error_to_js(k, format))?;
+        let catalog = parse_catalog(raw, fmt).map_err(catalog_error_to_js)?;
+        Ok(self.merge_catalog_dedup(catalog))
     }
 
     /// Loads a binary or text catalog buffer (`"fits"`, `"votable_xml"`, `"csv"`, etc.) into WASM memory.

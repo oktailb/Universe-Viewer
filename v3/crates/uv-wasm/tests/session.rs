@@ -666,6 +666,15 @@ fn session_loads_tsv_and_json_catalogs() {
     let info = reload.object_info_key(0).unwrap();
     assert_eq!(info.id.as_deref(), Some("Q, \"X\""));
     assert!((info.magnitude.unwrap() - 18.5).abs() < 1e-9);
+
+    // Deduplicating append skips matching IDs while keeping new IDs and un-identified rows.
+    let dedup_count = reload
+        .append_catalog_dedup_key(
+            "id,ra,dec,z\n\"Q, \"\"X\"\"\",45.0,12.5,2.25\nNEW-1,88.0,-10.0,1.6\n,12.0,3.0,0.4\n",
+            "csv",
+        )
+        .unwrap();
+    assert_eq!(dedup_count, 3);
 }
 
 #[test]

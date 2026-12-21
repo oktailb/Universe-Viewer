@@ -1335,7 +1335,7 @@ fn parse_fits_header(bytes: &[u8], offset: usize) -> Result<(FitsHduHeader, usiz
         let block = &bytes[pos..pos + FITS_BLOCK_SIZE];
         pos += FITS_BLOCK_SIZE;
 
-        for card in block.chunks_exact(FITS_CARD_LEN) {
+        for card in block.as_chunks::<FITS_CARD_LEN>().0 {
             let keyword = std::str::from_utf8(&card[..FITS_KEYWORD_LEN])
                 .unwrap_or_default()
                 .trim();

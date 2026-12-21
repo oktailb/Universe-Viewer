@@ -2,8 +2,20 @@
  * GPU renderer contract and WebGL2 implementation (with 2D canvas fallback).
  *
  * Supports smooth continuous GPU morphing between two flat `[x, y, z, ...]`
- * comoving coordinate buffers (Model A and Model B), plus orbit rotation and zoom.
+ * comoving coordinate buffers (Model A and Model B), per-object scalar colormap
+ * LUT shading, additive density blending, and orbit rotation/zoom.
  */
+
+import {
+  DEFAULT_RENDER_APPEARANCE,
+  MISSING_SCALAR_RGB,
+  buildColormapLutRgba,
+  computeScalarBounds,
+  normalizeScalarToT,
+  sampleLutRgbBytes,
+  type RenderAppearance,
+  type ScalarBounds,
+} from "./colormap.js";
 
 const POSITION_STRIDE = 3;
 const DEFAULT_CAMERA_DISTANCE_MPC = 12000;
@@ -54,6 +66,32 @@ function extractSelectedPositions(src: Float32Array, mask: Uint8Array | null): F
     out[writeIdx + 1] = src[readIdx + 1];
     out[writeIdx + 2] = src[readIdx + 2];
     writeIdx += POSITION_STRIDE;
+  }
+  return out;
+}
+
+function extractSelectedScalars(src: Float32Array, mask: Uint8Array | null): Float32Array {
+  if (!mask || src.length === 0) {
+    return new Float32Array(0);
+  }
+  const count = Math.min(mask.length, src.length);
+  let selectedCount = 0;
+  for (let i = 0; i < count; i += 1) {
+    if (mask[i] === 1) {
+      selectedCount += 1;
+    }
+  }
+  if (selectedCount === 0) {
+    return new Float32Array(0);
+  }
+  const out = new Float32Array(selectedCount);
+  let writeIdx = 0;
+  for (let i = 0; i < count; i += 1) {
+    if (mask[i] !== 1) {
+      continue;
+    }
+    out[writeIdx] = src[i];
+    writeIdx += 1;
   }
   return out;
 }
@@ -145,6 +183,8 @@ export interface CosmographyRenderer {
   attach(canvas: HTMLCanvasElement): void;
   setPositionsA(positions: Float32Array): void;
   setPositionsB(positions: Float32Array): void;
+  setScalarsA(scalars: Float32Array): void;
+  setScalarsB(scalars: Float32Array): void;
   setIsotropicPositions(positions: Float32Array): void;
   setIsotropicVisible(visible: boolean): void;
   setSelectionMask(mask: Uint8Array | null): void;
@@ -157,6 +197,7 @@ export interface CosmographyRenderer {
   setViewMode(mode: ViewMode): void;
   setMorphFactor(alpha: number): void;
   setPalette(palette: DisplayPalette): void;
+  setAppearance(appearance: RenderAppearance): void;
   render(): void;
   dispose(): void;
 }
@@ -165,13 +206,16 @@ const VERTEX_SHADER_SRC = `#version 300 es
 precision highp float;
 
 layout(location = 0) in vec3 a_pos;
+layout(location = 1) in float a_scalar;
 
 uniform mat4 u_mvp;
 uniform float u_pointSize;
+out float v_scalar;
 
 void main() {
   gl_Position = u_mvp * vec4(a_pos, 1.0);
   gl_PointSize = u_pointSize;
+  v_scalar = a_scalar;
 }
 `;
 
@@ -179,6 +223,16 @@ const FRAGMENT_SHADER_SRC = `#version 300 es
 precision mediump float;
 
 uniform vec4 u_color;
+uniform int u_useScalarMap;
+uniform sampler2D u_lut;
+uniform float u_minVal;
+uniform float u_maxVal;
+uniform int u_useLog;
+uniform int u_invertScale;
+uniform float u_alpha;
+uniform vec3 u_missingColor;
+
+in float v_scalar;
 out vec4 outColor;
 
 void main() {
@@ -186,7 +240,32 @@ void main() {
   if (dot(c, c) > 0.25) {
     discard;
   }
-  outColor = u_color;
+  if (u_useScalarMap == 0) {
+    outColor = u_color;
+    return;
+  }
+  if (isnan(v_scalar) || isinf(v_scalar)) {
+    outColor = vec4(u_missingColor, u_alpha * 0.45);
+    return;
+  }
+  float t;
+  if (u_useLog == 1 && u_minVal > 0.0) {
+    if (v_scalar <= 0.0) {
+      t = 0.0;
+    } else {
+      float lmin = log(u_minVal);
+      float lmax = log(u_maxVal);
+      t = clamp((log(v_scalar) - lmin) / max(lmax - lmin, 1e-6), 0.0, 1.0);
+    }
+  } else {
+    float denom = max(u_maxVal - u_minVal, 1e-6);
+    t = clamp((v_scalar - u_minVal) / denom, 0.0, 1.0);
+  }
+  if (u_invertScale == 1) {
+    t = 1.0 - t;
+  }
+  vec3 rgb = texture(u_lut, vec2(t, 0.5)).rgb;
+  outColor = vec4(rgb, u_alpha);
 }
 `;
 
@@ -339,12 +418,33 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private vaoSelB: WebGLVertexArrayObject | null = null;
   private vaoRulerA: WebGLVertexArrayObject | null = null;
   private vaoRulerB: WebGLVertexArrayObject | null = null;
+  private bufScalarA: WebGLBuffer | null = null;
+  private bufScalarB: WebGLBuffer | null = null;
+  private bufScalarSelA: WebGLBuffer | null = null;
+  private bufScalarSelB: WebGLBuffer | null = null;
+  private lutTexture: WebGLTexture | null = null;
   private uMvp: WebGLUniformLocation | null = null;
   private uPointSize: WebGLUniformLocation | null = null;
   private uColor: WebGLUniformLocation | null = null;
+  private uUseScalarMap: WebGLUniformLocation | null = null;
+  private uLut: WebGLUniformLocation | null = null;
+  private uMinVal: WebGLUniformLocation | null = null;
+  private uMaxVal: WebGLUniformLocation | null = null;
+  private uUseLog: WebGLUniformLocation | null = null;
+  private uInvertScale: WebGLUniformLocation | null = null;
+  private uAlpha: WebGLUniformLocation | null = null;
+  private uMissingColor: WebGLUniformLocation | null = null;
 
   private posA: Float32Array = new Float32Array(0);
   private posB: Float32Array = new Float32Array(0);
+  private scalarsA: Float32Array = new Float32Array(0);
+  private scalarsB: Float32Array = new Float32Array(0);
+  private scalarSelA: Float32Array = new Float32Array(0);
+  private scalarSelB: Float32Array = new Float32Array(0);
+  private boundsA: ScalarBounds = computeScalarBounds(new Float32Array(0), "linear", "solid");
+  private boundsB: ScalarBounds = computeScalarBounds(new Float32Array(0), "linear", "solid");
+  private appearance: RenderAppearance = { ...DEFAULT_RENDER_APPEARANCE };
+  private lutRgba: Uint8Array = buildColormapLutRgba(DEFAULT_RENDER_APPEARANCE.colormap);
   private posIso: Float32Array = new Float32Array(0);
   private posSelA: Float32Array = new Float32Array(0);
   private posSelB: Float32Array = new Float32Array(0);
@@ -491,38 +591,75 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.uMvp = gl.getUniformLocation(program, "u_mvp");
     this.uPointSize = gl.getUniformLocation(program, "u_pointSize");
     this.uColor = gl.getUniformLocation(program, "u_color");
+    this.uUseScalarMap = gl.getUniformLocation(program, "u_useScalarMap");
+    this.uLut = gl.getUniformLocation(program, "u_lut");
+    this.uMinVal = gl.getUniformLocation(program, "u_minVal");
+    this.uMaxVal = gl.getUniformLocation(program, "u_maxVal");
+    this.uUseLog = gl.getUniformLocation(program, "u_useLog");
+    this.uInvertScale = gl.getUniformLocation(program, "u_invertScale");
+    this.uAlpha = gl.getUniformLocation(program, "u_alpha");
+    this.uMissingColor = gl.getUniformLocation(program, "u_missingColor");
 
-    const createPointVao = (): { vao: WebGLVertexArrayObject | null; buf: WebGLBuffer | null } => {
+    const createPointVao = (
+      withScalar: boolean,
+    ): {
+      vao: WebGLVertexArrayObject | null;
+      buf: WebGLBuffer | null;
+      scalarBuf: WebGLBuffer | null;
+    } => {
       const vao = gl.createVertexArray();
       const buf = gl.createBuffer();
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, POSITION_STRIDE, gl.FLOAT, false, 0, 0);
-      return { vao, buf };
+      let scalarBuf: WebGLBuffer | null = null;
+      if (withScalar) {
+        scalarBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, scalarBuf);
+        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 0, 0);
+        gl.disableVertexAttribArray(1);
+      }
+      return { vao, buf, scalarBuf };
     };
 
-    const a = createPointVao();
+    const a = createPointVao(true);
     this.vaoA = a.vao;
     this.bufA = a.buf;
-    const b = createPointVao();
+    this.bufScalarA = a.scalarBuf;
+    const b = createPointVao(true);
     this.vaoB = b.vao;
     this.bufB = b.buf;
-    const iso = createPointVao();
+    this.bufScalarB = b.scalarBuf;
+    const iso = createPointVao(false);
     this.vaoIso = iso.vao;
     this.bufIso = iso.buf;
-    const selA = createPointVao();
+    const selA = createPointVao(true);
     this.vaoSelA = selA.vao;
     this.bufSelA = selA.buf;
-    const selB = createPointVao();
+    this.bufScalarSelA = selA.scalarBuf;
+    const selB = createPointVao(true);
     this.vaoSelB = selB.vao;
     this.bufSelB = selB.buf;
-    const rulerA = createPointVao();
+    this.bufScalarSelB = selB.scalarBuf;
+    const rulerA = createPointVao(false);
     this.vaoRulerA = rulerA.vao;
     this.bufRulerA = rulerA.buf;
-    const rulerB = createPointVao();
+    const rulerB = createPointVao(false);
     this.vaoRulerB = rulerB.vao;
     this.bufRulerB = rulerB.buf;
+
+    const lutTex = gl.createTexture();
+    if (lutTex) {
+      this.lutTexture = lutTex;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, lutTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.uploadLutTexture();
+    }
 
     gl.bindVertexArray(null);
     gl.enable(gl.BLEND);
@@ -531,10 +668,31 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     gl.depthFunc(gl.LEQUAL);
     this.uploadBuffer(this.bufA, this.posA);
     this.uploadBuffer(this.bufB, this.posB);
+    this.uploadBuffer(this.bufScalarA, this.scalarsA);
+    this.uploadBuffer(this.bufScalarB, this.scalarsB);
     this.uploadBuffer(this.bufIso, this.posIso);
     this.rebuildSelectionBuffers();
     this.rebuildRulerBuffers();
     this.render();
+  }
+
+  private uploadLutTexture(): void {
+    if (!this.gl || !this.lutTexture) {
+      return;
+    }
+    this.gl.activeTexture(this.gl.TEXTURE0);
+    this.gl.bindTexture(this.gl.TEXTURE_2D, this.lutTexture);
+    this.gl.texImage2D(
+      this.gl.TEXTURE_2D,
+      0,
+      this.gl.RGBA,
+      256,
+      1,
+      0,
+      this.gl.RGBA,
+      this.gl.UNSIGNED_BYTE,
+      this.lutRgba,
+    );
   }
 
   private uploadBuffer(buf: WebGLBuffer | null, data: Float32Array): void {
@@ -565,8 +723,42 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private rebuildSelectionBuffers(): void {
     this.posSelA = extractSelectedPositions(this.posA, this.selectionMask);
     this.posSelB = extractSelectedPositions(this.posB, this.selectionMask);
+    this.scalarSelA = extractSelectedScalars(this.scalarsA, this.selectionMask);
+    this.scalarSelB = extractSelectedScalars(this.scalarsB, this.selectionMask);
     this.uploadBuffer(this.bufSelA, this.posSelA);
     this.uploadBuffer(this.bufSelB, this.posSelB);
+    this.uploadBuffer(this.bufScalarSelA, this.scalarSelA);
+    this.uploadBuffer(this.bufScalarSelB, this.scalarSelB);
+  }
+
+  setScalarsA(scalars: Float32Array): void {
+    this.scalarsA = scalars;
+    this.boundsA = computeScalarBounds(scalars, this.appearance.scale, this.appearance.colorBy);
+    this.uploadBuffer(this.bufScalarA, scalars);
+    this.scalarSelA = extractSelectedScalars(this.scalarsA, this.selectionMask);
+    this.uploadBuffer(this.bufScalarSelA, this.scalarSelA);
+    this.render();
+  }
+
+  setScalarsB(scalars: Float32Array): void {
+    this.scalarsB = scalars;
+    this.boundsB = computeScalarBounds(scalars, this.appearance.scale, this.appearance.colorBy);
+    this.uploadBuffer(this.bufScalarB, scalars);
+    this.scalarSelB = extractSelectedScalars(this.scalarsB, this.selectionMask);
+    this.uploadBuffer(this.bufScalarSelB, this.scalarSelB);
+    this.render();
+  }
+
+  setAppearance(appearance: RenderAppearance): void {
+    const cmapChanged = this.appearance.colormap !== appearance.colormap;
+    this.appearance = { ...appearance };
+    if (cmapChanged) {
+      this.lutRgba = buildColormapLutRgba(appearance.colormap);
+      this.uploadLutTexture();
+    }
+    this.boundsA = computeScalarBounds(this.scalarsA, appearance.scale, appearance.colorBy);
+    this.boundsB = computeScalarBounds(this.scalarsB, appearance.scale, appearance.colorBy);
+    this.render();
   }
 
   setPositionsA(positions: Float32Array): void {
@@ -745,15 +937,30 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
     const aspect = width / Math.max(1, height);
     const mvp = buildMvpMatrix(this.yaw, this.pitch, this.roll, this.distance, aspect);
+    const pointPx = Math.max(0.5, this.appearance.pointSizePx) * this.currentDpr;
+    const baseAlpha = Math.max(0.02, Math.min(1, this.appearance.opacity));
+    const useScalar = this.appearance.colorBy !== "solid";
+
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(this.uMvp, false, mvp);
-    gl.uniform1f(this.uPointSize, POINT_SIZE_PX * this.currentDpr);
+    gl.uniform1f(this.uPointSize, pointPx);
+    gl.uniform1i(this.uLut, 0);
+    gl.uniform3f(
+      this.uMissingColor,
+      MISSING_SCALAR_RGB[0] / 255,
+      MISSING_SCALAR_RGB[1] / 255,
+      MISSING_SCALAR_RGB[2] / 255,
+    );
+    if (this.lutTexture) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.lutTexture);
+    }
 
     if (this.isoVisible && this.posIso.length >= POSITION_STRIDE && this.vaoIso) {
-      gl.uniform1f(
-        this.uPointSize,
-        (POINT_SIZE_PX + ISOTROPIC_POINT_SIZE_BONUS_PX) * this.currentDpr,
-      );
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(true);
+      gl.uniform1i(this.uUseScalarMap, 0);
+      gl.uniform1f(this.uPointSize, pointPx + ISOTROPIC_POINT_SIZE_BONUS_PX * this.currentDpr);
       gl.uniform4f(
         this.uColor,
         COLOR_ISOTROPIC[0],
@@ -763,42 +970,67 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       );
       gl.bindVertexArray(this.vaoIso);
       gl.drawArrays(gl.POINTS, 0, Math.floor(this.posIso.length / POSITION_STRIDE));
-      gl.uniform1f(this.uPointSize, POINT_SIZE_PX * this.currentDpr);
+      gl.uniform1f(this.uPointSize, pointPx);
     }
 
+    const bindCloudAttribs = (
+      vao: WebGLVertexArrayObject,
+      canScalar: boolean,
+      bounds: ScalarBounds,
+      rgb: readonly [number, number, number],
+      alpha: number,
+    ): void => {
+      gl.bindVertexArray(vao);
+      if (canScalar) {
+        gl.enableVertexAttribArray(1);
+        gl.uniform1i(this.uUseScalarMap, 1);
+        gl.uniform1f(this.uMinVal, bounds.min);
+        gl.uniform1f(this.uMaxVal, bounds.max);
+        gl.uniform1i(this.uUseLog, bounds.useLog ? 1 : 0);
+        gl.uniform1i(this.uInvertScale, bounds.invert ? 1 : 0);
+        gl.uniform1f(this.uAlpha, alpha);
+      } else {
+        gl.disableVertexAttribArray(1);
+        gl.uniform1i(this.uUseScalarMap, 0);
+        gl.uniform4f(this.uColor, rgb[0], rgb[1], rgb[2], alpha);
+      }
+    };
+
     const isolated = this.isolateSelection && this.selectionMask !== null;
+    if (this.appearance.additive) {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.depthMask(false);
+    } else {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(true);
+    }
 
     if (!isolated) {
       const countA = Math.floor(this.posA.length / POSITION_STRIDE);
       if (alphaA > MIN_VISIBLE_ALPHA && countA > 0 && this.vaoA) {
-        gl.uniform4f(
-          this.uColor,
-          this.colorA[0],
-          this.colorA[1],
-          this.colorA[2],
-          BASE_POINT_ALPHA * alphaA,
-        );
-        gl.bindVertexArray(this.vaoA);
+        const canScalarA = useScalar && this.scalarsA.length >= countA;
+        bindCloudAttribs(this.vaoA, canScalarA, this.boundsA, this.colorA, baseAlpha * alphaA);
         gl.drawArrays(gl.POINTS, 0, countA);
       }
 
       const countB = Math.floor(this.posB.length / POSITION_STRIDE);
       if (alphaB > MIN_VISIBLE_ALPHA && countB > 0 && this.vaoB) {
-        gl.uniform4f(
-          this.uColor,
-          this.colorB[0],
-          this.colorB[1],
-          this.colorB[2],
-          BASE_POINT_ALPHA * alphaB,
-        );
-        gl.bindVertexArray(this.vaoB);
+        const canScalarB = useScalar && this.scalarsB.length >= countB;
+        bindCloudAttribs(this.vaoB, canScalarB, this.boundsB, this.colorB, baseAlpha * alphaB);
         gl.drawArrays(gl.POINTS, 0, countB);
       }
+    }
+
+    if (!isolated) {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(true);
     }
 
     const drawSelected = (
       vao: WebGLVertexArrayObject | null,
       pos: Float32Array,
+      scalars: Float32Array,
+      bounds: ScalarBounds,
       rgb: readonly [number, number, number],
       alpha: number,
     ): void => {
@@ -806,10 +1038,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       if (selCount > 0 && vao) {
         gl.uniform1f(
           this.uPointSize,
-          (POINT_SIZE_PX + (isolated ? 0 : SELECTED_POINT_SIZE_BONUS_PX)) * this.currentDpr,
+          pointPx + (isolated ? 0 : SELECTED_POINT_SIZE_BONUS_PX * this.currentDpr),
         );
-        gl.uniform4f(this.uColor, rgb[0], rgb[1], rgb[2], alpha);
-        gl.bindVertexArray(vao);
+        const canScalarSel = isolated && useScalar && scalars.length >= selCount;
+        bindCloudAttribs(vao, canScalarSel, bounds, rgb, alpha);
         gl.drawArrays(gl.POINTS, 0, selCount);
       }
     };
@@ -817,18 +1049,26 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       drawSelected(
         this.vaoSelA,
         this.posSelA,
+        this.scalarSelA,
+        this.boundsA,
         isolated ? this.colorA : this.colorHypercube,
-        isolated ? BASE_POINT_ALPHA * alphaA : SELECTION_POINT_ALPHA,
+        isolated ? baseAlpha * alphaA : SELECTION_POINT_ALPHA,
       );
     }
     if (alphaB > MIN_VISIBLE_ALPHA) {
       drawSelected(
         this.vaoSelB,
         this.posSelB,
+        this.scalarSelB,
+        this.boundsB,
         isolated ? this.colorB : this.colorHypercube,
-        isolated ? BASE_POINT_ALPHA * alphaB : SELECTION_POINT_ALPHA,
+        isolated ? baseAlpha * alphaB : SELECTION_POINT_ALPHA,
       );
     }
+
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(true);
+    gl.uniform1i(this.uUseScalarMap, 0);
 
     const drawRuler = (vao: WebGLVertexArrayObject | null, pos: Float32Array): void => {
       const rulerCount = Math.floor(pos.length / POSITION_STRIDE);
@@ -873,18 +1113,33 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.distance,
     );
 
+    const pointPx = Math.max(1, Math.round(this.appearance.pointSizePx));
+    const baseAlpha = Math.max(0.02, Math.min(1, this.appearance.opacity));
+    const useScalar = this.appearance.colorBy !== "solid";
+
     const plot = (
       buf: Float32Array,
       rgb: readonly [number, number, number],
       alpha: number,
-      sizePx = 2,
+      sizePx = pointPx,
+      scalars: Float32Array | null = null,
+      bounds: ScalarBounds | null = null,
     ): void => {
       if (alpha <= MIN_VISIBLE_ALPHA || buf.length < POSITION_STRIDE) {
         return;
       }
-      ctx.fillStyle = `rgba(${Math.round(rgb[0] * 255)}, ${Math.round(rgb[1] * 255)}, ${Math.round(rgb[2] * 255)}, ${alpha})`;
       const count = Math.floor(buf.length / POSITION_STRIDE);
+      const scalarReady = useScalar && scalars !== null && bounds !== null && scalars.length >= count;
+      if (!scalarReady) {
+        ctx.fillStyle = `rgba(${Math.round(rgb[0] * 255)}, ${Math.round(rgb[1] * 255)}, ${Math.round(rgb[2] * 255)}, ${alpha})`;
+      }
       for (let i = 0; i < count; i += 1) {
+        if (scalarReady && scalars && bounds) {
+          const t = normalizeScalarToT(scalars[i], bounds);
+          const [sr, sg, sb] = sampleLutRgbBytes(this.lutRgba, t);
+          const ptAlpha = t === null ? alpha * 0.45 : alpha;
+          ctx.fillStyle = `rgba(${sr}, ${sg}, ${sb}, ${ptAlpha})`;
+        }
         const idx = i * POSITION_STRIDE;
         const px = buf[idx] * rx + buf[idx + 1] * ry + buf[idx + 2] * rz;
         const py = buf[idx] * ux + buf[idx + 1] * uy + buf[idx + 2] * uz;
@@ -894,27 +1149,44 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
     const isolated = this.isolateSelection && this.selectionMask !== null;
     if (this.isoVisible) {
-      plot(this.posIso, COLOR_ISOTROPIC, ISOTROPIC_POINT_ALPHA, 2.5);
+      plot(this.posIso, COLOR_ISOTROPIC, ISOTROPIC_POINT_ALPHA, Math.max(2, pointPx));
+    }
+    if (this.appearance.additive) {
+      ctx.globalCompositeOperation = "lighter";
     }
     if (!isolated) {
-      plot(this.posA, this.colorA, BASE_POINT_ALPHA * alphaA);
-      plot(this.posB, this.colorB, BASE_POINT_ALPHA * alphaB);
+      plot(this.posA, this.colorA, baseAlpha * alphaA, pointPx, this.scalarsA, this.boundsA);
+      plot(this.posB, this.colorB, baseAlpha * alphaB, pointPx, this.scalarsB, this.boundsB);
+    } else {
+      if (alphaA > MIN_VISIBLE_ALPHA) {
+        plot(
+          this.posSelA,
+          this.colorA,
+          baseAlpha * alphaA,
+          pointPx,
+          this.scalarSelA,
+          this.boundsA,
+        );
+      }
+      if (alphaB > MIN_VISIBLE_ALPHA) {
+        plot(
+          this.posSelB,
+          this.colorB,
+          baseAlpha * alphaB,
+          pointPx,
+          this.scalarSelB,
+          this.boundsB,
+        );
+      }
     }
-    if (alphaA > MIN_VISIBLE_ALPHA) {
-      plot(
-        this.posSelA,
-        isolated ? this.colorA : this.colorHypercube,
-        isolated ? BASE_POINT_ALPHA * alphaA : SELECTION_POINT_ALPHA,
-        isolated ? 2 : 3,
-      );
-    }
-    if (alphaB > MIN_VISIBLE_ALPHA) {
-      plot(
-        this.posSelB,
-        isolated ? this.colorB : this.colorHypercube,
-        isolated ? BASE_POINT_ALPHA * alphaB : SELECTION_POINT_ALPHA,
-        isolated ? 2 : 3,
-      );
+    ctx.globalCompositeOperation = "source-over";
+    if (!isolated) {
+      if (alphaA > MIN_VISIBLE_ALPHA) {
+        plot(this.posSelA, this.colorHypercube, SELECTION_POINT_ALPHA, pointPx + 1);
+      }
+      if (alphaB > MIN_VISIBLE_ALPHA) {
+        plot(this.posSelB, this.colorHypercube, SELECTION_POINT_ALPHA, pointPx + 1);
+      }
     }
     const draw2dRuler = (buf: Float32Array): void => {
       const n = Math.floor(buf.length / POSITION_STRIDE);
@@ -1026,6 +1298,11 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteBuffer(this.bufIso);
       this.gl.deleteBuffer(this.bufSelA);
       this.gl.deleteBuffer(this.bufSelB);
+      this.gl.deleteBuffer(this.bufScalarA);
+      this.gl.deleteBuffer(this.bufScalarB);
+      this.gl.deleteBuffer(this.bufScalarSelA);
+      this.gl.deleteBuffer(this.bufScalarSelB);
+      this.gl.deleteTexture(this.lutTexture);
       this.gl.deleteBuffer(this.bufRulerA);
       this.gl.deleteBuffer(this.bufRulerB);
       this.gl.deleteVertexArray(this.vaoA);

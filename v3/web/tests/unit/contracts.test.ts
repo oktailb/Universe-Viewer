@@ -16,6 +16,14 @@ import {
   hexToRgbaCss,
   type Projection3DMode,
 } from "../../src/renderer/index.js";
+import {
+  MISSING_SCALAR_RGB,
+  buildColormapGradientCss,
+  buildColormapLutRgba,
+  computeScalarBounds,
+  normalizeScalarToT,
+  sampleLutRgbBytes,
+} from "../../src/renderer/colormap.js";
 import { DEFAULT_ISOTROPIC_PARAMS, type ModelSlot, type ParameterSpecDto } from "../../src/ui/index.js";
 import { SixViewsGridRenderer, projectXyztToBasis } from "../../src/renderer/sixViews.js";
 import type { DiagnosticCurveKind } from "../../src/ui/diagnosticsWindow.js";
@@ -72,6 +80,19 @@ describe("Frontend contracts", () => {
     expect(hexToRgb01("#ff0080")).toEqual([1, 0, 128 / 255]);
     expect(hexToRgbaCss("#00ff00", 0.5)).toBe("rgba(0, 255, 0, 0.5)");
     expect(hexToRgb01("invalid")).toEqual([1, 1, 1]);
+
+    const lut = buildColormapLutRgba("viridis");
+    expect(lut.length).toBe(256 * 4);
+    expect(buildColormapGradientCss("spectrum")).toContain("linear-gradient(");
+    const bounds = computeScalarBounds(new Float32Array([0.1, 1.0, 10.0, NaN]), "log", "redshift");
+    expect(bounds.useLog).toBe(true);
+    expect(bounds.invert).toBe(false);
+    expect(normalizeScalarToT(NaN, bounds)).toBeNull();
+    expect(normalizeScalarToT(0, bounds)).toBe(0);
+    expect(sampleLutRgbBytes(lut, null)).toEqual(MISSING_SCALAR_RGB);
+    const magBounds = computeScalarBounds(new Float32Array([16, 22]), "log", "magnitude");
+    expect(magBounds.invert).toBe(true);
+    expect(normalizeScalarToT(16, magBounds)).toBeCloseTo(1, 5);
   });
 
   it("exposes valid Axis 3 defaults and resolves all diagnostic/UI i18n keys", () => {

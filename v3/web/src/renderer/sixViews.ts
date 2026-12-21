@@ -9,6 +9,15 @@
 
 import { t } from "../i18n.js";
 import {
+  DEFAULT_RENDER_APPEARANCE,
+  MISSING_SCALAR_RGB,
+  buildColormapLutRgba,
+  computeScalarBounds,
+  normalizeScalarToT,
+  type RenderAppearance,
+  type ScalarBounds,
+} from "./colormap.js";
+import {
   DEFAULT_DISPLAY_PALETTE,
   computeCrossfadeAlphas,
   hexToRgb01,
@@ -157,6 +166,34 @@ function blendColorParts(hex: string, alpha: number): [number, number, number, n
   return [r, g, b, Math.round(Math.max(0, Math.min(1, alpha)) * 255)];
 }
 
+function addOverExistingU32(
+  dst: number,
+  fgR: number,
+  fgG: number,
+  fgB: number,
+  alpha255: number,
+): number {
+  const dstR = IS_LITTLE_ENDIAN ? dst & 0xff : (dst >>> 24) & 0xff;
+  const dstG = IS_LITTLE_ENDIAN ? (dst >>> 8) & 0xff : (dst >>> 16) & 0xff;
+  const dstB = IS_LITTLE_ENDIAN ? (dst >>> 16) & 0xff : (dst >>> 8) & 0xff;
+  const r = Math.min(255, dstR + ((fgR * alpha255) >> 8));
+  const g = Math.min(255, dstG + ((fgG * alpha255) >> 8));
+  const b = Math.min(255, dstB + ((fgB * alpha255) >> 8));
+  return packRgbaU32(r, g, b, 255);
+}
+
+interface ScalarRasterContext {
+  scalars: Float32Array;
+  bounds: ScalarBounds;
+  lutU32: Uint32Array;
+  lutRgba: Uint8Array;
+  missingU32: number;
+  alpha255: number;
+  missingAlpha255: number;
+  directBlend: boolean;
+  additive: boolean;
+}
+
 /**
  * Rotates `[x, y, z, t, ...]` 4D coordinates into observer basis `[px, py, pz, pt, ...]`
  * using `basis = [Px, Py, Pz, Qx, Qy, Qz, Rx, Ry, Rz, tScale]`, accumulating global
@@ -279,6 +316,12 @@ export class SixViewsGridRenderer {
   private projA: Float32Array = new Float32Array(0);
   private projB: Float32Array = new Float32Array(0);
   private projIso: Float32Array = new Float32Array(0);
+  private scalarsA: Float32Array = new Float32Array(0);
+  private scalarsB: Float32Array = new Float32Array(0);
+  private appearance: RenderAppearance = { ...DEFAULT_RENDER_APPEARANCE };
+  private lutRgba: Uint8Array = buildColormapLutRgba(DEFAULT_RENDER_APPEARANCE.colormap);
+  private boundsA: ScalarBounds = computeScalarBounds(new Float32Array(0), "linear", "solid");
+  private boundsB: ScalarBounds = computeScalarBounds(new Float32Array(0), "linear", "solid");
 
   private isoVisible = false;
   private selectionMask: Uint8Array | null = null;
@@ -628,6 +671,26 @@ export class SixViewsGridRenderer {
     this.render();
   }
 
+  setScalars(scalarsA: Float32Array, scalarsB: Float32Array): void {
+    this.scalarsA = scalarsA;
+    this.scalarsB = scalarsB;
+    this.boundsA = computeScalarBounds(scalarsA, this.appearance.scale, this.appearance.colorBy);
+    this.boundsB = computeScalarBounds(scalarsB, this.appearance.scale, this.appearance.colorBy);
+    this.sceneDirty = true;
+    this.render();
+  }
+
+  setAppearance(appearance: RenderAppearance): void {
+    if (this.appearance.colormap !== appearance.colormap) {
+      this.lutRgba = buildColormapLutRgba(appearance.colormap);
+    }
+    this.appearance = { ...appearance };
+    this.boundsA = computeScalarBounds(this.scalarsA, appearance.scale, appearance.colorBy);
+    this.boundsB = computeScalarBounds(this.scalarsB, appearance.scale, appearance.colorBy);
+    this.sceneDirty = true;
+    this.render();
+  }
+
   private effectiveDpr(pointCount: number): number {
     if (pointCount > HIGH_DENSITY_THRESHOLD) {
       return HIGH_DENSITY_DPR;
@@ -684,8 +747,10 @@ export class SixViewsGridRenderer {
       bgB,
     );
     const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
-    const pointPx =
-      pointsPerView > HIGH_DENSITY_THRESHOLD ? 1 : Math.max(1, Math.round(POINT_SIZE_PX * dpr));
+    const defaultSize = pointsPerView > HIGH_DENSITY_THRESHOLD ? 1 : POINT_SIZE_PX * dpr;
+    const pointPx = Math.max(1, Math.round((this.appearance.pointSizePx / 2.6) * defaultSize));
+    const baseAlpha = Math.max(0.02, Math.min(1, this.appearance.opacity));
+    const useScalar = this.appearance.colorBy !== "solid";
 
     const vStart = onlyViewIdx ?? 0;
     const vEnd = onlyViewIdx !== undefined ? onlyViewIdx + 1 : VIEW_COUNT;
@@ -859,22 +924,70 @@ export class SixViewsGridRenderer {
           }
 
           const blendA = alphaA > MIN_VISIBLE_ALPHA && alphaB > MIN_VISIBLE_ALPHA;
-          const rgbaA = blendA ? blendColorParts(this.palette.modelA, BASE_POINT_ALPHA * alphaA) : null;
+          const additive = this.appearance.additive;
+          const effAlphaA = baseAlpha * alphaA;
+          const effAlphaB = baseAlpha * alphaB;
+          const rgbaA =
+            blendA || additive ? blendColorParts(this.palette.modelA, effAlphaA) : null;
           const solidA = compositeOverOpaqueU32(
             ...hexToRgbBytes(this.palette.modelA),
-            BASE_POINT_ALPHA * alphaA,
+            effAlphaA,
             bgR,
             bgG,
             bgB,
           );
-          const rgbaB = blendA ? blendColorParts(this.palette.modelB, BASE_POINT_ALPHA * alphaB) : null;
+          const rgbaB =
+            blendA || additive ? blendColorParts(this.palette.modelB, effAlphaB) : null;
           const solidB = compositeOverOpaqueU32(
             ...hexToRgbBytes(this.palette.modelB),
-            BASE_POINT_ALPHA * alphaB,
+            effAlphaB,
             bgR,
             bgG,
             bgB,
           );
+          const buildScalarCtx = (
+            scalars: Float32Array,
+            bounds: ScalarBounds,
+            alpha: number,
+          ): ScalarRasterContext | undefined => {
+            if (!useScalar || scalars.length < pointsPerView) {
+              return undefined;
+            }
+            const lutU32 = new Uint32Array(256);
+            for (let k = 0; k < 256; k += 1) {
+              const off = k * 4;
+              lutU32[k] = compositeOverOpaqueU32(
+                this.lutRgba[off],
+                this.lutRgba[off + 1],
+                this.lutRgba[off + 2],
+                alpha,
+                bgR,
+                bgG,
+                bgB,
+              );
+            }
+            return {
+              scalars,
+              bounds,
+              lutU32,
+              lutRgba: this.lutRgba,
+              missingU32: compositeOverOpaqueU32(
+                MISSING_SCALAR_RGB[0],
+                MISSING_SCALAR_RGB[1],
+                MISSING_SCALAR_RGB[2],
+                alpha * 0.45,
+                bgR,
+                bgG,
+                bgB,
+              ),
+              alpha255: Math.round(Math.max(0, Math.min(1, alpha)) * 255),
+              missingAlpha255: Math.round(Math.max(0, Math.min(1, alpha * 0.45)) * 255),
+              directBlend: blendA && !additive,
+              additive,
+            };
+          };
+          const scalarCtxA = buildScalarCtx(this.scalarsA, this.boundsA, effAlphaA);
+          const scalarCtxB = buildScalarCtx(this.scalarsB, this.boundsB, effAlphaB);
           const activeMask = isolated ? mask : null;
 
           if (alphaA > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
@@ -897,6 +1010,8 @@ export class SixViewsGridRenderer {
               pointPx,
               solidA,
               rgbaA,
+              additive,
+              scalarCtxA,
             );
           }
           if (alphaB > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
@@ -919,6 +1034,8 @@ export class SixViewsGridRenderer {
               pointPx,
               solidB,
               rgbaB,
+              additive,
+              scalarCtxB,
             );
           }
 
@@ -1026,12 +1143,56 @@ export class SixViewsGridRenderer {
     pointPx: number,
     solidU32: number,
     blendRgba: [number, number, number, number] | null,
+    additive = false,
+    scalarCtx?: ScalarRasterContext,
   ): void {
     const blendMode = blendRgba !== null;
     const br = blendRgba ? blendRgba[0] : 0;
     const bg = blendRgba ? blendRgba[1] : 0;
     const bb = blendRgba ? blendRgba[2] : 0;
     const ba = blendRgba ? blendRgba[3] : 255;
+
+    const resolvePixelColor = (dst: number, objIdx: number): number => {
+      if (scalarCtx) {
+        const t = normalizeScalarToT(scalarCtx.scalars[objIdx], scalarCtx.bounds);
+        if (t === null) {
+          if (scalarCtx.additive) {
+            return addOverExistingU32(
+              dst,
+              MISSING_SCALAR_RGB[0],
+              MISSING_SCALAR_RGB[1],
+              MISSING_SCALAR_RGB[2],
+              scalarCtx.missingAlpha255,
+            );
+          }
+          if (scalarCtx.directBlend) {
+            return blendOverExistingU32(
+              dst,
+              MISSING_SCALAR_RGB[0],
+              MISSING_SCALAR_RGB[1],
+              MISSING_SCALAR_RGB[2],
+              scalarCtx.missingAlpha255,
+            );
+          }
+          return scalarCtx.missingU32;
+        }
+        const bin = Math.max(0, Math.min(255, Math.round(t * 255)));
+        if (scalarCtx.additive || scalarCtx.directBlend) {
+          const off = bin * 4;
+          const r = scalarCtx.lutRgba[off];
+          const g = scalarCtx.lutRgba[off + 1];
+          const b = scalarCtx.lutRgba[off + 2];
+          return scalarCtx.additive
+            ? addOverExistingU32(dst, r, g, b, scalarCtx.alpha255)
+            : blendOverExistingU32(dst, r, g, b, scalarCtx.alpha255);
+        }
+        return scalarCtx.lutU32[bin];
+      }
+      if (additive && blendMode) {
+        return addOverExistingU32(dst, br, bg, bb, ba);
+      }
+      return blendMode ? blendOverExistingU32(dst, br, bg, bb, ba) : solidU32;
+    };
 
     if (pointPx <= 1) {
       for (let i = 0; i < count; i += 1) {
@@ -1041,7 +1202,7 @@ export class SixViewsGridRenderer {
         const sy = (cy - (buf[off + ay] - yCenter) * scaleY) | 0;
         if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
         const pIdx = sy * w + sx;
-        pix[pIdx] = blendMode ? blendOverExistingU32(pix[pIdx], br, bg, bb, ba) : solidU32;
+        pix[pIdx] = resolvePixelColor(pix[pIdx], i);
       }
       return;
     }
@@ -1060,7 +1221,7 @@ export class SixViewsGridRenderer {
           const px = sx0 + dx;
           if (px < 0 || px >= w) continue;
           const pIdx = row + px;
-          pix[pIdx] = blendMode ? blendOverExistingU32(pix[pIdx], br, bg, bb, ba) : solidU32;
+          pix[pIdx] = resolvePixelColor(pix[pIdx], i);
         }
       }
     }

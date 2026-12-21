@@ -41,7 +41,15 @@ import {
   type RedshiftHistogramDto,
 } from "./ui/diagnosticsWindow.js";
 import { bringFloatingWindowToFront, createFloatingTitleBar } from "./ui/floatingWindow.js";
-import { mountOnlineCatalogWindow } from "./ui/onlineCatalogWindow.js";
+import {
+  extractSyncStateFromText,
+  serializeSyncHeader,
+  type OnlineSyncState,
+} from "./onlineCatalogs.js";
+import {
+  mountOnlineCatalogWindow,
+  type OnlineCatalogController,
+} from "./ui/onlineCatalogWindow.js";
 import { mountSandboxWindow } from "./ui/sandboxWindow.js";
 import {
   compressCatalogCsv,
@@ -79,6 +87,7 @@ interface WasmSessionHandle {
   set_model_parameter(slot: string, paramId: string, value: number): void;
   load_catalog(raw: string, format: string): number;
   append_catalog(raw: string, format: string): number;
+  append_catalog_dedup(raw: string, format: string): number;
   export_catalog_csv(mask: Uint8Array): string;
   load_catalog_bytes(bytes: Uint8Array, format: string): number;
   set_sandbox_model(
@@ -304,6 +313,12 @@ export async function bootstrap(): Promise<void> {
   let session: WasmSessionHandle | null = null;
   let wasmVersion = "";
   let ui: DomUniverseUiController | null = null;
+  let onlineController: OnlineCatalogController | null = null;
+  let activeSyncState: OnlineSyncState | null = null;
+  const updateSyncState = (syncState: OnlineSyncState | null): void => {
+    activeSyncState = syncState;
+    onlineController?.setSyncState(syncState);
+  };
   let abEnabled = false;
   let currentMorph = 0;
   let projection3dMode: Projection3DMode = "orthogonal";
@@ -688,7 +703,11 @@ export async function bootstrap(): Promise<void> {
         if (!session) {
           return;
         }
-        session.load_catalog_bytes(bytes, inferCatalogFormat(file.name));
+        const format = inferCatalogFormat(file.name);
+        session.load_catalog_bytes(bytes, format);
+        const headerText =
+          format !== FORMAT_FITS ? new TextDecoder().decode(bytes.subarray(0, 4096)) : "";
+        updateSyncState(headerText ? extractSyncStateFromText(headerText) : null);
         markCatalogLoaded();
       })
       .catch((err) => {
@@ -757,8 +776,11 @@ export async function bootstrap(): Promise<void> {
       if (!session || session.object_count() === 0) {
         return;
       }
-      const csv = session.export_catalog_csv(new Uint8Array(0));
+      const rawCsv = session.export_catalog_csv(new Uint8Array(0));
       const count = session.object_count();
+      const csv = activeSyncState
+        ? `${serializeSyncHeader({ ...activeSyncState, loadedObjects: count })}${rawCsv}`
+        : rawCsv;
       void compressCatalogCsv(csv)
         .then(({ bytes, compressed }) => {
           const filename = compressed
@@ -788,6 +810,11 @@ export async function bootstrap(): Promise<void> {
             ? await decompressGzipBytes(entry.bytes)
             : entry.bytes;
           const count = session.load_catalog_bytes(bytes, entry.format);
+          const headerText =
+            entry.format !== FORMAT_FITS ? new TextDecoder().decode(bytes.subarray(0, 4096)) : "";
+          const restoredSync =
+            entry.syncState ?? (headerText ? extractSyncStateFromText(headerText) : null);
+          updateSyncState(restoredSync);
           markCatalogLoaded();
           statusEl.textContent = t("ui.catalog.cache_restored", { count });
           statusEl.dataset.state = "ready";
@@ -1200,36 +1227,47 @@ export async function bootstrap(): Promise<void> {
   }
 
   if (onlineWindowEl) {
-    mountOnlineCatalogWindow(
+    onlineController = mountOnlineCatalogWindow(
       onlineWindowEl,
       () => {
         onlineWindowEl.hidden = true;
       },
       {
-        onLoadCsvSlice: (csv: string, isFirstSlice: boolean): number => {
+        getLoadedCount: (): number => session?.object_count() ?? 0,
+        onLoadCsvSlice: (csv: string, isFirstSlice: boolean, dedup = false): number => {
           if (!session) {
             return 0;
           }
           const count = isFirstSlice
             ? session.load_catalog(csv, FORMAT_CSV)
-            : session.append_catalog(csv, FORMAT_CSV);
+            : dedup
+              ? session.append_catalog_dedup(csv, FORMAT_CSV)
+              : session.append_catalog(csv, FORMAT_CSV);
           markCatalogLoaded();
           return count;
         },
-        onPersistCache: async (sourceId) => {
+        onPersistCache: async (syncState) => {
+          updateSyncState(syncState);
           if (!session || !ui || session.object_count() === 0) {
             return;
           }
-          const csv = session.export_catalog_csv(new Uint8Array(0));
-          const { bytes, compressed } = await compressCatalogCsv(csv);
           const count = session.object_count();
+          const persistedSync: OnlineSyncState = {
+            ...syncState,
+            loadedObjects: count,
+          };
+          updateSyncState(persistedSync);
+          const csv = `${serializeSyncHeader(persistedSync)}${session.export_catalog_csv(new Uint8Array(0))}`;
+          const { bytes, compressed } = await compressCatalogCsv(csv);
+          const sourceId = syncState.params.source;
           const filename = compressed ? `${sourceId}_${count}.csv.gz` : `${sourceId}_${count}.csv`;
           const ok = await saveCachedCatalog({
             filename,
             format: FORMAT_CSV,
             bytes,
             objectCount: count,
-            savedAtIso: new Date().toISOString(),
+            savedAtIso: persistedSync.savedAtIso,
+            syncState: persistedSync,
           });
           if (ok) {
             ui.setCachedCatalogInfo(count);
@@ -1269,6 +1307,9 @@ export async function bootstrap(): Promise<void> {
     void loadCachedCatalog()
       .then((cached) => {
         ui?.setCachedCatalogInfo(cached ? cached.objectCount : null);
+        if (cached?.syncState) {
+          updateSyncState(cached.syncState);
+        }
       })
       .catch(() => {
         // Ignore IndexedDB unavailability in private/restricted browsers.

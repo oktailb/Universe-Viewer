@@ -300,6 +300,75 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await cacheRestoreBtn.click();
     await expect(page.getByTestId("catalog-status")).toContainText("4");
 
+    // Simulation d'une session interrompue (tranche 1/2 en cache), reprise sans doublons à la tranche 2/2.
+    await page.evaluate(async () => {
+      const dbReq = indexedDB.open("uv_v3_catalog_cache", 1);
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        dbReq.onsuccess = () => resolve(dbReq.result);
+        dbReq.onerror = () => reject(dbReq.error);
+      });
+      const csv = new TextEncoder().encode("id,ra_deg,dec_deg,z,mag\n1237611,180.1,0.2,1.12,\n");
+      const tx = db.transaction("catalogs", "readwrite");
+      tx.objectStore("catalogs").put({
+        key: "latest",
+        filename: "partial.csv",
+        format: "csv",
+        bytes: csv,
+        objectCount: 1,
+        savedAtIso: new Date().toISOString(),
+        syncState: {
+          version: 1,
+          params: {
+            source: "sdss_qso",
+            raDeg: 180,
+            decDeg: 0,
+            radiusDeg: 30,
+            zMin: 0.1,
+            zMax: 3.5,
+            limit: 100,
+            sliceSize: 50,
+            delayMs: 10,
+            timeoutSec: 25,
+            sliceMode: "auto",
+          },
+          completedSlices: 1,
+          totalSlices: 2,
+          loadedObjects: 1,
+          savedAtIso: new Date().toISOString(),
+        },
+      });
+      await new Promise<void>((resolve) => {
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+      });
+    });
+
+    await page.reload();
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+    await page.getByTestId("catalog-cache-restore-btn").click();
+    await expect(page.getByTestId("catalog-status")).toContainText("1");
+    await page.getByTestId("online-catalog-toggle").click();
+    const resumeBtn = page.getByTestId("online-resume-btn");
+    await expect(resumeBtn).toBeVisible();
+    await expect(resumeBtn).toContainText("2/2");
+
+    sliceHits = 0;
+    await page.unroute("https://skyserver.sdss.org/**");
+    await page.route("https://skyserver.sdss.org/**", async (route) => {
+      sliceHits += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: "text/csv; charset=utf-8",
+        // Contains 1 duplicate ID (1237611) + 1 new ID (999999) to verify deduplication on resume.
+        body: "#Table1\nobjid,ra,dec,z\n1237611,180.1,0.2,1.12\n999999,181.0,1.0,1.50\n",
+      });
+    });
+    await resumeBtn.click();
+    await expect(page.getByTestId("catalog-status")).toContainText("2");
+    expect(sliceHits).toBe(1);
+
     expect(pageErrors).toEqual([]);
   });
 

@@ -1,5 +1,5 @@
 /**
- * Floating tool window for chunked asynchronous catalog fetching from SDSS DR17 and Gaia DR3.
+ * Floating tool window for chunked asynchronous catalog fetching, resume, and deduplicated sync.
  */
 
 import { t } from "../i18n.js";
@@ -14,21 +14,27 @@ import {
   type ChunkProgressEvent,
   type OnlineQueryParams,
   type OnlineSourceId,
+  type OnlineSyncState,
   type SliceStrategy,
 } from "../onlineCatalogs.js";
 import { createFloatingTitleBar } from "./floatingWindow.js";
 
 export interface OnlineCatalogCallbacks {
-  onLoadCsvSlice: (csv: string, isFirstSlice: boolean) => number;
-  onPersistCache?: (sourceId: OnlineSourceId) => Promise<void>;
+  getLoadedCount: () => number;
+  onLoadCsvSlice: (csv: string, isFirstSlice: boolean, dedup?: boolean) => number;
+  onPersistCache?: (syncState: OnlineSyncState) => Promise<void>;
 }
 
-/** Mounts interactive chunked query controls, server tuning settings, and progress bar. */
+export interface OnlineCatalogController {
+  setSyncState: (state: OnlineSyncState | null) => void;
+}
+
+/** Mounts interactive chunked query controls, server tuning settings, resume, and progress bar. */
 export function mountOnlineCatalogWindow(
   container: HTMLElement,
   onClose: () => void,
   callbacks: OnlineCatalogCallbacks,
-): void {
+): OnlineCatalogController {
   container.replaceChildren();
   const titleBar = createFloatingTitleBar(container, t("ui.online.title"), onClose);
 
@@ -151,6 +157,15 @@ export function mountOnlineCatalogWindow(
   settingsGrid.append(modeWrap);
   settingsDetails.append(settingsSummary, settingsGrid);
 
+  const mergeRow = document.createElement("label");
+  mergeRow.className = "checkbox-row";
+  const mergeBox = document.createElement("input");
+  mergeBox.type = "checkbox";
+  mergeBox.dataset.testid = "online-merge-toggle";
+  const mergeText = document.createElement("span");
+  mergeText.textContent = t("ui.online.merge_existing");
+  mergeRow.append(mergeBox, mergeText);
+
   const actionsRow = document.createElement("div");
   actionsRow.className = "online-actions";
   const fetchBtn = document.createElement("button");
@@ -158,6 +173,12 @@ export function mountOnlineCatalogWindow(
   fetchBtn.className = "header-btn";
   fetchBtn.dataset.testid = "online-fetch-btn";
   fetchBtn.textContent = t("ui.online.fetch");
+
+  const resumeBtn = document.createElement("button");
+  resumeBtn.type = "button";
+  resumeBtn.className = "header-btn";
+  resumeBtn.dataset.testid = "online-resume-btn";
+  resumeBtn.hidden = true;
 
   const cancelBtn = document.createElement("button");
   cancelBtn.type = "button";
@@ -178,32 +199,77 @@ export function mountOnlineCatalogWindow(
   status.className = "online-status";
   status.dataset.testid = "online-status";
 
+  let pendingSync: OnlineSyncState | null = null;
   let activeAbort: AbortController | null = null;
+
+  const applySyncState = (state: OnlineSyncState | null): void => {
+    pendingSync = state;
+    if (!state || state.completedSlices >= state.totalSlices) {
+      resumeBtn.hidden = true;
+      return;
+    }
+    sourceSelect.value = state.params.source;
+    raInput.value = String(state.params.raDeg);
+    decInput.value = String(state.params.decDeg);
+    radiusInput.value = String(state.params.radiusDeg);
+    limitInput.value = String(state.params.limit);
+    zMinInput.value = String(state.params.zMin);
+    zMaxInput.value = String(state.params.zMax);
+    sliceSizeInput.value = String(state.params.sliceSize);
+    delayInput.value = String(state.params.delayMs);
+    timeoutInput.value = String(state.params.timeoutSec);
+    sliceModeSelect.value = state.params.sliceMode;
+
+    resumeBtn.textContent = t("ui.online.resume", {
+      next: state.completedSlices + 1,
+      total: state.totalSlices,
+    });
+    resumeBtn.hidden = false;
+    if (!activeAbort && (!status.textContent || status.dataset.state !== "error")) {
+      status.dataset.state = "ready";
+      status.textContent = t("ui.online.sync_ready", {
+        done: state.completedSlices,
+        total: state.totalSlices,
+      });
+    }
+  };
+
   cancelBtn.addEventListener("click", () => {
     activeAbort?.abort();
   });
 
-  fetchBtn.addEventListener("click", () => {
-    const params: Required<OnlineQueryParams> = {
-      source: sourceSelect.value as OnlineSourceId,
-      raDeg: Number(raInput.value),
-      decDeg: Number(decInput.value),
-      radiusDeg: Number(radiusInput.value),
-      zMin: Number(zMinInput.value),
-      zMax: Number(zMaxInput.value),
-      limit: Number(limitInput.value),
-      sliceSize: Number(sliceSizeInput.value),
-      delayMs: Number(delayInput.value),
-      timeoutSec: Number(timeoutInput.value),
-      sliceMode: sliceModeSelect.value as SliceStrategy,
-    };
+  const startChunkedRun = (resumeFrom: OnlineSyncState | null): void => {
+    const params: Required<OnlineQueryParams> = resumeFrom
+      ? { ...resumeFrom.params }
+      : {
+          source: sourceSelect.value as OnlineSourceId,
+          raDeg: Number(raInput.value),
+          decDeg: Number(decInput.value),
+          radiusDeg: Number(radiusInput.value),
+          zMin: Number(zMinInput.value),
+          zMax: Number(zMaxInput.value),
+          limit: Number(limitInput.value),
+          sliceSize: Number(sliceSizeInput.value),
+          delayMs: Number(delayInput.value),
+          timeoutSec: Number(timeoutInput.value),
+          sliceMode: sliceModeSelect.value as SliceStrategy,
+        };
+
+    const existingCount = callbacks.getLoadedCount();
+    const isResuming = resumeFrom !== null;
+    const mergeExisting = isResuming || (mergeBox.checked && existingCount > 0);
+    const startSliceIndex = isResuming ? resumeFrom.completedSlices : 0;
+    const initialLoadedObjects = mergeExisting ? existingCount : 0;
 
     const controller = new AbortController();
     activeAbort = controller;
     fetchBtn.disabled = true;
+    resumeBtn.disabled = true;
     cancelBtn.disabled = false;
     progressEl.hidden = false;
-    progressEl.value = 0;
+    progressEl.value = isResuming
+      ? Math.round((startSliceIndex / Math.max(1, resumeFrom.totalSlices)) * 100)
+      : 0;
     status.dataset.state = "loading";
     status.textContent = t("ui.online.fetching");
 
@@ -238,11 +304,25 @@ export function mountOnlineCatalogWindow(
         onProgress: updateProgress,
       },
       controller.signal,
+      {
+        startSliceIndex,
+        initialLoadedObjects,
+        mergeExisting,
+      },
     )
       .then(async (result) => {
+        const nextSync: OnlineSyncState = {
+          version: 1,
+          params,
+          completedSlices: result.slicesCompleted,
+          totalSlices: result.totalSlices,
+          loadedObjects: result.loadedObjects,
+          savedAtIso: new Date().toISOString(),
+        };
+        applySyncState(nextSync);
         if (result.loadedObjects > 0 && callbacks.onPersistCache) {
           try {
-            await callbacks.onPersistCache(params.source);
+            await callbacks.onPersistCache(nextSync);
           } catch {
             // Non-fatal if IndexedDB quota is exceeded or blocked in private browsing.
           }
@@ -283,10 +363,33 @@ export function mountOnlineCatalogWindow(
       .finally(() => {
         activeAbort = null;
         fetchBtn.disabled = false;
+        resumeBtn.disabled = false;
         cancelBtn.disabled = true;
       });
+  };
+
+  fetchBtn.addEventListener("click", () => startChunkedRun(null));
+  resumeBtn.addEventListener("click", () => {
+    if (pendingSync) {
+      startChunkedRun(pendingSync);
+    }
   });
 
-  body.append(note, sourceLabel, sourceSelect, grid, settingsDetails, actionsRow, progressEl, status);
+  body.append(
+    note,
+    sourceLabel,
+    sourceSelect,
+    grid,
+    settingsDetails,
+    mergeRow,
+    actionsRow,
+    resumeBtn,
+    progressEl,
+    status,
+  );
   container.append(titleBar, body);
+
+  return {
+    setSyncState: applySyncState,
+  };
 }

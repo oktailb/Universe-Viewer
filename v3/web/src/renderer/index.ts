@@ -279,7 +279,10 @@ function compileShader(gl: WebGL2RenderingContext, type: number, src: string): W
   if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
     const info = gl.getShaderInfoLog(shader) ?? "";
     gl.deleteShader(shader);
-    throw new Error(`error.renderer.shader_compile:${info}`);
+    throw Object.assign(new Error("error.renderer.shader_compile"), {
+      key: "error.renderer.shader_compile",
+      params: { detail: info },
+    });
   }
   return shader;
 }

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { activeLocale, t } from "../../src/i18n.js";
+import {
+  SUPPORTED_LOCALES,
+  activeLocale,
+  onLocaleChange,
+  setLocale,
+  t,
+} from "../../src/i18n.js";
 import { formatErrorMessage, inferCatalogFormat } from "../../src/main.js";
 import {
   buildOnlineQueryPlan,
@@ -46,10 +52,27 @@ describe("Frontend contracts", () => {
     expect(spec.default_value).toBeLessThanOrEqual(spec.max);
   });
 
-  it("resolves i18n keys and interpolates parameters from fr.json", () => {
+  it("resolves i18n keys, switches locales at runtime, and checks parity across fr/en/es/de", () => {
     expect(activeLocale()).toBe("fr");
     expect(t("ui.wasm.status.ready", { version: "0.1.0" })).toContain("0.1.0");
     expect(t("missing.key.fallback")).toBe("missing.key.fallback");
+
+    let notifications = 0;
+    const unsubscribe = onLocaleChange(() => {
+      notifications += 1;
+    });
+    try {
+      for (const locale of SUPPORTED_LOCALES) {
+        setLocale(locale);
+        expect(activeLocale()).toBe(locale);
+        expect(t("ui.diagnostics.toggle")).not.toBe("ui.diagnostics.toggle");
+        expect(t("error.renderer.shader_compile", { detail: "err" })).toContain("err");
+      }
+      expect(notifications).toBe(SUPPORTED_LOCALES.length - 1);
+    } finally {
+      unsubscribe();
+      setLocale("fr");
+    }
   });
 
   it("infers catalog formats from file extensions", () => {
@@ -196,6 +219,14 @@ describe("Frontend contracts", () => {
       "error.online.proxy_unavailable",
       "error.wasm.invalid_object_index",
       "error.wasm.invalid_scalar_metric",
+      "error.renderer.shader_create",
+      "error.renderer.shader_compile",
+      "error.renderer.program_create",
+      "ui.locale.label",
+      "ui.locale.fr",
+      "ui.locale.en",
+      "ui.locale.es",
+      "ui.locale.de",
       "ui.colors.mapping.title",
       "ui.colors.by.solid",
       "ui.colors.by.redshift",

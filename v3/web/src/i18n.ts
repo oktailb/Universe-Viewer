@@ -1,22 +1,61 @@
 /**
- * Lightweight external i18n resolver backed by `v3/config/i18n/fr.json`.
+ * Multi-locale external i18n resolver backed by `v3/config/i18n/{fr,en,es,de}.json`.
+ * Supports immediate runtime locale switching with `localStorage` persistence and
+ * listener notifications.
  */
 
+import deCatalog from "../../config/i18n/de.json";
+import enCatalog from "../../config/i18n/en.json";
+import esCatalog from "../../config/i18n/es.json";
 import frCatalog from "../../config/i18n/fr.json";
+
+export const SUPPORTED_LOCALES = ["fr", "en", "es", "de"] as const;
+export type LocaleCode = (typeof SUPPORTED_LOCALES)[number];
 
 export interface I18nCatalog {
   locale: string;
   messages: Record<string, string>;
 }
 
-const activeCatalog: I18nCatalog = frCatalog;
+const LOCALE_STORAGE_KEY = "uv3.locale";
+const DEFAULT_LOCALE: LocaleCode = "fr";
+
+const CATALOGS: Record<LocaleCode, I18nCatalog> = {
+  fr: frCatalog,
+  en: enCatalog,
+  es: esCatalog,
+  de: deCatalog,
+};
+
+const listeners = new Set<() => void>();
+
+export function isLocaleCode(value: string): value is LocaleCode {
+  return (SUPPORTED_LOCALES as readonly string[]).includes(value);
+}
+
+function loadSavedLocale(): LocaleCode {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+      if (saved && isLocaleCode(saved)) {
+        return saved;
+      }
+    }
+  } catch {
+    // Ignore storage access errors in private/restricted browser contexts.
+  }
+  return DEFAULT_LOCALE;
+}
+
+let activeCode: LocaleCode = loadSavedLocale();
 
 /**
  * Resolves a stable English i18n key to its localized string with optional `{name}` interpolation.
- * Falls back to the key itself if missing so untranslated keys are immediately visible.
+ * Falls back to `en` and then to the raw key if missing so untranslated keys remain visible.
  */
 export function t(key: string, params?: Record<string, string | number>): string {
-  const template = activeCatalog.messages[key] ?? key;
+  const catalog = CATALOGS[activeCode];
+  const template = catalog.messages[key] ?? CATALOGS.en.messages[key] ?? key;
   if (!params) {
     return template;
   }
@@ -26,7 +65,40 @@ export function t(key: string, params?: Record<string, string | number>): string
   });
 }
 
-/** Returns the active locale identifier (e.g. `"fr"`). */
-export function activeLocale(): string {
-  return activeCatalog.locale;
+/** Returns the active locale identifier (e.g. `"fr"`, `"en"`, `"es"`, `"de"`). */
+export function activeLocale(): LocaleCode {
+  return activeCode;
+}
+
+/**
+ * Switches the active locale immediately, persists it in `localStorage`, updates document
+ * metadata, and notifies all subscribed UI listeners.
+ */
+export function setLocale(locale: LocaleCode): void {
+  if (!isLocaleCode(locale) || locale === activeCode) {
+    return;
+  }
+  activeCode = locale;
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = locale;
+    document.title = t("ui.app.title");
+  }
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+/** Registers a callback invoked immediately after `setLocale(...)` changes the active language. */
+export function onLocaleChange(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }

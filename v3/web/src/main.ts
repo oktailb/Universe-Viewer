@@ -9,12 +9,17 @@
 import "./style.css";
 import { t } from "./i18n.js";
 import {
-  DEFAULT_DISPLAY_PALETTE,
   WebGl2CosmographyRenderer,
   type DisplayPalette,
   type Projection3DMode,
   type ViewMode,
 } from "./renderer/index.js";
+import {
+  DEFAULT_RENDER_APPEARANCE,
+  computeScalarBounds,
+  type RenderAppearance,
+} from "./renderer/colormap.js";
+import { mountColorsWindow, type ColorsWindowController } from "./ui/colorsWindow.js";
 import { SixViewsGridRenderer, type AxisBoxSelection, type HypercubeAxis } from "./renderer/sixViews.js";
 import {
   DEFAULT_ISOTROPIC_PARAMS,
@@ -40,7 +45,7 @@ import {
   type DiagnosticCurveKind,
   type RedshiftHistogramDto,
 } from "./ui/diagnosticsWindow.js";
-import { bringFloatingWindowToFront, createFloatingTitleBar } from "./ui/floatingWindow.js";
+import { bringFloatingWindowToFront } from "./ui/floatingWindow.js";
 import {
   extractSyncStateFromText,
   serializeSyncHeader,
@@ -115,6 +120,7 @@ interface WasmSessionHandle {
     decRad: number,
     betaRad: number,
   ): Float32Array;
+  compute_object_scalars_f32(slot: string, metric: string): Float32Array;
   generate_isotropic_cone_f32(
     slot: string,
     count: number,
@@ -313,12 +319,14 @@ export async function bootstrap(): Promise<void> {
   let session: WasmSessionHandle | null = null;
   let wasmVersion = "";
   let ui: DomUniverseUiController | null = null;
+  let colorsController: ColorsWindowController | null = null;
   let onlineController: OnlineCatalogController | null = null;
   let activeSyncState: OnlineSyncState | null = null;
   const updateSyncState = (syncState: OnlineSyncState | null): void => {
     activeSyncState = syncState;
     onlineController?.setSyncState(syncState);
   };
+  let appearance: RenderAppearance = { ...DEFAULT_RENDER_APPEARANCE };
   let abEnabled = false;
   let currentMorph = 0;
   let projection3dMode: Projection3DMode = "orthogonal";
@@ -337,9 +345,13 @@ export async function bootstrap(): Promise<void> {
   let dirtySixA = true;
   let dirtySixB = true;
   let dirtySixBasis = true;
+  let dirtyScalarsA = false;
+  let dirtyScalarsB = false;
   let lastIsoAgeH0 = NaN;
   let cached4dA: Float32Array = new Float32Array(0);
   let cached4dB: Float32Array = new Float32Array(0);
+  let cachedScalarsA: Float32Array = new Float32Array(0);
+  let cachedScalarsB: Float32Array = new Float32Array(0);
   let cachedBasisA: Float32Array = new Float32Array(10);
   let cachedBasisB: Float32Array = new Float32Array(10);
   let rafHandle: number | null = null;
@@ -589,12 +601,38 @@ export async function bootstrap(): Promise<void> {
       if (count === 0) {
         ui.setComparisonReport(null);
         sixViews.setProjections(new Float32Array(0), new Float32Array(0));
+        colorsController?.updateLegend(null, appearance);
         dirtyA = false;
         dirtyB = false;
         dirtyCompare = false;
         dirtySixA = false;
         dirtySixB = false;
+        dirtyScalarsA = false;
+        dirtyScalarsB = false;
       } else {
+        if (appearance.colorBy !== "solid" && (dirtyScalarsA || (abEnabled && dirtyScalarsB))) {
+          const metric = appearance.colorBy;
+          const catalogOnlyMetric = metric === "redshift" || metric === "magnitude";
+          if (dirtyScalarsA) {
+            cachedScalarsA = session.compute_object_scalars_f32("A", metric);
+            renderer.setScalarsA(cachedScalarsA);
+            dirtyScalarsA = false;
+          }
+          if (abEnabled && dirtyScalarsB) {
+            cachedScalarsB =
+              catalogOnlyMetric || metric === "ab_diff"
+                ? cachedScalarsA
+                : session.compute_object_scalars_f32("B", metric);
+            renderer.setScalarsB(cachedScalarsB);
+            dirtyScalarsB = false;
+          }
+          sixViews.setScalars(cachedScalarsA, abEnabled ? cachedScalarsB : cachedScalarsA);
+          colorsController?.updateLegend(
+            computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy),
+            appearance,
+          );
+        }
+
         if (activeViewMode === "six") {
           const dataChanged = dirtySixA || (abEnabled && dirtySixB);
           if (dataChanged) {
@@ -683,6 +721,29 @@ export async function bootstrap(): Promise<void> {
     syncSlotValues(slot);
   };
 
+  const isModelDependentColor = (): boolean =>
+    appearance.colorBy === "distance" ||
+    appearance.colorBy === "abs_magnitude" ||
+    appearance.colorBy === "ab_diff";
+
+  const markSlotModelDirty = (slot: ModelSlot): void => {
+    if (slot === "A") {
+      dirtyA = true;
+      dirtySixA = true;
+      dirtyIso = isoEnabled;
+      dirtyIsoSix = isoEnabled;
+    } else {
+      dirtyB = true;
+      dirtySixB = true;
+    }
+    if (isModelDependentColor()) {
+      dirtyScalarsA = dirtyScalarsA || slot === "A" || appearance.colorBy === "ab_diff";
+      dirtyScalarsB = dirtyScalarsB || slot === "B" || appearance.colorBy === "ab_diff";
+    }
+    dirtyCompare = true;
+    scheduleRefresh();
+  };
+
   const markCatalogLoaded = (): void => {
     clearSelectionState();
     clearRulerState();
@@ -691,6 +752,10 @@ export async function bootstrap(): Promise<void> {
     dirtyCompare = true;
     dirtySixA = true;
     dirtySixB = true;
+    if (appearance.colorBy !== "solid") {
+      dirtyScalarsA = true;
+      dirtyScalarsB = true;
+    }
     scheduleRefresh();
   };
 
@@ -830,17 +895,7 @@ export async function bootstrap(): Promise<void> {
       }
       session.set_slot_model(slot, modelId);
       syncSlotParameters(slot);
-      if (slot === "A") {
-        dirtyA = true;
-        dirtySixA = true;
-        dirtyIso = isoEnabled;
-        dirtyIsoSix = isoEnabled;
-      } else {
-        dirtyB = true;
-        dirtySixB = true;
-      }
-      dirtyCompare = true;
-      scheduleRefresh();
+      markSlotModelDirty(slot);
     },
     onParameterChange: (slot: ModelSlot, paramId: string, value: number) => {
       if (!session) {
@@ -850,17 +905,7 @@ export async function bootstrap(): Promise<void> {
         session.set_model_parameter(slot, paramId, value);
         // Keep linked closure parameters (e.g. Ω_k, Ω_Λ) synchronized with WASM state.
         syncSlotValues(slot);
-        if (slot === "A") {
-          dirtyA = true;
-          dirtySixA = true;
-          dirtyIso = isoEnabled;
-          dirtyIsoSix = isoEnabled;
-        } else {
-          dirtyB = true;
-          dirtySixB = true;
-        }
-        dirtyCompare = true;
-        scheduleRefresh();
+        markSlotModelDirty(slot);
       } catch (err) {
         syncSlotValues(slot);
         statusEl.dataset.state = "error";
@@ -903,6 +948,12 @@ export async function bootstrap(): Promise<void> {
       } else {
         dirtyB = true;
         dirtySixB = true;
+        if (appearance.colorBy !== "solid") {
+          dirtyScalarsB = true;
+          if (appearance.colorBy === "ab_diff") {
+            dirtyScalarsA = true;
+          }
+        }
         dirtyCompare = true;
       }
       scheduleRefresh();
@@ -937,12 +988,7 @@ export async function bootstrap(): Promise<void> {
         session.set_model_parameter("A", "Om0", om0);
         session.set_model_parameter("A", "Ode0", ode0);
         syncSlotValues("A");
-        dirtyA = true;
-        dirtySixA = true;
-        dirtyIso = isoEnabled;
-        dirtyIsoSix = isoEnabled;
-        dirtyCompare = true;
-        scheduleRefresh();
+        markSlotModelDirty("A");
       } catch {
         // Ignore clicks on models that do not expose Om0 / Ode0 (e.g. tired light).
       }
@@ -1049,62 +1095,42 @@ export async function bootstrap(): Promise<void> {
   }
 
   if (colorsToggle && colorsWindow) {
-    const palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
-    const applyPalette = (): void => {
-      renderer.setPalette(palette);
-      sixViews.setPalette(palette);
-      diagnosticsWindow.setColors(palette.modelA, palette.modelB);
-    };
-
     colorsToggle.textContent = t("ui.colors.toggle");
-    const titleBar = createFloatingTitleBar(colorsWindow, t("ui.colors.title"), () => {
-      colorsWindow.hidden = true;
-      colorsToggle.classList.remove("active");
-    });
-
-    const body = document.createElement("div");
-    body.className = "floating-body";
-    const inputs: Partial<Record<keyof DisplayPalette, HTMLInputElement>> = {};
-    for (const [key, labelKey] of [
-      ["modelA", "ui.colors.model_a"],
-      ["modelB", "ui.colors.model_b"],
-      ["background", "ui.colors.background"],
-      ["hypercube", "ui.colors.hypercube"],
-    ] as const) {
-      const row = document.createElement("label");
-      row.className = "color-row";
-      const text = document.createElement("span");
-      text.textContent = t(labelKey);
-      const picker = document.createElement("input");
-      picker.type = "color";
-      picker.value = palette[key];
-      picker.dataset.testid = `color-picker-${key}`;
-      picker.addEventListener("input", () => {
-        palette[key] = picker.value;
-        applyPalette();
-      });
-      inputs[key] = picker;
-      row.append(text, picker);
-      body.append(row);
-    }
-
-    const resetBtn = document.createElement("button");
-    resetBtn.type = "button";
-    resetBtn.className = "header-btn";
-    resetBtn.textContent = t("ui.colors.reset");
-    resetBtn.addEventListener("click", () => {
-      Object.assign(palette, DEFAULT_DISPLAY_PALETTE);
-      for (const k of Object.keys(DEFAULT_DISPLAY_PALETTE) as (keyof DisplayPalette)[]) {
-        const inp = inputs[k];
-        if (inp) inp.value = palette[k];
-      }
-      applyPalette();
-    });
-    body.append(resetBtn);
-    colorsWindow.append(titleBar, body);
-
+    colorsController = mountColorsWindow(
+      colorsWindow,
+      () => {
+        colorsWindow.hidden = true;
+        colorsToggle.classList.remove("active");
+      },
+      {
+        onPaletteChange: (nextPalette: DisplayPalette) => {
+          renderer.setPalette(nextPalette);
+          sixViews.setPalette(nextPalette);
+          diagnosticsWindow.setColors(nextPalette.modelA, nextPalette.modelB);
+        },
+        onAppearanceChange: (nextAppearance: RenderAppearance) => {
+          const prevColorBy = appearance.colorBy;
+          appearance = nextAppearance;
+          renderer.setAppearance(nextAppearance);
+          sixViews.setAppearance(nextAppearance);
+          if (nextAppearance.colorBy === "solid") {
+            colorsController?.updateLegend(null, nextAppearance);
+            return;
+          }
+          if (nextAppearance.colorBy !== prevColorBy || cachedScalarsA.length === 0) {
+            dirtyScalarsA = true;
+            dirtyScalarsB = true;
+            scheduleRefresh();
+            return;
+          }
+          colorsController?.updateLegend(
+            computeScalarBounds(cachedScalarsA, nextAppearance.scale, nextAppearance.colorBy),
+            nextAppearance,
+          );
+        },
+      },
+    );
     bindFloatingToggle(colorsToggle, colorsWindow);
-    applyPalette();
   }
 
   if (sandboxToggle && sandboxWindow) {
@@ -1131,17 +1157,7 @@ export async function bootstrap(): Promise<void> {
             session.get_slot_model_id("B"),
           );
           syncSlotParameters(slot);
-          if (slot === "A") {
-            dirtyA = true;
-            dirtySixA = true;
-            dirtyIso = isoEnabled;
-            dirtyIsoSix = isoEnabled;
-          } else {
-            dirtyB = true;
-            dirtySixB = true;
-          }
-          dirtyCompare = true;
-          scheduleRefresh();
+          markSlotModelDirty(slot);
         },
         onRequestExportJson: (slot: ModelSlot) => {
           if (!session) return null;

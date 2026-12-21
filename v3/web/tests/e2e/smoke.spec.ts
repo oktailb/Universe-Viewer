@@ -397,6 +397,34 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(status).toContainText("votable_xml");
     await expect(status).not.toContainText("{detail}");
 
+    // Fenêtre Couleurs : coloration par redshift, échelle log, taille/opacité, additif et légende en 3D + 6 vues.
+    await page.getByTestId("catalog-file-input").setInputFiles(CATALOG_HTML_PATH);
+    await expect(page.getByTestId("catalog-status")).toContainText("1000");
+
+    await page.getByTestId("colors-toggle").click();
+    await expect(page.getByTestId("colors-window")).toBeVisible();
+    await page.getByTestId("color-by-select").selectOption("redshift");
+    const legend = page.getByTestId("color-legend");
+    await expect(legend).toBeVisible();
+    await expect(legend).toContainText("z");
+
+    await page.getByTestId("colormap-select").selectOption("viridis");
+    await page.getByTestId("color-scale-select").selectOption("log");
+    await page.getByTestId("point-size-input").fill("3.6");
+    await page.getByTestId("point-size-input").dispatchEvent("input");
+    await page.getByTestId("point-opacity-input").fill("0.35");
+    await page.getByTestId("point-opacity-input").dispatchEvent("input");
+    await page.getByTestId("additive-blend-toggle").check();
+
+    await page.getByTestId("tab-view").click();
+    await page.getByTestId("view-mode-select").selectOption("six");
+    await expect(page.getByTestId("six-views")).toBeVisible();
+
+    await page.getByTestId("color-reset-btn").click();
+    await expect(page.getByTestId("color-by-select")).toHaveValue("solid");
+    await expect(legend).toBeHidden();
+    await expect(page.getByTestId("additive-blend-toggle")).not.toBeChecked();
+
     expect(pageErrors).toEqual([]);
   });
 });

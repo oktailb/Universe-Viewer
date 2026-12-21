@@ -191,6 +191,21 @@ describe("Frontend contracts", () => {
       "error.online.timeout",
       "error.online.proxy_unavailable",
       "error.wasm.invalid_object_index",
+      "error.wasm.invalid_scalar_metric",
+      "ui.colors.mapping.title",
+      "ui.colors.by.solid",
+      "ui.colors.by.redshift",
+      "ui.colors.by.distance",
+      "ui.colors.by.magnitude",
+      "ui.colors.by.abs_magnitude",
+      "ui.colors.by.ab_diff",
+      "ui.colors.palette.viridis",
+      "ui.colors.scale.log",
+      "ui.colors.point_size",
+      "ui.colors.opacity",
+      "ui.colors.additive",
+      "ui.colors.legend.none_available",
+      "ui.colors.legend.missing",
     ];
     for (const key of requiredKeys) {
       const translated = t(key);

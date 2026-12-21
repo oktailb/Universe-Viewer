@@ -3,6 +3,7 @@
  */
 
 import { t } from "../i18n.js";
+import { triggerDataUrlDownload } from "../catalogStorage.js";
 import type { Curve2DDto } from "./omegaPlane.js";
 import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
 
@@ -264,8 +265,52 @@ export class DiagnosticsWindow {
     statusEl.dataset.testid = "diagnostics-status";
     this.statusEl = statusEl;
 
-    body.append(controls, selRow, canvas, legend, statusEl);
+    const exportPngBtn = document.createElement("button");
+    exportPngBtn.type = "button";
+    exportPngBtn.className = "header-btn";
+    exportPngBtn.dataset.testid = "diagnostics-export-png-btn";
+    bindText(exportPngBtn, "ui.export_png");
+    exportPngBtn.addEventListener("click", () => {
+      const url = this.capturePngDataUrl();
+      if (url) {
+        const kind = (this.kindSelect?.value ?? "distance") as DiagnosticCurveKind;
+        triggerDataUrlDownload(url, `universe_diagnostic_${kind}.png`);
+      }
+    });
+
+    body.append(controls, selRow, canvas, legend, statusEl, exportPngBtn);
     root.append(titleBar, body);
+  }
+
+  capturePngDataUrl(): string | null {
+    const src = this.canvas;
+    if (!src || src.width <= 0 || src.height <= 0) {
+      return null;
+    }
+    const pad = 16;
+    const headerH = 26;
+    const footerH = 24;
+    const out = document.createElement("canvas");
+    out.width = src.width + pad * 2;
+    out.height = src.height + headerH + footerH + pad;
+    const ctx = out.getContext("2d");
+    if (!ctx) {
+      return src.toDataURL("image/png");
+    }
+    ctx.fillStyle = BG_COLOR;
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.font = "bold 13px sans-serif";
+    ctx.fillStyle = "#e2e8f0";
+    const title = this.kindSelect?.selectedOptions[0]?.textContent ?? t("ui.diagnostics.title");
+    ctx.fillText(title, pad, 18);
+    ctx.drawImage(src, pad, headerH);
+    const summary = this.statusEl?.textContent ?? "";
+    if (summary) {
+      ctx.font = "11px sans-serif";
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText(summary, pad, headerH + src.height + 16);
+    }
+    return out.toDataURL("image/png");
   }
 
   setAbEnabled(enabled: boolean): void {

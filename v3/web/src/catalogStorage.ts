@@ -38,6 +38,15 @@ export function triggerBlobDownload(bytes: Uint8Array, filename: string, mimeTyp
   copy.set(bytes);
   const blob = new Blob([copy.buffer], { type: mimeType });
   const url = URL.createObjectURL(blob);
+  triggerDataUrlDownload(url, filename, () => setTimeout(() => URL.revokeObjectURL(url), 1000));
+}
+
+/** Triggers a local browser file download from a `data:` or `blob:` URL. */
+export function triggerDataUrlDownload(
+  url: string,
+  filename: string,
+  onAfterClick?: () => void,
+): void {
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
@@ -45,7 +54,7 @@ export function triggerBlobDownload(bytes: Uint8Array, filename: string, mimeTyp
   document.body.append(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  onAfterClick?.();
 }
 
 function openCacheDb(): Promise<IDBDatabase | null> {

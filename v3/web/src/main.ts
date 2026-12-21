@@ -72,6 +72,7 @@ import {
   loadCachedCatalog,
   saveCachedCatalog,
   triggerBlobDownload,
+  triggerDataUrlDownload,
 } from "./catalogStorage.js";
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -315,6 +316,9 @@ export async function bootstrap(): Promise<void> {
   );
   const localeSelect = document.querySelector<HTMLSelectElement>(
     "[data-testid='locale-select']",
+  );
+  const exportPngBtn = document.querySelector<HTMLButtonElement>(
+    "[data-testid='export-png-btn']",
   );
   const appTitleEl = document.getElementById("app-title");
   const onlineWindowEl = document.querySelector<HTMLElement>(
@@ -1354,6 +1358,34 @@ export async function bootstrap(): Promise<void> {
     });
   }
 
+  if (exportPngBtn) {
+    exportPngBtn.addEventListener("click", () => {
+      if (activeViewMode === "six") {
+        const url = sixViews.capturePngDataUrl();
+        if (url) {
+          triggerDataUrlDownload(url, "universe_six_views.png");
+        }
+        return;
+      }
+      let legend: { title: string; minLabel: string; maxLabel: string } | null = null;
+      if (appearance.colorBy !== "solid" && cachedScalarsA.length > 0) {
+        const bounds = computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy);
+        const minVal = bounds.invert ? bounds.max : bounds.min;
+        const maxVal = bounds.invert ? bounds.min : bounds.max;
+        const fmt = (v: number): string => (Math.abs(v) >= 100 ? Math.round(v).toString() : v.toFixed(2));
+        legend = {
+          title: t(`ui.colors.by.${appearance.colorBy}`),
+          minLabel: fmt(minVal),
+          maxLabel: fmt(maxVal),
+        };
+      }
+      const url = renderer.capturePngDataUrl(legend);
+      if (url) {
+        triggerDataUrlDownload(url, "universe_3d.png");
+      }
+    });
+  }
+
   const syncHeaderLocale = (): void => {
     const loc = activeLocale();
     document.documentElement.lang = loc;
@@ -1376,6 +1408,7 @@ export async function bootstrap(): Promise<void> {
     if (colorsToggle) colorsToggle.textContent = t("ui.colors.toggle");
     if (sandboxToggle) sandboxToggle.textContent = t("ui.sandbox.toggle");
     if (diagnosticsToggle) diagnosticsToggle.textContent = t("ui.diagnostics.toggle");
+    if (exportPngBtn) exportPngBtn.textContent = t("ui.export_png");
     if (statusEl.dataset.state === "ready" && wasmVersion) {
       statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
     } else if (statusEl.dataset.state === "missing-wasm") {

@@ -178,6 +178,7 @@
     "ui.ruler.distance_b": "Geodesic distance B: {mpc} Mpc",
     "ui.ruler.clear": "Clear measurement",
     "ui.colors.toggle": "Colors",
+    "ui.export_png": "Export PNG",
     "ui.colors.title": "Palette & rendering",
     "ui.colors.model_a": "Model A",
     "ui.colors.model_b": "Model B",

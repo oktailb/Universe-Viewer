@@ -164,6 +164,19 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("diagnostics-status")).toContainText("7236");
     await expect(page.getByTestId("diagnostics-status")).toContainText("σ");
 
+    // Export PNG des vues et des graphes diagnostiques.
+    const [dlView] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByTestId("export-png-btn").click(),
+    ]);
+    expect(dlView.suggestedFilename()).toBe("universe_six_views.png");
+
+    const [dlDiag] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByTestId("diagnostics-export-png-btn").click(),
+    ]);
+    expect(dlDiag.suggestedFilename()).toBe("universe_diagnostic_correlation_xi.png");
+
     expect(pageErrors).toEqual([]);
   });
 

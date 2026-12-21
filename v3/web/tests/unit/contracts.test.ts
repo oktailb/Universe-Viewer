@@ -256,6 +256,7 @@ describe("Frontend contracts", () => {
       "ui.locale.en",
       "ui.locale.es",
       "ui.locale.de",
+      "ui.export_png",
       "ui.colors.mapping.title",
       "ui.colors.by.solid",
       "ui.colors.by.redshift",

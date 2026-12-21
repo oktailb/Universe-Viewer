@@ -178,6 +178,7 @@
     "ui.ruler.distance_b": "Geodätischer Abstand B: {mpc} Mpc",
     "ui.ruler.clear": "Messung löschen",
     "ui.colors.toggle": "Farben",
+    "ui.export_png": "PNG-Export",
     "ui.colors.title": "Farbpalette & Darstellung",
     "ui.colors.model_a": "Modell A",
     "ui.colors.model_b": "Modell B",

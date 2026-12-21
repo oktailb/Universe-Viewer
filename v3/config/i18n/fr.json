@@ -178,6 +178,7 @@
     "ui.ruler.distance_b": "Distance géodésique B : {mpc} Mpc",
     "ui.ruler.clear": "Effacer la mesure",
     "ui.colors.toggle": "Couleurs",
+    "ui.export_png": "Export PNG",
     "ui.colors.title": "Palette & rendu",
     "ui.colors.model_a": "Modèle A",
     "ui.colors.model_b": "Modèle B",

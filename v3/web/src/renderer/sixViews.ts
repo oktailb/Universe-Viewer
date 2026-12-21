@@ -515,6 +515,41 @@ export class SixViewsGridRenderer {
     }
   }
 
+  capturePngDataUrl(): string | null {
+    if (this.canvases.length < VIEW_COUNT) {
+      return null;
+    }
+    this.render();
+    const cellW = Math.max(...this.canvases.map((c) => c.width), CANVAS_WIDTH_PX);
+    const cellH = Math.max(...this.canvases.map((c) => c.height), CANVAS_HEIGHT_PX);
+    const pad = 16;
+    const capH = 22;
+    const out = document.createElement("canvas");
+    out.width = pad * 4 + cellW * 3;
+    out.height = pad * 3 + (cellH + capH) * 2;
+    const ctx = out.getContext("2d");
+    if (!ctx) {
+      return null;
+    }
+    ctx.fillStyle = this.palette.background;
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.font = "13px sans-serif";
+    ctx.fillStyle = "#cbd5e1";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i < VIEW_COUNT; i += 1) {
+      const col = i % 3;
+      const row = Math.floor(i / 3);
+      const x = pad + col * (cellW + pad);
+      const y = pad + row * (cellH + capH + pad);
+      ctx.fillText(t(SIX_VIEW_KEYS[i]), x + 4, y + capH / 2);
+      const tile = this.canvases[i];
+      if (tile && tile.width > 0 && tile.height > 0) {
+        ctx.drawImage(tile, x, y + capH, cellW, cellH);
+      }
+    }
+    return out.toDataURL("image/png");
+  }
+
   private syncCursor(): void {
     const cursor = this.selectMode || this.rulerMode ? "crosshair" : "grab";
     for (const c of this.canvases) {

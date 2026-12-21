@@ -214,6 +214,11 @@ export interface CosmographyRenderer {
   setMorphFactor(alpha: number): void;
   setPalette(palette: DisplayPalette): void;
   setAppearance(appearance: RenderAppearance): void;
+  capturePngDataUrl(legend?: {
+    title: string;
+    minLabel: string;
+    maxLabel: string;
+  } | null): string | null;
   render(): void;
   dispose(): void;
 }
@@ -1299,6 +1304,61 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         );
       }
     }
+  }
+
+  capturePngDataUrl(
+    legend?: { title: string; minLabel: string; maxLabel: string } | null,
+  ): string | null {
+    const src = this.canvas;
+    if (!src || src.width <= 0 || src.height <= 0) {
+      return null;
+    }
+    // Render synchronously right before copying because WebGL2 clears non-preserved backbuffers.
+    this.render();
+    const out = document.createElement("canvas");
+    out.width = src.width;
+    out.height = src.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) {
+      return src.toDataURL("image/png");
+    }
+    ctx.drawImage(src, 0, 0);
+    if (legend && this.appearance.colorBy !== "solid") {
+      const pad = Math.round(14 * this.currentDpr);
+      const barW = Math.min(Math.round(220 * this.currentDpr), Math.floor(out.width * 0.4));
+      const boxH = Math.round(52 * this.currentDpr);
+      const boxW = barW + pad * 2;
+      const bx = out.width - boxW - pad;
+      const by = out.height - boxH - pad;
+      if (bx > 0 && by > 0) {
+        ctx.fillStyle = "rgba(8, 10, 18, 0.82)";
+        ctx.fillRect(bx, by, boxW, boxH);
+        ctx.strokeStyle = "rgba(147, 161, 190, 0.45)";
+        ctx.strokeRect(bx, by, boxW, boxH);
+        const fontPx = Math.max(10, Math.round(11 * this.currentDpr));
+        ctx.font = `${fontPx}px sans-serif`;
+        ctx.fillStyle = "#e2e8f0";
+        ctx.textAlign = "center";
+        ctx.fillText(legend.title, bx + boxW / 2, by + Math.round(15 * this.currentDpr));
+        const barX = bx + pad;
+        const barY = by + Math.round(21 * this.currentDpr);
+        const barH = Math.max(6, Math.round(10 * this.currentDpr));
+        const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+        for (let k = 0; k <= 8; k += 1) {
+          const t = k / 8;
+          const [r, g, b] = sampleLutRgbBytes(this.lutRgba, t);
+          grad.addColorStop(t, `rgb(${r},${g},${b})`);
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(barX, barY, barW, barH);
+        ctx.fillStyle = "#cbd5e1";
+        ctx.textAlign = "left";
+        ctx.fillText(legend.minLabel, barX, barY + barH + Math.round(13 * this.currentDpr));
+        ctx.textAlign = "right";
+        ctx.fillText(legend.maxLabel, barX + barW, barY + barH + Math.round(13 * this.currentDpr));
+      }
+    }
+    return out.toDataURL("image/png");
   }
 
   dispose(): void {

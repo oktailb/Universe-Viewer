@@ -24,6 +24,10 @@ const MAX_DEVICE_PIXEL_RATIO = 3;
 const SELECTED_POINT_SIZE_BONUS_PX = 1.6;
 const SELECTION_POINT_ALPHA = 0.96;
 const RAD_TO_DEG = 180 / Math.PI;
+const RULER_PICK_RADIUS_PX = 14;
+const RULER_CLICK_DRAG_TOLERANCE_PX = 5;
+const RULER_POINT_SIZE_PX = 7.5;
+const COLOR_RULER: readonly [number, number, number] = [1.0, 0.82, 0.4];
 
 function extractSelectedPositions(src: Float32Array, mask: Uint8Array | null): Float32Array {
   if (!mask || src.length < POSITION_STRIDE) {
@@ -145,6 +149,9 @@ export interface CosmographyRenderer {
   setIsotropicVisible(visible: boolean): void;
   setSelectionMask(mask: Uint8Array | null): void;
   setIsolateSelection(isolated: boolean): void;
+  setRulerMode(enabled: boolean): void;
+  setRulerIndices(indexA: number | null, indexB: number | null): void;
+  setOnObjectPick?(cb: ((index: number) => void) | null): void;
   setObserverFrame(raRad: number, decRad: number, betaRad: number): void;
   setOnFrameDrag?(cb: FrameDragCallback | null): void;
   setViewMode(mode: ViewMode): void;
@@ -323,11 +330,15 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private bufIso: WebGLBuffer | null = null;
   private bufSelA: WebGLBuffer | null = null;
   private bufSelB: WebGLBuffer | null = null;
+  private bufRulerA: WebGLBuffer | null = null;
+  private bufRulerB: WebGLBuffer | null = null;
   private vaoA: WebGLVertexArrayObject | null = null;
   private vaoB: WebGLVertexArrayObject | null = null;
   private vaoIso: WebGLVertexArrayObject | null = null;
   private vaoSelA: WebGLVertexArrayObject | null = null;
   private vaoSelB: WebGLVertexArrayObject | null = null;
+  private vaoRulerA: WebGLVertexArrayObject | null = null;
+  private vaoRulerB: WebGLVertexArrayObject | null = null;
   private uMvp: WebGLUniformLocation | null = null;
   private uPointSize: WebGLUniformLocation | null = null;
   private uColor: WebGLUniformLocation | null = null;
@@ -337,8 +348,13 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private posIso: Float32Array = new Float32Array(0);
   private posSelA: Float32Array = new Float32Array(0);
   private posSelB: Float32Array = new Float32Array(0);
+  private posRulerA: Float32Array = new Float32Array(0);
+  private posRulerB: Float32Array = new Float32Array(0);
   private selectionMask: Uint8Array | null = null;
   private isolateSelection = false;
+  private rulerMode = false;
+  private rulerIndices: [number | null, number | null] = [null, null];
+  private onObjectPick: ((index: number) => void) | null = null;
   private isoVisible = false;
   private viewMode: ViewMode = "morph";
   private morph = 0;
@@ -353,6 +369,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private onFrameDrag: FrameDragCallback | null = null;
   private distance = DEFAULT_CAMERA_DISTANCE_MPC;
   private dragging = false;
+  private movedSinceDown = false;
+  private downClientX = 0;
+  private downClientY = 0;
   private lastX = 0;
   private lastY = 0;
   private resizeObserver: ResizeObserver | null = null;
@@ -360,6 +379,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   private readonly onPointerDown = (e: PointerEvent): void => {
     this.dragging = true;
+    this.movedSinceDown = false;
+    this.downClientX = e.clientX;
+    this.downClientY = e.clientY;
     this.lastX = e.clientX;
     this.lastY = e.clientY;
     this.canvas?.setPointerCapture(e.pointerId);
@@ -369,10 +391,20 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     if (!this.dragging) {
       return;
     }
+    if (
+      !this.movedSinceDown &&
+      Math.hypot(e.clientX - this.downClientX, e.clientY - this.downClientY) >=
+        RULER_CLICK_DRAG_TOLERANCE_PX
+    ) {
+      this.movedSinceDown = true;
+    }
     const dx = e.clientX - this.lastX;
     const dy = e.clientY - this.lastY;
     this.lastX = e.clientX;
     this.lastY = e.clientY;
+    if (!this.movedSinceDown) {
+      return;
+    }
     const dYawRad = -dx * ORBIT_SENSITIVITY_RAD_PER_PX;
     const dPitchRad = dy * ORBIT_SENSITIVITY_RAD_PER_PX;
     if (this.onFrameDrag) {
@@ -394,7 +426,19 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.render();
   };
 
-  private readonly onPointerUp = (): void => {
+  private readonly onPointerUp = (e: PointerEvent): void => {
+    if (
+      e.type === "pointerup" &&
+      this.dragging &&
+      !this.movedSinceDown &&
+      this.rulerMode &&
+      this.onObjectPick
+    ) {
+      const picked = this.pickObjectAtClientPos(e.clientX, e.clientY);
+      if (picked !== null) {
+        this.onObjectPick(picked);
+      }
+    }
     this.dragging = false;
   };
 
@@ -473,6 +517,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const selB = createPointVao();
     this.vaoSelB = selB.vao;
     this.bufSelB = selB.buf;
+    const rulerA = createPointVao();
+    this.vaoRulerA = rulerA.vao;
+    this.bufRulerA = rulerA.buf;
+    const rulerB = createPointVao();
+    this.vaoRulerB = rulerB.vao;
+    this.bufRulerB = rulerB.buf;
 
     gl.bindVertexArray(null);
     gl.enable(gl.BLEND);
@@ -483,6 +533,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.uploadBuffer(this.bufB, this.posB);
     this.uploadBuffer(this.bufIso, this.posIso);
     this.rebuildSelectionBuffers();
+    this.rebuildRulerBuffers();
     this.render();
   }
 
@@ -491,6 +542,24 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.bindBuffer(this.gl.ARRAY_BUFFER, buf);
       this.gl.bufferData(this.gl.ARRAY_BUFFER, data, this.gl.STATIC_DRAW);
     }
+  }
+
+  private extractRulerVertices(src: Float32Array): Float32Array {
+    const out: number[] = [];
+    const total = Math.floor(src.length / POSITION_STRIDE);
+    for (const idx of this.rulerIndices) {
+      if (idx === null || idx < 0 || idx >= total) continue;
+      const base = idx * POSITION_STRIDE;
+      out.push(src[base], src[base + 1], src[base + 2]);
+    }
+    return new Float32Array(out);
+  }
+
+  private rebuildRulerBuffers(): void {
+    this.posRulerA = this.extractRulerVertices(this.posA);
+    this.posRulerB = this.extractRulerVertices(this.posB);
+    this.uploadBuffer(this.bufRulerA, this.posRulerA);
+    this.uploadBuffer(this.bufRulerB, this.posRulerB);
   }
 
   private rebuildSelectionBuffers(): void {
@@ -508,6 +577,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.uploadBuffer(this.bufB, positions);
     }
     this.rebuildSelectionBuffers();
+    this.rebuildRulerBuffers();
     this.render();
   }
 
@@ -515,6 +585,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.posB = positions;
     this.uploadBuffer(this.bufB, positions);
     this.rebuildSelectionBuffers();
+    this.rebuildRulerBuffers();
     this.render();
   }
 
@@ -533,6 +604,92 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   setIsolateSelection(isolated: boolean): void {
     this.isolateSelection = isolated;
     this.render();
+  }
+
+  setRulerMode(enabled: boolean): void {
+    this.rulerMode = enabled;
+    if (this.canvas) {
+      this.canvas.style.cursor = enabled ? "crosshair" : "";
+    }
+  }
+
+  setRulerIndices(indexA: number | null, indexB: number | null): void {
+    this.rulerIndices = [indexA, indexB];
+    this.rebuildRulerBuffers();
+    this.render();
+  }
+
+  setOnObjectPick(cb: ((index: number) => void) | null): void {
+    this.onObjectPick = cb;
+  }
+
+  private pickObjectAtClientPos(clientX: number, clientY: number): number | null {
+    const canvas = this.canvas;
+    if (!canvas) {
+      return null;
+    }
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return null;
+    }
+    const localX = clientX - rect.left;
+    const localY = clientY - rect.top;
+    const isSplit = this.viewMode === "split";
+    const rightHalf = isSplit && localX >= rect.width / 2;
+    const vpWidth = isSplit ? rect.width / 2 : rect.width;
+    const vpOriginX = rightHalf ? rect.width / 2 : 0;
+    const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
+    const buf = isSplit ? (rightHalf ? this.posB : this.posA) : alphaB > alphaA ? this.posB : this.posA;
+    const count = Math.floor(buf.length / POSITION_STRIDE);
+    if (count <= 0) {
+      return null;
+    }
+
+    const useGlMvp = this.gl !== null && this.program !== null;
+    const aspect = vpWidth / Math.max(1, rect.height);
+    const mvp = useGlMvp ? buildMvpMatrix(this.yaw, this.pitch, this.roll, this.distance, aspect) : null;
+    const basis = mvp
+      ? null
+      : computeCameraBasis(this.yaw, this.pitch, this.roll, this.distance);
+    const scale2d = Math.min(vpWidth, rect.height) / (2 * this.distance);
+    const isolated = this.isolateSelection && this.selectionMask !== null;
+
+    let bestIdx: number | null = null;
+    let bestDistSq = RULER_PICK_RADIUS_PX * RULER_PICK_RADIUS_PX;
+    for (let i = 0; i < count; i += 1) {
+      if (isolated && this.selectionMask?.[i] !== 1) {
+        continue;
+      }
+      const base = i * POSITION_STRIDE;
+      const x = buf[base];
+      const y = buf[base + 1];
+      const z = buf[base + 2];
+      let sx: number;
+      let sy: number;
+      if (mvp) {
+        const w = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+        if (w <= 0) continue;
+        const ndcX = (mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12]) / w;
+        const ndcY = (mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13]) / w;
+        const ndcZ = (mvp[2] * x + mvp[6] * y + mvp[10] * z + mvp[14]) / w;
+        if (ndcZ < -1 || ndcZ > 1) continue;
+        sx = vpOriginX + ((ndcX + 1) * 0.5) * vpWidth;
+        sy = ((1 - ndcY) * 0.5) * rect.height;
+      } else if (basis) {
+        const px = x * basis.rx + y * basis.ry + z * basis.rz;
+        const py = x * basis.ux + y * basis.uy + z * basis.uz;
+        sx = vpOriginX + vpWidth / 2 + px * scale2d;
+        sy = rect.height / 2 - py * scale2d;
+      } else {
+        continue;
+      }
+      const d2 = (sx - localX) ** 2 + (sy - localY) ** 2;
+      if (d2 <= bestDistSq) {
+        bestDistSq = d2;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
   }
 
   setObserverFrame(raRad: number, decRad: number, betaRad: number): void {
@@ -672,6 +829,26 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         isolated ? BASE_POINT_ALPHA * alphaB : SELECTION_POINT_ALPHA,
       );
     }
+
+    const drawRuler = (vao: WebGLVertexArrayObject | null, pos: Float32Array): void => {
+      const rulerCount = Math.floor(pos.length / POSITION_STRIDE);
+      if (rulerCount <= 0 || !vao) return;
+      gl.depthFunc(gl.ALWAYS);
+      gl.uniform4f(this.uColor, COLOR_RULER[0], COLOR_RULER[1], COLOR_RULER[2], 1.0);
+      gl.bindVertexArray(vao);
+      if (rulerCount === 2) {
+        gl.drawArrays(gl.LINES, 0, 2);
+      }
+      gl.uniform1f(this.uPointSize, RULER_POINT_SIZE_PX * this.currentDpr);
+      gl.drawArrays(gl.POINTS, 0, rulerCount);
+      gl.depthFunc(gl.LEQUAL);
+    };
+    if (alphaA > MIN_VISIBLE_ALPHA && (this.viewMode === "split" || alphaA >= alphaB)) {
+      drawRuler(this.vaoRulerA, this.posRulerA);
+    }
+    if (alphaB > MIN_VISIBLE_ALPHA && (this.viewMode === "split" || alphaB > alphaA)) {
+      drawRuler(this.vaoRulerB, this.posRulerB);
+    }
     gl.bindVertexArray(null);
   }
 
@@ -738,6 +915,37 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         isolated ? BASE_POINT_ALPHA * alphaB : SELECTION_POINT_ALPHA,
         isolated ? 2 : 3,
       );
+    }
+    const draw2dRuler = (buf: Float32Array): void => {
+      const n = Math.floor(buf.length / POSITION_STRIDE);
+      if (n <= 0) return;
+      const toScreen = (idx: number): [number, number] => {
+        const b = idx * POSITION_STRIDE;
+        const px = buf[b] * rx + buf[b + 1] * ry + buf[b + 2] * rz;
+        const py = buf[b] * ux + buf[b + 1] * uy + buf[b + 2] * uz;
+        return [cx + px * scale, cy - py * scale];
+      };
+      ctx.save();
+      ctx.strokeStyle = "#ffd166";
+      ctx.fillStyle = "#ffd166";
+      ctx.lineWidth = 1.5;
+      const p0 = toScreen(0);
+      if (n >= 2) {
+        const p1 = toScreen(1);
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.lineTo(p1[0], p1[1]);
+        ctx.stroke();
+        ctx.fillRect(p1[0] - 3, p1[1] - 3, 6, 6);
+      }
+      ctx.fillRect(p0[0] - 3, p0[1] - 3, 6, 6);
+      ctx.restore();
+    };
+    if (alphaA > MIN_VISIBLE_ALPHA && (this.viewMode === "split" || alphaA >= alphaB)) {
+      draw2dRuler(this.posRulerA);
+    }
+    if (alphaB > MIN_VISIBLE_ALPHA && (this.viewMode === "split" || alphaB > alphaA)) {
+      draw2dRuler(this.posRulerB);
     }
   }
 
@@ -818,11 +1026,15 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteBuffer(this.bufIso);
       this.gl.deleteBuffer(this.bufSelA);
       this.gl.deleteBuffer(this.bufSelB);
+      this.gl.deleteBuffer(this.bufRulerA);
+      this.gl.deleteBuffer(this.bufRulerB);
       this.gl.deleteVertexArray(this.vaoA);
       this.gl.deleteVertexArray(this.vaoB);
       this.gl.deleteVertexArray(this.vaoIso);
       this.gl.deleteVertexArray(this.vaoSelA);
       this.gl.deleteVertexArray(this.vaoSelB);
+      this.gl.deleteVertexArray(this.vaoRulerA);
+      this.gl.deleteVertexArray(this.vaoRulerB);
       this.gl.deleteProgram(this.program);
     }
     this.canvas = null;

@@ -40,6 +40,10 @@ const SELECTION_FILL_ALPHA = 0.16;
 const SELECTION_STROKE_ALPHA = 0.9;
 const MIN_VISIBLE_ALPHA = 0.005;
 const ISOTROPIC_POINT_COLOR = "rgba(74, 245, 155, 0.72)";
+const RULER_COLOR = "#ffd166";
+const RULER_PICK_RADIUS_PX = 14;
+const RULER_CLICK_DRAG_TOLERANCE_PX = 5;
+const RULER_RING_RADIUS_PX = 5;
 
 export type HypercubeAxis = "x" | "y" | "z" | "t";
 
@@ -92,9 +96,14 @@ export class SixViewsGridRenderer {
   private selectionMask: Uint8Array | null = null;
   private isolateSelection = false;
   private selectMode = false;
+  private rulerMode = false;
+  private rulerIndices: [number | null, number | null] = [null, null];
   private morph = 0;
   private palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
   private dragging = false;
+  private movedSinceDown = false;
+  private downClientX = 0;
+  private downClientY = 0;
   private selectingViewIdx: number | null = null;
   private selStartX = 0;
   private selStartY = 0;
@@ -104,15 +113,18 @@ export class SixViewsGridRenderer {
   private lastY = 0;
   private onDragDelta: ((delta: FrameDeltaDeg) => void) | null = null;
   private onBoxSelected: ((box: AxisBoxSelection) => void) | null = null;
+  private onObjectPicked: ((index: number) => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
 
   mount(
     root: HTMLElement,
     onDragDelta: (delta: FrameDeltaDeg) => void,
     onBoxSelected?: (box: AxisBoxSelection) => void,
+    onObjectPicked?: (index: number) => void,
   ): void {
     this.onDragDelta = onDragDelta;
     this.onBoxSelected = onBoxSelected ?? null;
+    this.onObjectPicked = onObjectPicked ?? null;
     root.innerHTML = "";
     this.canvases.length = 0;
     this.contexts.length = 0;
@@ -145,6 +157,9 @@ export class SixViewsGridRenderer {
           return;
         }
         this.dragging = true;
+        this.movedSinceDown = false;
+        this.downClientX = e.clientX;
+        this.downClientY = e.clientY;
         this.lastX = e.clientX;
         this.lastY = e.clientY;
         canvas.setPointerCapture(e.pointerId);
@@ -160,10 +175,20 @@ export class SixViewsGridRenderer {
         if (!this.dragging || !this.onDragDelta) {
           return;
         }
+        if (
+          !this.movedSinceDown &&
+          Math.hypot(e.clientX - this.downClientX, e.clientY - this.downClientY) >=
+            RULER_CLICK_DRAG_TOLERANCE_PX
+        ) {
+          this.movedSinceDown = true;
+        }
         const dx = e.clientX - this.lastX;
         const dy = e.clientY - this.lastY;
         this.lastX = e.clientX;
         this.lastY = e.clientY;
+        if (!this.movedSinceDown) {
+          return;
+        }
         if (e.shiftKey) {
           this.onDragDelta({
             dRaDeg: 0,
@@ -180,7 +205,7 @@ export class SixViewsGridRenderer {
           });
         }
       });
-      const finishPointer = (): void => {
+      const finishPointer = (e: PointerEvent, allowPick: boolean): void => {
         if (this.selectingViewIdx === i) {
           const tf = this.viewTransforms[i];
           this.selectingViewIdx = null;
@@ -202,11 +227,25 @@ export class SixViewsGridRenderer {
             }
           }
           this.render();
+        } else if (
+          allowPick &&
+          this.dragging &&
+          !this.movedSinceDown &&
+          this.rulerMode &&
+          this.onObjectPicked
+        ) {
+          const rect = canvas.getBoundingClientRect();
+          const sx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
+          const sy = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+          const picked = this.pickObjectInView(i, sx, sy);
+          if (picked !== null) {
+            this.onObjectPicked(picked);
+          }
         }
         this.dragging = false;
       };
-      canvas.addEventListener("pointerup", finishPointer);
-      canvas.addEventListener("pointercancel", finishPointer);
+      canvas.addEventListener("pointerup", (e) => finishPointer(e, true));
+      canvas.addEventListener("pointercancel", (e) => finishPointer(e, false));
 
       card.append(caption, canvas);
       root.append(card);
@@ -226,11 +265,59 @@ export class SixViewsGridRenderer {
     this.render();
   }
 
+  private syncCursor(): void {
+    const cursor = this.selectMode || this.rulerMode ? "crosshair" : "grab";
+    for (const c of this.canvases) {
+      c.style.cursor = cursor;
+    }
+  }
+
   setSelectMode(enabled: boolean): void {
     this.selectMode = enabled;
-    for (const c of this.canvases) {
-      c.style.cursor = enabled ? "crosshair" : "grab";
+    this.syncCursor();
+  }
+
+  setRulerMode(enabled: boolean): void {
+    this.rulerMode = enabled;
+    this.syncCursor();
+  }
+
+  setRulerIndices(indexA: number | null, indexB: number | null): void {
+    this.rulerIndices = [indexA, indexB];
+    this.render();
+  }
+
+  private pickObjectInView(viewIdx: number, sx: number, sy: number): number | null {
+    const tf = this.viewTransforms[viewIdx];
+    const totalFloats = Math.min(this.projA.length, this.projB.length);
+    const floatsPerView = Math.floor(totalFloats / VIEW_COUNT);
+    const pointsPerView = Math.floor(floatsPerView / STRIDE_XY);
+    if (!tf || pointsPerView <= 0) {
+      return null;
     }
+    const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
+    const buf = alphaB > alphaA ? this.projB : this.projA;
+    const offset = viewIdx * floatsPerView;
+    const dpr = Math.max(1, Math.min(MAX_DEVICE_PIXEL_RATIO, window.devicePixelRatio || 1));
+    const maxDistSq = (RULER_PICK_RADIUS_PX * dpr) ** 2;
+    const isolated =
+      this.isolateSelection && this.selectionMask !== null && this.selectionMask.length >= pointsPerView;
+    let bestIdx: number | null = null;
+    let bestDistSq = maxDistSq;
+    for (let i = 0; i < pointsPerView; i += 1) {
+      if (isolated && this.selectionMask?.[i] !== 1) {
+        continue;
+      }
+      const pIdx = offset + i * STRIDE_XY;
+      const px = tf.cx + buf[pIdx] * tf.scaleX;
+      const py = tf.cy - (buf[pIdx + 1] - tf.yCenter) * tf.scaleY;
+      const d2 = (px - sx) ** 2 + (py - sy) ** 2;
+      if (d2 <= bestDistSq) {
+        bestDistSq = d2;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
   }
 
   setSelectionMask(mask: Uint8Array | null): void {
@@ -494,6 +581,26 @@ export class SixViewsGridRenderer {
         }
       }
 
+      // Draw geodesic ruler markers & connecting segment across all 6 views.
+      const [idxA, idxB] = this.rulerIndices;
+      if ((idxA !== null || idxB !== null) && pointsPerView > 0) {
+        const rulerBuf = alphaB > alphaA ? this.projB : this.projA;
+        this.drawRulerOverlay(
+          ctx,
+          rulerBuf,
+          offset,
+          pointsPerView,
+          idxA,
+          idxB,
+          cx,
+          cy,
+          yCenter,
+          scaleX,
+          scaleY,
+          dpr,
+        );
+      }
+
       // Draw interactive selection box preview while dragging.
       if (this.selectingViewIdx === v) {
         const x0 = Math.min(this.selStartX, this.selCurrX);
@@ -507,6 +614,51 @@ export class SixViewsGridRenderer {
         ctx.strokeRect(x0, y0, rw, rh);
       }
     }
+  }
+
+  private drawRulerOverlay(
+    ctx: CanvasRenderingContext2D,
+    buffer: Float32Array,
+    offset: number,
+    pointsPerView: number,
+    idxA: number | null,
+    idxB: number | null,
+    cx: number,
+    cy: number,
+    yCenter: number,
+    scaleX: number,
+    scaleY: number,
+    dpr: number,
+  ): void {
+    const projectPoint = (index: number | null): [number, number] | null => {
+      if (index === null || index < 0 || index >= pointsPerView) {
+        return null;
+      }
+      const pIdx = offset + index * STRIDE_XY;
+      return [cx + buffer[pIdx] * scaleX, cy - (buffer[pIdx + 1] - yCenter) * scaleY];
+    };
+    const p1 = projectPoint(idxA);
+    const p2 = projectPoint(idxB);
+    ctx.save();
+    ctx.strokeStyle = RULER_COLOR;
+    ctx.fillStyle = RULER_COLOR;
+    ctx.lineWidth = Math.max(1.5, 1.5 * dpr);
+    if (p1 && p2) {
+      ctx.setLineDash([4 * dpr, 3 * dpr]);
+      ctx.beginPath();
+      ctx.moveTo(p1[0], p1[1]);
+      ctx.lineTo(p2[0], p2[1]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    const radius = RULER_RING_RADIUS_PX * dpr;
+    for (const pt of [p1, p2]) {
+      if (!pt) continue;
+      ctx.beginPath();
+      ctx.arc(pt[0], pt[1], radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private plotBlock(

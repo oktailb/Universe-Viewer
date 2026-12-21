@@ -90,6 +90,48 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(isolateToggle).toBeDisabled();
     await expect(page.getByTestId("selection-clear-btn")).toBeDisabled();
 
+    // Règle géodésique (2 clics) : mesure entre deux points sur six-view-0.
+    const rulerToggle = page.getByTestId("ruler-mode-toggle");
+    await rulerToggle.check();
+    await expect(page.getByTestId("selection-mode-toggle")).not.toBeChecked();
+
+    const clickPaintedObject = async (preferRightHalf: boolean): Promise<void> => {
+      const target = await firstCanvas.evaluate((canvas, rightHalf) => {
+        const c = canvas as HTMLCanvasElement;
+        const ctx = c.getContext("2d");
+        if (!ctx) return null;
+        const { width, height } = c;
+        const data = ctx.getImageData(0, 0, width, height).data;
+        const rect = c.getBoundingClientRect();
+        const xStart = rightHalf ? Math.floor(width * 0.55) : Math.floor(width * 0.15);
+        const xEnd = rightHalf ? Math.floor(width * 0.85) : Math.floor(width * 0.45);
+        for (let y = Math.floor(height * 0.2); y < Math.floor(height * 0.8); y += 2) {
+          for (let x = xStart; x < xEnd; x += 2) {
+            const idx = (y * width + x) * 4;
+            // Detect bright blue/amber catalog dots against dark background.
+            if (data[idx + 2] > 140 || data[idx] > 140) {
+              return {
+                cx: rect.left + (x / width) * rect.width,
+                cy: rect.top + (y / height) * rect.height,
+              };
+            }
+          }
+        }
+        return null;
+      }, preferRightHalf);
+      expect(target).not.toBeNull();
+      if (target) {
+        await page.mouse.click(target.cx, target.cy);
+      }
+    };
+
+    await clickPaintedObject(false);
+    await expect(page.getByTestId("ruler-readout")).toContainText("RA=");
+    await clickPaintedObject(true);
+    await expect(page.getByTestId("ruler-readout")).toContainText("Mpc");
+    await page.getByTestId("ruler-clear-btn").click();
+    await expect(page.getByTestId("ruler-clear-btn")).toBeDisabled();
+
     expect(pageErrors).toEqual([]);
   });
 

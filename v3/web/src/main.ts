@@ -19,7 +19,9 @@ import { SixViewsGridRenderer, type AxisBoxSelection, type HypercubeAxis } from 
 import {
   DEFAULT_ISOTROPIC_PARAMS,
   DomUniverseUiController,
+  type CatalogObjectInfoDto,
   type ComparisonReportDto,
+  type GeodesicMeasurementDto,
   type IsotropicConeParams,
   type ModelSlot,
   type ObserverFrameDeg,
@@ -123,6 +125,12 @@ interface WasmSessionHandle {
     samples: number,
   ): Curve2DDto;
   compute_omega_plane_curves(omMax: number, samples: number): OmegaPlaneCurvesDto;
+  get_object_info(index: number): CatalogObjectInfoDto;
+  measure_geodesic(
+    indexA: number,
+    indexB: number,
+    includeB: boolean,
+  ): GeodesicMeasurementDto;
   select_hypercube(
     slot: string,
     raRad: number,
@@ -230,6 +238,45 @@ export async function bootstrap(): Promise<void> {
   let cubeFrameRad: { ra: number; dec: number; beta: number } | null = null;
   let lastSelection: SelectionSummaryDto | null = null;
   let selectionLockedMask: Uint8Array | null = null;
+  let rulerIndices: [number | null, number | null] = [null, null];
+
+  const clearRulerState = (): void => {
+    rulerIndices = [null, null];
+    renderer.setRulerIndices(null, null);
+    sixViews.setRulerIndices(null, null);
+    ui?.setRulerState(null, null);
+  };
+
+  const refreshRulerMeasurement = (): void => {
+    const [idxA, idxB] = rulerIndices;
+    if (!session || !ui || session.object_count() === 0 || idxA === null) {
+      return;
+    }
+    try {
+      if (idxB === null) {
+        ui.setRulerState(session.get_object_info(idxA), null);
+      } else {
+        ui.setRulerState(null, session.measure_geodesic(idxA, idxB, abEnabled));
+      }
+    } catch {
+      clearRulerState();
+    }
+  };
+
+  const handleRulerPick = (index: number): void => {
+    if (!session || !ui || index < 0 || index >= session.object_count()) {
+      return;
+    }
+    const [idxA, idxB] = rulerIndices;
+    if (idxA === null || idxB !== null) {
+      rulerIndices = [index, null];
+    } else {
+      rulerIndices = [idxA, index];
+    }
+    renderer.setRulerIndices(rulerIndices[0], rulerIndices[1]);
+    sixViews.setRulerIndices(rulerIndices[0], rulerIndices[1]);
+    refreshRulerMeasurement();
+  };
 
   const clearSelectionState = (): void => {
     activeCube = null;
@@ -478,6 +525,7 @@ export async function bootstrap(): Promise<void> {
       if (diagnosticsWindowEl && !diagnosticsWindowEl.hidden) {
         diagnosticsWindow.refresh();
       }
+      refreshRulerMeasurement();
       statusEl.dataset.state = "ready";
       statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
     } catch (err) {
@@ -516,6 +564,7 @@ export async function bootstrap(): Promise<void> {
         try {
           session.load_catalog(raw, inferCatalogFormat(file.name));
           clearSelectionState();
+          clearRulerState();
           dirtyA = true;
           dirtyB = true;
           dirtyCompare = true;
@@ -681,7 +730,16 @@ export async function bootstrap(): Promise<void> {
     onSelectionClear: () => {
       clearSelectionState();
     },
+    onRulerModeToggle: (enabled: boolean) => {
+      renderer.setRulerMode(enabled);
+      sixViews.setRulerMode(enabled);
+    },
+    onRulerClear: () => {
+      clearRulerState();
+    },
   });
+
+  renderer.setOnObjectPick((index) => handleRulerPick(index));
 
   if (sixViewsRoot) {
     sixViews.mount(
@@ -697,6 +755,9 @@ export async function bootstrap(): Promise<void> {
       },
       (box) => {
         applyBoxSelection(box);
+      },
+      (index) => {
+        handleRulerPick(index);
       },
     );
   }

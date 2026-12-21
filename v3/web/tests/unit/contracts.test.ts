@@ -94,6 +94,16 @@ describe("Frontend contracts", () => {
       "ui.tab.models",
       "ui.tab.view",
       "ui.tab.analysis",
+      "ui.ruler.title",
+      "ui.ruler.mode",
+      "ui.ruler.hint",
+      "ui.ruler.first_selected",
+      "ui.ruler.summary_header",
+      "ui.ruler.angular_sep",
+      "ui.ruler.distance_a",
+      "ui.ruler.distance_b",
+      "ui.ruler.clear",
+      "error.wasm.invalid_object_index",
     ];
     for (const key of requiredKeys) {
       const translated = t(key);

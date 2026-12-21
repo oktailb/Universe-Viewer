@@ -74,6 +74,23 @@ export interface SelectionSummaryDto {
   centroid_dec_deg: number | null;
 }
 
+export interface CatalogObjectInfoDto {
+  index: number;
+  id?: string | null;
+  ra_deg: number;
+  dec_deg: number;
+  redshift: number;
+  magnitude?: number | null;
+}
+
+export interface GeodesicMeasurementDto {
+  first: CatalogObjectInfoDto;
+  second: CatalogObjectInfoDto;
+  distance_a_mpc: number;
+  distance_b_mpc?: number | null;
+  angular_separation_deg: number;
+}
+
 export interface UiCallbacks {
   onCatalogFileSelected: (file: File) => void;
   onModelChange: (slot: ModelSlot, modelId: string) => void;
@@ -89,6 +106,8 @@ export interface UiCallbacks {
   onSelectionIsolateChange: (isolated: boolean) => void;
   onSelectionCenter: () => void;
   onSelectionClear: () => void;
+  onRulerModeToggle: (enabled: boolean) => void;
+  onRulerClear: () => void;
 }
 
 export interface UniverseUiController {
@@ -99,6 +118,10 @@ export interface UniverseUiController {
   setAbEnabled(enabled: boolean): void;
   setActiveTab(tab: ControlsTabId): void;
   setIsolateSelection(isolated: boolean): void;
+  setRulerState(
+    first: CatalogObjectInfoDto | null,
+    measurement: GeodesicMeasurementDto | null,
+  ): void;
   setProjection3dVisible(visible: boolean): void;
   setProjection3dCurvedActive(curved: boolean): void;
   setOmegaPlaneCurves(curves: OmegaPlaneCurvesDto): void;
@@ -161,8 +184,12 @@ export class DomUniverseUiController implements UniverseUiController {
   private selectionCountEl: HTMLElement | null = null;
   private selectionZEl: HTMLElement | null = null;
   private selectionIsolateBox: HTMLInputElement | null = null;
+  private selectionModeBox: HTMLInputElement | null = null;
   private selectionCenterBtn: HTMLButtonElement | null = null;
   private selectionClearBtn: HTMLButtonElement | null = null;
+  private rulerModeBox: HTMLInputElement | null = null;
+  private rulerReadoutEl: HTMLElement | null = null;
+  private rulerClearBtn: HTMLButtonElement | null = null;
   private readonly tabButtons = new Map<ControlsTabId, HTMLButtonElement>();
   private readonly tabPanels = new Map<ControlsTabId, HTMLElement>();
   private readonly omegaPlane = new OmegaPlaneWidget();
@@ -411,6 +438,7 @@ export class DomUniverseUiController implements UniverseUiController {
 
     const frameGroup = this.createFrameSection();
     const selectionGroup = this.createSelectionSection();
+    const rulerGroup = this.createRulerSection();
     const slotAGroup = this.createSlotSection("A", t("ui.slot.a.label"));
     const slotBGroup = this.createSlotSection("B", t("ui.slot.b.label"));
     slotBGroup.section.hidden = true;
@@ -422,7 +450,7 @@ export class DomUniverseUiController implements UniverseUiController {
 
     modelsPanel.append(abGroup, slotAGroup.section, slotBGroup.section);
     viewPanel.append(viewGroup, frameGroup);
-    analysisPanel.append(selectionGroup);
+    analysisPanel.append(selectionGroup, rulerGroup);
 
     this.setActiveTab("models");
     root.append(fileGroup, tabBar, modelsPanel, viewPanel, analysisPanel);
@@ -453,8 +481,13 @@ export class DomUniverseUiController implements UniverseUiController {
     modeBox.type = "checkbox";
     modeBox.dataset.testid = "selection-mode-toggle";
     modeBox.addEventListener("change", () => {
+      if (modeBox.checked && this.rulerModeBox?.checked) {
+        this.rulerModeBox.checked = false;
+        this.callbacks.onRulerModeToggle(false);
+      }
       this.callbacks.onSelectionModeToggle(modeBox.checked);
     });
+    this.selectionModeBox = modeBox;
     const modeText = document.createElement("span");
     modeText.textContent = t("ui.selection.mode");
     modeRow.append(modeBox, modeText);
@@ -504,6 +537,115 @@ export class DomUniverseUiController implements UniverseUiController {
     this.setSelectionSummary(null);
     section.append(title, modeRow, isolateRow, this.selectionCountEl, this.selectionZEl, btnRow, hint);
     return section;
+  }
+
+  private createRulerSection(): HTMLElement {
+    const section = document.createElement("section");
+    section.className = "panel-group";
+    section.dataset.testid = "ruler-controls";
+
+    const title = document.createElement("label");
+    title.textContent = t("ui.ruler.title");
+
+    const modeRow = document.createElement("label");
+    modeRow.className = "checkbox-row";
+    const modeBox = document.createElement("input");
+    modeBox.type = "checkbox";
+    modeBox.dataset.testid = "ruler-mode-toggle";
+    modeBox.addEventListener("change", () => {
+      if (modeBox.checked && this.selectionModeBox?.checked) {
+        this.selectionModeBox.checked = false;
+        this.callbacks.onSelectionModeToggle(false);
+      }
+      this.callbacks.onRulerModeToggle(modeBox.checked);
+    });
+    this.rulerModeBox = modeBox;
+    const modeText = document.createElement("span");
+    modeText.textContent = t("ui.ruler.mode");
+    modeRow.append(modeBox, modeText);
+
+    const readout = document.createElement("div");
+    readout.className = "param-list";
+    readout.dataset.testid = "ruler-readout";
+    this.rulerReadoutEl = readout;
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "header-btn";
+    clearBtn.textContent = t("ui.ruler.clear");
+    clearBtn.dataset.testid = "ruler-clear-btn";
+    clearBtn.disabled = true;
+    clearBtn.addEventListener("click", () => this.callbacks.onRulerClear());
+    this.rulerClearBtn = clearBtn;
+
+    this.setRulerState(null, null);
+    section.append(title, modeRow, readout, clearBtn);
+    return section;
+  }
+
+  setRulerState(
+    first: CatalogObjectInfoDto | null,
+    measurement: GeodesicMeasurementDto | null,
+  ): void {
+    const el = this.rulerReadoutEl;
+    if (!el) {
+      return;
+    }
+    const formatId = (info: CatalogObjectInfoDto): string => (info.id ? ` · ${info.id}` : "");
+    const makeLine = (text: string): HTMLParagraphElement => {
+      const p = document.createElement("p");
+      p.textContent = text;
+      return p;
+    };
+    if (!first && !measurement) {
+      el.replaceChildren(makeLine(t("ui.ruler.hint")));
+      if (this.rulerClearBtn) this.rulerClearBtn.disabled = true;
+      return;
+    }
+    if (this.rulerClearBtn) this.rulerClearBtn.disabled = false;
+    if (first && !measurement) {
+      const magStr =
+        first.magnitude !== null && first.magnitude !== undefined
+          ? first.magnitude.toFixed(2)
+          : t("ui.ab.na");
+      el.replaceChildren(
+        makeLine(
+          t("ui.ruler.first_selected", {
+            index: first.index + 1,
+            id: formatId(first),
+            ra: first.ra_deg.toFixed(2),
+            dec: first.dec_deg.toFixed(2),
+            z: first.redshift.toFixed(3),
+            mag: magStr,
+          }),
+        ),
+      );
+      return;
+    }
+    if (measurement) {
+      const lines = [
+        makeLine(
+          t("ui.ruler.summary_header", {
+            idx1: measurement.first.index + 1,
+            id1: formatId(measurement.first),
+            z1: measurement.first.redshift.toFixed(3),
+            idx2: measurement.second.index + 1,
+            id2: formatId(measurement.second),
+            z2: measurement.second.redshift.toFixed(3),
+          }),
+        ),
+        makeLine(
+          t("ui.ruler.angular_sep", { deg: measurement.angular_separation_deg.toFixed(3) }),
+        ),
+        makeLine(t("ui.ruler.distance_a", { mpc: measurement.distance_a_mpc.toFixed(2) })),
+      ];
+      if (measurement.distance_b_mpc !== null && measurement.distance_b_mpc !== undefined) {
+        lines.push(
+          makeLine(t("ui.ruler.distance_b", { mpc: measurement.distance_b_mpc.toFixed(2) })),
+        );
+      }
+      el.replaceChildren(...lines);
+    }
   }
 
   setIsolateSelection(isolated: boolean): void {

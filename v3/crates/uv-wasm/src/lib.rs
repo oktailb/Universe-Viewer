@@ -8,13 +8,13 @@ use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
 use serde::Serialize;
-use uv_core::catalog::{Catalog, CatalogFormat, parse_catalog, parse_fits_bytes};
+use uv_core::catalog::{Catalog, CatalogFormat, CatalogObject, parse_catalog, parse_fits_bytes};
 use uv_core::config::{CustomModelConfig, NumericsConfig};
 use uv_core::diagnostics::{
-    ComparisonReport, Curve2D, OmegaPlaneCurves, RedshiftHistogram, compute_distance_curve,
-    compute_integrand_curve, compute_iso_age_curve, compute_lookback_curve,
-    compute_omega_plane_curves, compute_redshift_histogram, compute_scale_factor_curve,
-    summarize_distance_comparison,
+    ComparisonReport, CorrelationReport, Curve2D, OmegaPlaneCurves, RedshiftHistogram,
+    compute_correlation_xi, compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
+    compute_lookback_curve, compute_omega_plane_curves, compute_redshift_histogram,
+    compute_scale_factor_curve, summarize_distance_comparison,
 };
 use uv_core::geometry::{
     Hypercube4D, MetricSignature, ObserverFrame, Projection3D, ProjectionBasis, Vec4, ViewKind,
@@ -1002,6 +1002,20 @@ impl UniverseSession {
         })
     }
 
+    fn selected_objects(&self, mask: &[u8]) -> Result<Vec<&CatalogObject>, &'static str> {
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        Ok(if mask.is_empty() {
+            catalog.objects.iter().collect()
+        } else {
+            catalog
+                .objects
+                .iter()
+                .zip(mask.iter())
+                .filter_map(|(o, &flag)| if flag == 1 { Some(o) } else { None })
+                .collect()
+        })
+    }
+
     /// Computes the observed $N(z)$ redshift histogram and isotropic volume predictions
     /// for slot A (and optionally slot B), filtered by `mask` when non-empty.
     pub fn compute_redshift_histogram_key(
@@ -1010,17 +1024,8 @@ impl UniverseSession {
         bins: usize,
         include_b: bool,
     ) -> Result<RedshiftHistogram, &'static str> {
-        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
-        let redshifts: Vec<f64> = if mask.is_empty() {
-            catalog.objects.iter().map(|o| o.redshift).collect()
-        } else {
-            catalog
-                .objects
-                .iter()
-                .zip(mask.iter())
-                .filter_map(|(o, &flag)| if flag == 1 { Some(o.redshift) } else { None })
-                .collect()
-        };
+        let selected = self.selected_objects(mask)?;
+        let redshifts: Vec<f64> = selected.iter().map(|o| o.redshift).collect();
         let model_a = self.slot_model(SLOT_A)?;
         let model_b = if include_b {
             Some(self.slot_model(SLOT_B)?)
@@ -1028,6 +1033,39 @@ impl UniverseSession {
             None
         };
         compute_redshift_histogram(model_a, model_b, &redshifts, bins).map_err(|err| err.i18n_key())
+    }
+
+    /// Computes the Landy-Szalay two-point correlation function $\xi(r)$ for the full catalog
+    /// or active selection `mask` (`r_max_mpc == 0.0` triggers automatic scale selection).
+    pub fn compute_correlation_xi_key(
+        &self,
+        mask: &[u8],
+        bins: usize,
+        r_max_mpc: f64,
+        include_b: bool,
+    ) -> Result<CorrelationReport, &'static str> {
+        let selected = self.selected_objects(mask)?;
+        let model_a = self.slot_model(SLOT_A)?;
+        let model_b = if include_b {
+            Some(self.slot_model(SLOT_B)?)
+        } else {
+            None
+        };
+        let r_max = if r_max_mpc == 0.0 {
+            None
+        } else {
+            Some(r_max_mpc)
+        };
+        compute_correlation_xi(
+            model_a,
+            model_b,
+            &selected,
+            bins,
+            r_max,
+            None,
+            &self.numerics,
+        )
+        .map_err(|err| err.i18n_key())
     }
 }
 
@@ -1421,6 +1459,20 @@ impl UniverseSession {
             .compute_redshift_histogram_key(mask, bins, include_b)
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&hist).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Computes Landy-Szalay pair correlation $\xi(r)$ for the catalog or masked selection.
+    pub fn compute_correlation_xi(
+        &self,
+        mask: &[u8],
+        bins: usize,
+        r_max_mpc: f64,
+        include_b: bool,
+    ) -> Result<JsValue, JsValue> {
+        let report = self
+            .compute_correlation_xi_key(mask, bins, r_max_mpc, include_b)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 }
 

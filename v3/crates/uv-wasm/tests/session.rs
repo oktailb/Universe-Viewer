@@ -604,3 +604,45 @@ fn session_loads_tsv_and_json_catalogs() {
     assert_eq!(count_fits, 1);
     assert!((session.object_info_key(0).unwrap().ra_deg - 45.0).abs() < 1e-9);
 }
+
+#[test]
+fn session_computes_correlation_xi_for_catalog_and_mask() {
+    let mut session = UniverseSession::new();
+    assert_eq!(
+        session
+            .compute_correlation_xi_key(&[], 10, 0.0, false)
+            .unwrap_err(),
+        "error.wasm.no_catalog"
+    );
+
+    let mut csv = String::from("ra,dec,z\n");
+    for i in 0..12 {
+        let offset = i as f64 * 0.05;
+        csv.push_str(&format!(
+            "{:.5},{:.5},{:.4}\n",
+            20.0 + offset,
+            10.0 + offset,
+            1.0 + offset * 0.002
+        ));
+    }
+    session.load_catalog_key(&csv, "csv").unwrap();
+
+    let full = session
+        .compute_correlation_xi_key(&[], 6, 0.0, true)
+        .unwrap();
+    assert_eq!(full.total_count, 12);
+    assert_eq!(full.sampled_count, 12);
+    assert_eq!(full.bins.len(), 6);
+    assert!(full.bins.iter().any(|b| b.xi_b.is_some()));
+
+    let mut mask = vec![0u8; 12];
+    mask[0] = 1;
+    mask[1] = 1;
+    mask[2] = 1;
+    mask[3] = 1;
+    let masked = session
+        .compute_correlation_xi_key(&mask, 4, 200.0, false)
+        .unwrap();
+    assert_eq!(masked.total_count, 4);
+    assert!((masked.r_max_mpc - 200.0).abs() < 1e-12);
+}

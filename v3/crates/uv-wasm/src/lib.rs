@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use wasm_bindgen::prelude::*;
 
@@ -1159,6 +1160,40 @@ impl UniverseSession {
         )
         .map_err(|err| err.i18n_key())
     }
+
+    /// Exports the active catalog (or masked selection when `mask` is non-empty) as RFC-4180 CSV
+    /// (`id,ra_deg,dec_deg,z,mag`), ready for local download or IndexedDB caching.
+    pub fn export_catalog_csv_key(&self, mask: &[u8]) -> Result<String, &'static str> {
+        let selected = self.selected_objects(mask)?;
+        let mut out = String::with_capacity(selected.len() * 48 + 24);
+        out.push_str("id,ra_deg,dec_deg,z,mag\n");
+        for obj in selected {
+            if let Some(id) = obj.id.as_deref() {
+                if id.contains([',', '"', '\r', '\n']) {
+                    out.push('"');
+                    for ch in id.chars() {
+                        if ch == '"' {
+                            out.push_str("\"\"");
+                        } else {
+                            out.push(ch);
+                        }
+                    }
+                    out.push('"');
+                } else {
+                    out.push_str(id);
+                }
+            }
+            let ra_deg = obj.ra_rad.to_degrees().rem_euclid(360.0);
+            let dec_deg = obj.dec_rad.to_degrees();
+            let _ = write!(out, ",{ra_deg},{dec_deg},{},", obj.redshift);
+            if let Some(mag) = obj.magnitude {
+                let _ = writeln!(out, "{mag}");
+            } else {
+                out.push('\n');
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[wasm_bindgen]
@@ -1591,6 +1626,11 @@ impl UniverseSession {
             .compute_correlation_xi_key(mask, bins, r_max_mpc, include_b)
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Exports the active catalog (or masked selection when `mask` is non-empty) as RFC-4180 CSV.
+    pub fn export_catalog_csv(&self, mask: &[u8]) -> Result<String, JsValue> {
+        self.export_catalog_csv_key(mask).map_err(JsValue::from_str)
     }
 }
 

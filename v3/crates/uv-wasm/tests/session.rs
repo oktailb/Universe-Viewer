@@ -650,6 +650,22 @@ fn session_loads_tsv_and_json_catalogs() {
         assert!((six[5 * 2 * 2] - py).abs() < 1e-2);
         assert!((six[5 * 2 * 2 + 1] - pz).abs() < 1e-2);
     }
+
+    // Export CSV roundtrip (full and masked) with special characters in ID.
+    session
+        .append_catalog_key(
+            "id,ra,dec,z,mag\n\"Q, \"\"X\"\"\",45.0,12.5,2.25,18.5\n",
+            "csv",
+        )
+        .unwrap();
+    let exported_all = session.export_catalog_csv_key(&[]).unwrap();
+    let exported_last = session.export_catalog_csv_key(&[0, 0, 1]).unwrap();
+    let mut reload = UniverseSession::new();
+    assert_eq!(reload.load_catalog_key(&exported_all, "csv").unwrap(), 3);
+    assert_eq!(reload.load_catalog_key(&exported_last, "csv").unwrap(), 1);
+    let info = reload.object_info_key(0).unwrap();
+    assert_eq!(info.id.as_deref(), Some("Q, \"X\""));
+    assert!((info.magnitude.unwrap() - 18.5).abs() < 1e-9);
 }
 
 #[test]

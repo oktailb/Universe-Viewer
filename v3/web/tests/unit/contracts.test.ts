@@ -57,9 +57,15 @@ describe("Frontend contracts", () => {
 
   it("exposes valid Axis 3 defaults and resolves all diagnostic/UI i18n keys", () => {
     const projections: Projection3DMode[] = ["orthogonal", "stereographic", "gnomonic"];
-    const kinds: DiagnosticCurveKind[] = ["distance", "lookback", "scale_factor", "integrand"];
+    const kinds: DiagnosticCurveKind[] = [
+      "distance",
+      "lookback",
+      "scale_factor",
+      "integrand",
+      "redshift_hist",
+    ];
     expect(projections).toHaveLength(3);
-    expect(kinds).toHaveLength(4);
+    expect(kinds).toHaveLength(5);
     expect(DEFAULT_ISOTROPIC_PARAMS.count).toBeGreaterThan(0);
     expect(DEFAULT_ISOTROPIC_PARAMS.zMin).toBeLessThan(DEFAULT_ISOTROPIC_PARAMS.zMax);
     expect(DEFAULT_ISOTROPIC_PARAMS.halfAngleDeg).toBeGreaterThan(0);
@@ -88,7 +94,13 @@ describe("Frontend contracts", () => {
       "ui.diagnostics.kind.lookback",
       "ui.diagnostics.kind.scale_factor",
       "ui.diagnostics.kind.integrand",
+      "ui.diagnostics.kind.redshift_hist",
       "ui.diagnostics.z_max",
+      "ui.diagnostics.bins",
+      "ui.diagnostics.selection_only",
+      "ui.diagnostics.observed",
+      "ui.diagnostics.no_catalog",
+      "ui.diagnostics.hist_summary",
       "ui.diagnostics.unavailable",
       "ui.selection.isolate",
       "ui.tab.models",

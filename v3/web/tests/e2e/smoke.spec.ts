@@ -132,6 +132,11 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("ruler-clear-btn").click();
     await expect(page.getByTestId("ruler-clear-btn")).toBeDisabled();
 
+    // Histogramme N(z) vs prédiction isotrope dans Graphes sur Burbridge-p.txt.
+    await page.getByTestId("diagnostics-toggle").click();
+    await page.getByTestId("diagnostics-kind-select").selectOption("redshift_hist");
+    await expect(page.getByTestId("diagnostics-status")).toContainText("7236");
+
     expect(pageErrors).toEqual([]);
   });
 

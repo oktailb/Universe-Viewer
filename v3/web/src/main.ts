@@ -34,7 +34,11 @@ import {
   type Curve2DDto,
   type OmegaPlaneCurvesDto,
 } from "./ui/omegaPlane.js";
-import { DiagnosticsWindow, type DiagnosticCurveKind } from "./ui/diagnosticsWindow.js";
+import {
+  DiagnosticsWindow,
+  type DiagnosticCurveKind,
+  type RedshiftHistogramDto,
+} from "./ui/diagnosticsWindow.js";
 import { bringFloatingWindowToFront, createFloatingTitleBar } from "./ui/floatingWindow.js";
 import { mountSandboxWindow } from "./ui/sandboxWindow.js";
 
@@ -131,6 +135,11 @@ interface WasmSessionHandle {
     indexB: number,
     includeB: boolean,
   ): GeodesicMeasurementDto;
+  compute_redshift_histogram(
+    mask: Uint8Array,
+    bins: number,
+    includeB: boolean,
+  ): RedshiftHistogramDto;
   select_hypercube(
     slot: string,
     raRad: number,
@@ -287,6 +296,7 @@ export async function bootstrap(): Promise<void> {
     sixViews.setIsolateSelection(false);
     renderer.setSelectionMask(null);
     sixViews.setSelectionMask(null);
+    diagnosticsWindow.setHasSelection(false);
     ui?.setIsolateSelection(false);
     ui?.setSelectionSummary(null);
   };
@@ -319,6 +329,7 @@ export async function bootstrap(): Promise<void> {
     }
     renderer.setSelectionMask(selectionLockedMask);
     sixViews.setSelectionMask(selectionLockedMask);
+    diagnosticsWindow.setHasSelection(summary.selected_count > 0);
     ui.setSelectionSummary(summary);
   };
 
@@ -917,7 +928,11 @@ export async function bootstrap(): Promise<void> {
         diagnosticsToggle.classList.remove("active");
       },
       {
-        fetchCurve: (slot: ModelSlot, kind: DiagnosticCurveKind, zMax: number): Curve2DDto | null => {
+        fetchCurve: (
+          slot: ModelSlot,
+          kind: Exclude<DiagnosticCurveKind, "redshift_hist">,
+          zMax: number,
+        ): Curve2DDto | null => {
           if (!session) return null;
           const aMin = Math.max(
             DIAGNOSTIC_MIN_A_MIN,
@@ -943,6 +958,15 @@ export async function bootstrap(): Promise<void> {
                   DIAGNOSTIC_CURVE_SAMPLES,
                 );
             }
+          } catch {
+            return null;
+          }
+        },
+        fetchRedshiftHistogram: (bins: number, selectionOnly: boolean): RedshiftHistogramDto | null => {
+          if (!session || session.object_count() === 0) return null;
+          const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
+          try {
+            return session.compute_redshift_histogram(mask, bins, abEnabled);
           } catch {
             return null;
           }

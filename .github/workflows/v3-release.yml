@@ -24,6 +24,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
+          components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
@@ -33,27 +34,38 @@ jobs:
       - name: Install wasm-pack
         uses: jetli/wasm-pack-action@v0.4.0
 
-      - name: Run Rust test suite
+      - name: Verify Rust formatting, lint and tests
         working-directory: v3
-        run: cargo test --workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
 
       - name: Build uv-wasm (release)
         working-directory: v3
         run: wasm-pack build crates/uv-wasm --release --target web --out-dir ../../web/src/wasm
 
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+        continue-on-error: true
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: v3/web/package-lock.json
 
       - name: Build production web app
         working-directory: v3/web
         env:
-          BASE_PATH: /${{ github.event.repository.name }}/
+          BASE_PATH: ${{ steps.pages.outcome == 'success' && format('{0}/', steps.pages.outputs.base_path) || format('/{0}/', github.event.repository.name) }}
         run: |
-          npm install
+          npm ci
           npm run typecheck
           npm run test:unit
           npm run build
+          test -f dist/samples/Burbridge-p.txt
 
       - name: Package downloadable archive
         run: |

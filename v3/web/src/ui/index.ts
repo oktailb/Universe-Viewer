@@ -147,6 +147,12 @@ export interface UniverseUiController {
   setCurvatureInfo(geomA: string, geomB?: string): void;
   setSelectionSummary(summary: SelectionSummaryDto | null): void;
   setFrameAngles(frame: ObserverFrameDeg): void;
+  setViewState(
+    viewMode: ViewMode,
+    projection3d: Projection3DMode,
+    morph: number,
+    isoParams: IsotropicConeParams,
+  ): void;
   setCatalogCount(count: number): void;
   setCachedCatalogInfo(count: number | null): void;
   setComparisonReport(report: ComparisonReportDto | null): void;
@@ -234,6 +240,9 @@ export class DomUniverseUiController implements UniverseUiController {
   };
   private frame: ObserverFrameDeg = { raDeg: 0, decDeg: 0, betaDeg: 0 };
   private isoParams: IsotropicConeParams = { ...DEFAULT_ISOTROPIC_PARAMS };
+  private isoCheckboxEl: HTMLInputElement | null = null;
+  private isoParamsEl: HTMLElement | null = null;
+  private readonly isoInputs = new Map<keyof Omit<IsotropicConeParams, "enabled">, HTMLInputElement>();
   private locks: ObserverLocks = { ra: false, dec: false, beta: false };
   private raInput: HTMLInputElement | null = null;
   private decInput: HTMLInputElement | null = null;
@@ -493,6 +502,7 @@ export class DomUniverseUiController implements UniverseUiController {
       input.addEventListener("change", () => commitValue(true));
       wrap.append(span, input);
       isoParamsEl.append(wrap);
+      this.isoInputs.set(key, input);
     };
 
     addIsoField("count", "ui.isotropic.count", 10, 20000, 100, true);
@@ -516,6 +526,8 @@ export class DomUniverseUiController implements UniverseUiController {
     const isoText = document.createElement("span");
     this.bindText(isoText, "ui.isotropic.toggle.label");
     isoRow.append(isoCheckbox, isoText);
+    this.isoCheckboxEl = isoCheckbox;
+    this.isoParamsEl = isoParamsEl;
 
     viewGroup.append(viewModeLabel, viewModeSelect, proj3dWrap, isoRow, isoParamsEl);
 
@@ -797,6 +809,33 @@ export class DomUniverseUiController implements UniverseUiController {
     if (this.decValEl) this.decValEl.textContent = this.frame.decDeg.toFixed(ANGLE_DECIMALS);
     if (this.betaInput) this.betaInput.value = String(this.frame.betaDeg);
     if (this.betaValEl) this.betaValEl.textContent = this.frame.betaDeg.toFixed(ANGLE_DECIMALS);
+  }
+
+  setViewState(
+    viewMode: ViewMode,
+    projection3d: Projection3DMode,
+    morph: number,
+    isoParams: IsotropicConeParams,
+  ): void {
+    if (this.viewModeSelect) {
+      this.viewModeSelect.value = viewMode;
+    }
+    if (this.proj3dSelectEl) {
+      this.proj3dSelectEl.value = projection3d;
+    }
+    if (this.morphInputEl) {
+      this.morphInputEl.value = String(morph);
+    }
+    this.isoParams = { ...isoParams };
+    if (this.isoCheckboxEl) {
+      this.isoCheckboxEl.checked = isoParams.enabled;
+    }
+    if (this.isoParamsEl) {
+      this.isoParamsEl.hidden = !isoParams.enabled;
+    }
+    for (const [key, input] of this.isoInputs.entries()) {
+      input.value = String(isoParams[key]);
+    }
   }
 
   setAbEnabled(enabled: boolean): void {

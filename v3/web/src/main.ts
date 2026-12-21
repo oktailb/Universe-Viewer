@@ -16,6 +16,7 @@ import {
   t,
 } from "./i18n.js";
 import {
+  DEFAULT_DISPLAY_PALETTE,
   WebGl2CosmographyRenderer,
   type DisplayPalette,
   type Projection3DMode,
@@ -26,6 +27,7 @@ import {
   computeScalarBounds,
   type RenderAppearance,
 } from "./renderer/colormap.js";
+import { decodeSceneHash, encodeSceneHash, type SceneShareState } from "./sceneState.js";
 import { mountColorsWindow, type ColorsWindowController } from "./ui/colorsWindow.js";
 import { SixViewsGridRenderer, type AxisBoxSelection, type HypercubeAxis } from "./renderer/sixViews.js";
 import {
@@ -320,6 +322,9 @@ export async function bootstrap(): Promise<void> {
   const exportPngBtn = document.querySelector<HTMLButtonElement>(
     "[data-testid='export-png-btn']",
   );
+  const shareLinkBtn = document.querySelector<HTMLButtonElement>(
+    "[data-testid='share-link-btn']",
+  );
   const appTitleEl = document.getElementById("app-title");
   const onlineWindowEl = document.querySelector<HTMLElement>(
     "[data-testid='online-catalog-window']",
@@ -347,6 +352,7 @@ export async function bootstrap(): Promise<void> {
     activeSyncState = syncState;
     onlineController?.setSyncState(syncState);
   };
+  let palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
   let appearance: RenderAppearance = { ...DEFAULT_RENDER_APPEARANCE };
   let abEnabled = false;
   let currentMorph = 0;
@@ -1154,6 +1160,7 @@ export async function bootstrap(): Promise<void> {
       },
       {
         onPaletteChange: (nextPalette: DisplayPalette) => {
+          palette = nextPalette;
           renderer.setPalette(nextPalette);
           sixViews.setPalette(nextPalette);
           diagnosticsWindow.setColors(nextPalette.modelA, nextPalette.modelB);
@@ -1409,6 +1416,7 @@ export async function bootstrap(): Promise<void> {
     if (sandboxToggle) sandboxToggle.textContent = t("ui.sandbox.toggle");
     if (diagnosticsToggle) diagnosticsToggle.textContent = t("ui.diagnostics.toggle");
     if (exportPngBtn) exportPngBtn.textContent = t("ui.export_png");
+    if (shareLinkBtn) shareLinkBtn.textContent = t("ui.share.link");
     if (statusEl.dataset.state === "ready" && wasmVersion) {
       statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
     } else if (statusEl.dataset.state === "missing-wasm") {
@@ -1441,6 +1449,133 @@ export async function bootstrap(): Promise<void> {
     wasmVersion = mod.crate_version();
     statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
     statusEl.dataset.state = "ready";
+
+    const readSlotParamsMap = (slot: ModelSlot): Record<string, number> => {
+      if (!session) return {};
+      const out: Record<string, number> = {};
+      for (const spec of paramSpecs[slot]) {
+        try {
+          out[spec.id] = session.get_model_parameter(slot, spec.id);
+        } catch {
+          // Ignore unreadable parameter.
+        }
+      }
+      return out;
+    };
+
+    const sharedScene = decodeSceneHash(window.location.hash);
+    if (sharedScene) {
+      if (sharedScene.loc) {
+        setLocale(sharedScene.loc);
+      }
+      const availableIds = new Set(session.list_model_ids());
+      if (sharedScene.mA && availableIds.has(sharedScene.mA)) {
+        session.set_slot_model("A", sharedScene.mA);
+      }
+      if (sharedScene.pA) {
+        for (const [k, v] of Object.entries(sharedScene.pA)) {
+          try {
+            session.set_model_parameter("A", k, v);
+          } catch {
+            // Ignore stale or out-of-range shared parameters.
+          }
+        }
+      }
+      if (sharedScene.mB && availableIds.has(sharedScene.mB)) {
+        session.set_slot_model("B", sharedScene.mB);
+      }
+      if (sharedScene.pB) {
+        for (const [k, v] of Object.entries(sharedScene.pB)) {
+          try {
+            session.set_model_parameter("B", k, v);
+          } catch {
+            // Ignore stale or out-of-range shared parameters.
+          }
+        }
+      }
+      if (sharedScene.ab !== undefined) {
+        abEnabled = sharedScene.ab;
+        ui.setAbEnabled(abEnabled);
+        diagnosticsWindow.setAbEnabled(abEnabled);
+      }
+      if (sharedScene.view) {
+        activeViewMode = sharedScene.view;
+        const isSix = activeViewMode === "six";
+        if (canvas) canvas.hidden = isSix;
+        if (sixViewsRoot) sixViewsRoot.hidden = !isSix;
+        ui.setProjection3dVisible(!isSix);
+        renderer.setViewMode(activeViewMode);
+      }
+      if (sharedScene.proj) {
+        projection3dMode = sharedScene.proj;
+      }
+      if (sharedScene.morph !== undefined) {
+        currentMorph = sharedScene.morph;
+        renderer.setMorphFactor(currentMorph);
+        sixViews.setMorphFactor(currentMorph);
+      }
+      if (sharedScene.frame) {
+        frameDeg = { ...sharedScene.frame };
+        ui.setFrameAngles(frameDeg);
+        renderer.setObserverFrame(
+          frameDeg.raDeg * DEG_TO_RAD,
+          frameDeg.decDeg * DEG_TO_RAD,
+          frameDeg.betaDeg * DEG_TO_RAD,
+        );
+      }
+      if (sharedScene.iso) {
+        isoParams = { ...sharedScene.iso };
+        isoEnabled = isoParams.enabled;
+        renderer.setIsotropicVisible(isoEnabled);
+        sixViews.setIsotropicVisible(isoEnabled);
+        if (isoEnabled) {
+          dirtyIso = true;
+          dirtyIsoSix = true;
+        }
+      }
+      ui.setViewState(activeViewMode, projection3dMode, currentMorph, isoParams);
+      if (sharedScene.pal) {
+        colorsController?.setPalette(sharedScene.pal);
+      }
+      if (sharedScene.app) {
+        colorsController?.setAppearance(sharedScene.app);
+      }
+    }
+
+    if (shareLinkBtn) {
+      shareLinkBtn.addEventListener("click", () => {
+        if (!session) return;
+        const state: SceneShareState = {
+          v: 1,
+          loc: activeLocale(),
+          ab: abEnabled,
+          mA: session.get_slot_model_id("A"),
+          pA: readSlotParamsMap("A"),
+          mB: session.get_slot_model_id("B"),
+          pB: readSlotParamsMap("B"),
+          view: activeViewMode,
+          proj: projection3dMode,
+          morph: currentMorph,
+          frame: { ...frameDeg },
+          iso: { ...isoParams },
+          pal: { ...palette },
+          app: { ...appearance },
+        };
+        const hash = encodeSceneHash(state);
+        try {
+          window.history.replaceState(null, "", hash);
+        } catch {
+          window.location.hash = hash;
+        }
+        try {
+          void navigator.clipboard?.writeText(window.location.href);
+        } catch {
+          // Clipboard API may be unavailable in restricted contexts.
+        }
+        statusEl.dataset.state = "ready";
+        statusEl.textContent = t("ui.share.copied");
+      });
+    }
 
     ui.setAvailableModels(
       session.list_models?.() ?? session.list_model_ids(),

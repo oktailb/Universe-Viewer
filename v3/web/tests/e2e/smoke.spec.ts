@@ -45,6 +45,19 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("diagnostics-toggle")).toHaveText("Graphes");
     await expect(modelSelectA.locator("option[value='flrw_lcdm']")).toHaveText("FLRW ΛCDM (courbe)");
 
+    // Partage par URL (#scene=...) : génère le hash et restaure l'état au démarrage à froid.
+    await page.getByTestId("ab-toggle").check();
+    await page.getByTestId("param-input-A-H0").fill("71.5");
+    await page.getByTestId("param-input-A-H0").dispatchEvent("change");
+    await page.getByTestId("share-link-btn").click();
+    await expect(page).toHaveURL(/#scene=/);
+    const sharedUrl = page.url();
+    await page.goto("about:blank");
+    await page.goto(sharedUrl);
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+    await expect(page.getByTestId("ab-toggle")).toBeChecked();
+    await expect(page.getByTestId("param-input-A-H0")).toHaveValue("71.5");
+
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });

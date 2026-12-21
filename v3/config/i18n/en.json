@@ -179,6 +179,8 @@
     "ui.ruler.clear": "Clear measurement",
     "ui.colors.toggle": "Colors",
     "ui.export_png": "Export PNG",
+    "ui.share.link": "Share",
+    "ui.share.copied": "Scene link updated in URL (and copied).",
     "ui.colors.title": "Palette & rendering",
     "ui.colors.model_a": "Model A",
     "ui.colors.model_b": "Model B",

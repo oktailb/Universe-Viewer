@@ -33,6 +33,7 @@ import {
   sampleLutRgbBytes,
   sanitizeRenderAppearance,
 } from "../../src/renderer/colormap.js";
+import { decodeSceneHash, encodeSceneHash } from "../../src/sceneState.js";
 import { DEFAULT_ISOTROPIC_PARAMS, type ModelSlot, type ParameterSpecDto } from "../../src/ui/index.js";
 import { SixViewsGridRenderer, projectXyztToBasis } from "../../src/renderer/sixViews.js";
 import type { DiagnosticCurveKind } from "../../src/ui/diagnosticsWindow.js";
@@ -145,6 +146,25 @@ describe("Frontend contracts", () => {
       opacity: 0.05,
       additive: true,
     });
+
+    const hash = encodeSceneHash({
+      v: 1,
+      loc: "en",
+      ab: true,
+      mA: "flrw_lcdm",
+      pA: { H0: 72.5, Om0: 0.3 },
+      view: "six",
+      proj: "stereographic",
+      morph: 0.5,
+      frame: { raDeg: 45, decDeg: -10, betaDeg: 15 },
+    });
+    expect(hash.startsWith("#scene=")).toBe(true);
+    const decoded = decodeSceneHash(hash);
+    expect(decoded?.loc).toBe("en");
+    expect(decoded?.mA).toBe("flrw_lcdm");
+    expect(decoded?.pA).toEqual({ H0: 72.5, Om0: 0.3 });
+    expect(decoded?.view).toBe("six");
+    expect(decodeSceneHash("#scene=invalid!!!")).toBeNull();
   });
 
   it("exposes valid Axis 3 defaults and resolves all diagnostic/UI i18n keys", () => {
@@ -257,6 +277,8 @@ describe("Frontend contracts", () => {
       "ui.locale.es",
       "ui.locale.de",
       "ui.export_png",
+      "ui.share.link",
+      "ui.share.copied",
       "ui.colors.mapping.title",
       "ui.colors.by.solid",
       "ui.colors.by.redshift",

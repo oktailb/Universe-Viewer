@@ -39,6 +39,7 @@ const SELECTION_POINT_ALPHA = 0.96;
 const SELECTION_FILL_ALPHA = 0.16;
 const SELECTION_STROKE_ALPHA = 0.9;
 const MIN_VISIBLE_ALPHA = 0.005;
+const ISOTROPIC_POINT_COLOR = "rgba(64, 230, 140, 0.55)";
 
 export type HypercubeAxis = "x" | "y" | "z" | "t";
 
@@ -86,6 +87,8 @@ export class SixViewsGridRenderer {
   private readonly viewTransforms: (ViewTransform | null)[] = [];
   private projA: Float32Array = new Float32Array(0);
   private projB: Float32Array = new Float32Array(0);
+  private projIso: Float32Array = new Float32Array(0);
+  private isoVisible = false;
   private selectionMask: Uint8Array | null = null;
   private selectMode = false;
   private morph = 0;
@@ -240,6 +243,16 @@ export class SixViewsGridRenderer {
     this.render();
   }
 
+  setIsotropicProjections(projIso: Float32Array): void {
+    this.projIso = projIso;
+    this.render();
+  }
+
+  setIsotropicVisible(visible: boolean): void {
+    this.isoVisible = visible;
+    this.render();
+  }
+
   setMorphFactor(alpha: number): void {
     this.morph = Math.max(0, Math.min(1, alpha));
     this.render();
@@ -254,6 +267,8 @@ export class SixViewsGridRenderer {
     const totalFloats = Math.min(this.projA.length, this.projB.length);
     const floatsPerView = Math.floor(totalFloats / VIEW_COUNT);
     const pointsPerView = Math.floor(floatsPerView / STRIDE_XY);
+    const isoFloatsPerView = this.isoVisible ? Math.floor(this.projIso.length / VIEW_COUNT) : 0;
+    const isoPointsPerView = Math.floor(isoFloatsPerView / STRIDE_XY);
 
     const dpr = Math.max(1, Math.min(MAX_DEVICE_PIXEL_RATIO, window.devicePixelRatio || 1));
 
@@ -291,32 +306,33 @@ export class SixViewsGridRenderer {
       ctx.lineTo(cx, h);
       ctx.stroke();
 
-      if (pointsPerView <= 0) {
+      if (pointsPerView <= 0 && isoPointsPerView <= 0) {
         continue;
       }
 
       const offset = v * floatsPerView;
+      const isoOffset = v * isoFloatsPerView;
       const isEdgeView = v < 3;
       let maxExtent = 1e-6;
       let minY = Infinity;
       let maxY = -Infinity;
       let maxAbsX = 1e-6;
-      for (let i = 0; i < pointsPerView; i += 1) {
-        const idx = offset + i * STRIDE_XY;
-        const ax = this.projA[idx];
-        const ay = this.projA[idx + 1];
-        const bx = this.projB[idx];
-        const by = this.projB[idx + 1];
-        if (Math.abs(ax) > maxAbsX) maxAbsX = Math.abs(ax);
-        if (Math.abs(bx) > maxAbsX) maxAbsX = Math.abs(bx);
-        if (ay < minY) minY = ay;
-        if (ay > maxY) maxY = ay;
-        if (by < minY) minY = by;
-        if (by > maxY) maxY = by;
-        const absA = Math.max(Math.abs(ax), Math.abs(ay));
-        const absB = Math.max(Math.abs(bx), Math.abs(by));
-        if (absA > maxExtent) maxExtent = absA;
-        if (absB > maxExtent) maxExtent = absB;
+      const accumulateBounds = (buf: Float32Array, base: number, count: number): void => {
+        for (let i = 0; i < count; i += 1) {
+          const idx = base + i * STRIDE_XY;
+          const x = buf[idx];
+          const y = buf[idx + 1];
+          if (Math.abs(x) > maxAbsX) maxAbsX = Math.abs(x);
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          const abs = Math.max(Math.abs(x), Math.abs(y));
+          if (abs > maxExtent) maxExtent = abs;
+        }
+      };
+      accumulateBounds(this.projA, offset, pointsPerView);
+      accumulateBounds(this.projB, offset, pointsPerView);
+      if (this.isoVisible && isoPointsPerView > 0) {
+        accumulateBounds(this.projIso, isoOffset, isoPointsPerView);
       }
 
       // On Edge views (P/Q/R, T), auto-frame vertically around the curved sheet midpoint
@@ -334,8 +350,24 @@ export class SixViewsGridRenderer {
       const pointPx = Math.max(1, Math.round(POINT_SIZE_PX * dpr));
       this.viewTransforms[v] = { cx, cy, yCenter, scaleX, scaleY };
 
+      if (this.isoVisible && isoPointsPerView > 0) {
+        this.plotBlock(
+          ctx,
+          this.projIso,
+          isoOffset,
+          isoPointsPerView,
+          cx,
+          cy,
+          yCenter,
+          scaleX,
+          scaleY,
+          pointPx,
+          ISOTROPIC_POINT_COLOR,
+        );
+      }
+
       const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
-      if (alphaA > MIN_VISIBLE_ALPHA) {
+      if (alphaA > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
         this.plotBlock(
           ctx,
           this.projA,
@@ -350,7 +382,7 @@ export class SixViewsGridRenderer {
           hexToRgbaCss(this.palette.modelA, BASE_POINT_ALPHA * alphaA),
         );
       }
-      if (alphaB > MIN_VISIBLE_ALPHA) {
+      if (alphaB > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
         this.plotBlock(
           ctx,
           this.projB,
@@ -367,17 +399,38 @@ export class SixViewsGridRenderer {
       }
 
       // Highlight objects inside the active 4D hypercube across ALL 6 views simultaneously.
-      if (this.selectionMask && this.selectionMask.length >= pointsPerView) {
+      if (this.selectionMask && this.selectionMask.length >= pointsPerView && pointsPerView > 0) {
         const hiPx = pointPx + SELECTED_POINT_SIZE_BONUS_PX;
         ctx.fillStyle = hexToRgbaCss(this.palette.hypercube, SELECTION_POINT_ALPHA);
-        for (let i = 0; i < pointsPerView; i += 1) {
-          if (this.selectionMask[i] !== 1) {
-            continue;
-          }
-          const idx = offset + i * STRIDE_XY;
-          const sx = cx + this.projA[idx] * scaleX;
-          const sy = cy - (this.projA[idx + 1] - yCenter) * scaleY;
-          ctx.fillRect(sx - 0.5, sy - 0.5, hiPx, hiPx);
+        if (alphaA > MIN_VISIBLE_ALPHA) {
+          this.plotMaskedBlock(
+            ctx,
+            this.projA,
+            offset,
+            pointsPerView,
+            this.selectionMask,
+            cx,
+            cy,
+            yCenter,
+            scaleX,
+            scaleY,
+            hiPx,
+          );
+        }
+        if (alphaB > MIN_VISIBLE_ALPHA) {
+          this.plotMaskedBlock(
+            ctx,
+            this.projB,
+            offset,
+            pointsPerView,
+            this.selectionMask,
+            cx,
+            cy,
+            yCenter,
+            scaleX,
+            scaleY,
+            hiPx,
+          );
         }
       }
 
@@ -415,6 +468,30 @@ export class SixViewsGridRenderer {
       const sx = cx + buffer[idx] * scaleX;
       const sy = cy - (buffer[idx + 1] - yCenter) * scaleY;
       ctx.fillRect(sx, sy, pointPx, pointPx);
+    }
+  }
+
+  private plotMaskedBlock(
+    ctx: CanvasRenderingContext2D,
+    buffer: Float32Array,
+    offset: number,
+    count: number,
+    mask: Uint8Array,
+    cx: number,
+    cy: number,
+    yCenter: number,
+    scaleX: number,
+    scaleY: number,
+    hiPx: number,
+  ): void {
+    for (let i = 0; i < count; i += 1) {
+      if (mask[i] !== 1) {
+        continue;
+      }
+      const idx = offset + i * STRIDE_XY;
+      const sx = cx + buffer[idx] * scaleX;
+      const sy = cy - (buffer[idx + 1] - yCenter) * scaleY;
+      ctx.fillRect(sx - 0.5, sy - 0.5, hiPx, hiPx);
     }
   }
 }

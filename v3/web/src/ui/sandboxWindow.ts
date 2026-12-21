@@ -9,6 +9,8 @@
  */
 
 import { t } from "../i18n.js";
+import { createFloatingTitleBar } from "./floatingWindow.js";
+import type { ModelSlot } from "./index.js";
 
 const DEFAULT_H0 = 67.66;
 const DEFAULT_H0_MIN = 10.0;
@@ -48,9 +50,9 @@ export interface CustomModelConfigDto {
 }
 
 export interface SandboxWindowCallbacks {
-  onApplyConfigJson(json: string): void;
-  onRequestExportJson(): string | null;
-  getCurrentH0(): number;
+  onApplyConfigJson(slot: ModelSlot, json: string): void;
+  onRequestExportJson(slot: ModelSlot): string | null;
+  getCurrentH0(slot: ModelSlot): number;
 }
 
 function defaultH0Spec(h0 = DEFAULT_H0): CustomParameterDto {
@@ -178,48 +180,9 @@ export function mountSandboxWindow(
 ): void {
   container.replaceChildren();
 
-  let paramsList: CustomParameterDto[] = [defaultH0Spec(callbacks.getCurrentH0())];
+  let paramsList: CustomParameterDto[] = [defaultH0Spec(callbacks.getCurrentH0("A"))];
 
-  const titleBar = document.createElement("div");
-  titleBar.className = "floating-titlebar";
-  const title = document.createElement("span");
-  title.textContent = t("ui.sandbox.title");
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "floating-close";
-  closeBtn.textContent = "×";
-  closeBtn.title = t("ui.omega_plane.close");
-  closeBtn.addEventListener("click", onClose);
-  titleBar.append(title, closeBtn);
-
-  // Draggable title bar.
-  let dragging = false;
-  let dragStartX = 0;
-  let dragStartY = 0;
-  let startLeft = 0;
-  let startTop = 0;
-  titleBar.addEventListener("pointerdown", (ev) => {
-    if (ev.target === closeBtn) return;
-    const rect = container.getBoundingClientRect();
-    dragging = true;
-    dragStartX = ev.clientX;
-    dragStartY = ev.clientY;
-    startLeft = rect.left;
-    startTop = rect.top;
-    container.style.left = `${startLeft}px`;
-    container.style.top = `${startTop}px`;
-    container.style.right = "auto";
-    container.style.bottom = "auto";
-    titleBar.setPointerCapture(ev.pointerId);
-  });
-  titleBar.addEventListener("pointermove", (ev) => {
-    if (!dragging) return;
-    container.style.left = `${startLeft + (ev.clientX - dragStartX)}px`;
-    container.style.top = `${startTop + (ev.clientY - dragStartY)}px`;
-  });
-  titleBar.addEventListener("pointerup", () => {
-    dragging = false;
-  });
+  const titleBar = createFloatingTitleBar(container, t("ui.sandbox.title"), onClose);
 
   const body = document.createElement("div");
   body.className = "floating-body sandbox-body";
@@ -504,9 +467,24 @@ export function mountSandboxWindow(
   errorEl.dataset.testid = "sandbox-error";
   errorEl.hidden = true;
 
+  const targetSlotSelect = document.createElement("select");
+  targetSlotSelect.dataset.testid = "sandbox-target-slot";
+  targetSlotSelect.title = t("ui.sandbox.target_slot");
+  targetSlotSelect.setAttribute("aria-label", t("ui.sandbox.target_slot"));
+  for (const [val, key] of [
+    ["A", "ui.slot.a.label"],
+    ["B", "ui.slot.b.label"],
+  ] as const) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = t(key);
+    targetSlotSelect.append(opt);
+  }
+  const currentTargetSlot = (): ModelSlot => (targetSlotSelect.value === "B" ? "B" : "A");
+
   const tryApply = (json: string): void => {
     try {
-      callbacks.onApplyConfigJson(json);
+      callbacks.onApplyConfigJson(currentTargetSlot(), json);
       errorEl.hidden = true;
       errorEl.textContent = "";
     } catch (err) {
@@ -547,7 +525,8 @@ export function mountSandboxWindow(
   exportBtn.className = "header-btn sandbox-mini-btn";
   exportBtn.textContent = t("ui.sandbox.json.export");
   exportBtn.addEventListener("click", () => {
-    jsonArea.value = callbacks.onRequestExportJson() ?? JSON.stringify(buildConfig(), null, 2);
+    jsonArea.value =
+      callbacks.onRequestExportJson(currentTargetSlot()) ?? JSON.stringify(buildConfig(), null, 2);
   });
 
   const importBtn = document.createElement("button");
@@ -570,7 +549,8 @@ export function mountSandboxWindow(
   downloadBtn.className = "header-btn sandbox-mini-btn";
   downloadBtn.textContent = t("ui.sandbox.json.download");
   downloadBtn.addEventListener("click", () => {
-    const content = callbacks.onRequestExportJson() ?? JSON.stringify(buildConfig(), null, 2);
+    const content =
+      callbacks.onRequestExportJson(currentTargetSlot()) ?? JSON.stringify(buildConfig(), null, 2);
     jsonArea.value = content;
     const blob = new Blob([content], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -585,6 +565,8 @@ export function mountSandboxWindow(
   jsonDetails.append(jsonSummary, presetRow, jsonArea, jsonActions);
   body.append(jsonDetails);
 
+  const applyRow = document.createElement("div");
+  applyRow.className = "sandbox-apply-row";
   const applyBtn = document.createElement("button");
   applyBtn.type = "button";
   applyBtn.className = "header-btn";
@@ -593,7 +575,8 @@ export function mountSandboxWindow(
   applyBtn.addEventListener("click", () => {
     tryApply(JSON.stringify(buildConfig()));
   });
+  applyRow.append(targetSlotSelect, applyBtn);
 
-  body.append(errorEl, applyBtn);
+  body.append(errorEl, applyRow);
   container.append(titleBar, body);
 }

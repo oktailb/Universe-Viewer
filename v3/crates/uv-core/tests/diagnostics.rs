@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use uv_core::catalog::{Catalog, CatalogObject};
 use uv_core::diagnostics::{
-    compare_models_ab, compute_distance_curve, compute_lookback_curve, compute_omega_plane_curves,
+    compare_models_ab, compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
+    compute_lookback_curve, compute_omega_plane_curves, compute_scale_factor_curve,
     omega_lambda_bounce, omega_lambda_recollapse,
 };
 use uv_core::geometry::{MetricSignature, Vec4};
@@ -295,14 +296,70 @@ fn diagnostics_i18n_keys_exist_in_fr_catalog() {
     for key in [
         "diagnostic.curve.distance",
         "diagnostic.curve.lookback_time",
+        "diagnostic.curve.integrand",
+        "diagnostic.curve.scale_factor",
         "diagnostic.plane.flatness",
         "diagnostic.plane.coasting",
         "diagnostic.plane.bounce",
         "diagnostic.plane.recollapse",
+        "diagnostic.plane.iso_age",
         "error.diagnostics.invalid_samples",
         "error.diagnostics.missing_distance",
         "error.diagnostics.missing_lookback_time",
+        "error.diagnostics.missing_expansion",
     ] {
         assert!(i18n.messages.contains_key(key), "missing key: {key}");
     }
+}
+
+#[test]
+fn integrand_scale_factor_and_iso_age_curves_match_analytical_identities() {
+    let flrw = FlrwModel::new_planck18();
+    let integrand = compute_integrand_curve(&flrw, 0.2, 1.0, 9).unwrap();
+    assert_eq!(integrand.label, "diagnostic.curve.integrand");
+    assert_eq!(integrand.points.len(), 9);
+    // At a = 1 (z = 0), E(0) = 1 => 1/sqrt(P(1)) = 1.
+    rel_close(integrand.points.last().unwrap().x, 1.0);
+    rel_close(integrand.points.last().unwrap().y, 1.0);
+
+    let scale_factor = compute_scale_factor_curve(&flrw, 1.0, 11).unwrap();
+    assert_eq!(scale_factor.label, "diagnostic.curve.scale_factor");
+    assert_eq!(scale_factor.points.len(), 11);
+    assert_eq!(scale_factor.points[0].x, 0.0);
+    assert_eq!(scale_factor.points[0].y, 0.0);
+    let age_gyr = scale_factor.points.last().unwrap().x;
+    assert!(
+        (age_gyr - 13.8).abs() < 0.2,
+        "Planck18 age ~13.8 Gyr, got {age_gyr}"
+    );
+
+    // Static model rejects integrand and scale_factor with missing_expansion.
+    let tl = TiredLightModel::new();
+    assert_eq!(
+        compute_integrand_curve(&tl, 0.2, 1.0, 5)
+            .unwrap_err()
+            .i18n_key(),
+        "error.diagnostics.missing_expansion"
+    );
+    assert_eq!(
+        compute_scale_factor_curve(&tl, 1.0, 5)
+            .unwrap_err()
+            .i18n_key(),
+        "error.diagnostics.missing_expansion"
+    );
+
+    // Iso-age curve for 13.8 Gyr at H0 = 67.66 should pass very close to Planck18 (Om0=0.31, Ode0=0.69).
+    let iso = compute_iso_age_curve(1.5, 13.8, 67.66, 16).unwrap();
+    assert_eq!(iso.label, "diagnostic.plane.iso_age");
+    assert!(!iso.points.is_empty());
+    let near_om03 = iso
+        .points
+        .iter()
+        .min_by(|a, b| (a.x - 0.3).abs().partial_cmp(&(b.x - 0.3).abs()).unwrap())
+        .unwrap();
+    assert!(
+        (near_om03.y - 0.69).abs() < 0.05,
+        "at Om~0.3, expected Ode~0.69 for 13.8 Gyr, got {}",
+        near_om03.y
+    );
 }

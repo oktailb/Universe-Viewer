@@ -7,6 +7,7 @@
  */
 
 import { t } from "../i18n.js";
+import { createFloatingTitleBar } from "./floatingWindow.js";
 
 export interface Point2DDto {
   x: number;
@@ -45,12 +46,16 @@ const FLAT_COLOR = "#59c7ff";
 const COAST_COLOR = "rgba(147, 161, 190, 0.65)";
 const BOUNCE_COLOR = "#ff6b81";
 const RECOLLAPSE_COLOR = "#ffa640";
+const ISO_AGE_10_COLOR = "#c88cff";
+const ISO_AGE_13_8_COLOR = "#4de6a8";
 const MARKER_COLOR = "#6ef2a8";
 
 export class OmegaPlaneWidget {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private curves: OmegaPlaneCurvesDto | null = null;
+  private isoAge10: Curve2DDto | null = null;
+  private isoAge13_8: Curve2DDto | null = null;
   private currentOm = 0.30966;
   private currentOl = 0.6902479;
   private dragging = false;
@@ -60,60 +65,12 @@ export class OmegaPlaneWidget {
     this.onPick = onPick;
     root.innerHTML = "";
 
-    const titleBar = document.createElement("div");
-    titleBar.className = "floating-titlebar";
-    const title = document.createElement("span");
-    title.textContent = t("ui.omega_plane.title");
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "floating-close";
-    closeBtn.textContent = "×";
-    closeBtn.title = t("ui.omega_plane.close");
-    closeBtn.setAttribute("aria-label", t("ui.omega_plane.close"));
-    closeBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
+    const titleBar = createFloatingTitleBar(root, t("ui.omega_plane.title"), () => {
       if (onClose) {
         onClose();
       } else {
         root.hidden = true;
       }
-    });
-    titleBar.append(title, closeBtn);
-
-    // Enable dragging the floating window by its title bar.
-    let moving = false;
-    let offsetX = 0;
-    let offsetY = 0;
-    titleBar.addEventListener("pointerdown", (e) => {
-      if ((e.target as HTMLElement).closest("button")) {
-        return;
-      }
-      moving = true;
-      const rect = root.getBoundingClientRect();
-      offsetX = e.clientX - rect.left;
-      offsetY = e.clientY - rect.top;
-      root.style.right = "auto";
-      root.style.bottom = "auto";
-      root.style.left = `${rect.left}px`;
-      root.style.top = `${rect.top}px`;
-      titleBar.setPointerCapture(e.pointerId);
-    });
-    titleBar.addEventListener("pointermove", (e) => {
-      if (!moving) {
-        return;
-      }
-      const maxX = Math.max(0, window.innerWidth - root.offsetWidth);
-      const maxY = Math.max(0, window.innerHeight - root.offsetHeight);
-      const nx = Math.max(0, Math.min(maxX, e.clientX - offsetX));
-      const ny = Math.max(0, Math.min(maxY, e.clientY - offsetY));
-      root.style.left = `${nx}px`;
-      root.style.top = `${ny}px`;
-    });
-    titleBar.addEventListener("pointerup", () => {
-      moving = false;
-    });
-    titleBar.addEventListener("pointercancel", () => {
-      moving = false;
     });
 
     const body = document.createElement("div");
@@ -168,6 +125,8 @@ export class OmegaPlaneWidget {
       [COAST_COLOR, "diagnostic.plane.coasting"],
       [BOUNCE_COLOR, "diagnostic.plane.bounce"],
       [RECOLLAPSE_COLOR, "diagnostic.plane.recollapse"],
+      [ISO_AGE_10_COLOR, "ui.omega_plane.iso_age_10"],
+      [ISO_AGE_13_8_COLOR, "ui.omega_plane.iso_age_13_8"],
     ] as const) {
       const li = document.createElement("li");
       const swatch = document.createElement("span");
@@ -191,6 +150,12 @@ export class OmegaPlaneWidget {
 
   setCurves(curves: OmegaPlaneCurvesDto): void {
     this.curves = curves;
+    this.render();
+  }
+
+  setIsoAgeCurves(iso10: Curve2DDto | null, iso13_8: Curve2DDto | null): void {
+    this.isoAge10 = iso10;
+    this.isoAge13_8 = iso13_8;
     this.render();
   }
 
@@ -269,6 +234,12 @@ export class OmegaPlaneWidget {
       this.drawCurve(ctx, this.curves.coasting, COAST_COLOR, [2, 3]);
       this.drawCurve(ctx, this.curves.bounce, BOUNCE_COLOR, []);
       this.drawCurve(ctx, this.curves.recollapse, RECOLLAPSE_COLOR, [6, 3]);
+    }
+    if (this.isoAge10) {
+      this.drawCurve(ctx, this.isoAge10, ISO_AGE_10_COLOR, [3, 3]);
+    }
+    if (this.isoAge13_8) {
+      this.drawCurve(ctx, this.isoAge13_8, ISO_AGE_13_8_COLOR, [3, 3]);
     }
 
     // Current Model A marker.

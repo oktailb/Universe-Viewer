@@ -5,8 +5,10 @@ import {
   computeCrossfadeAlphas,
   hexToRgb01,
   hexToRgbaCss,
+  type Projection3DMode,
 } from "../../src/renderer/index.js";
-import type { ModelSlot, ParameterSpecDto } from "../../src/ui/index.js";
+import { DEFAULT_ISOTROPIC_PARAMS, type ModelSlot, type ParameterSpecDto } from "../../src/ui/index.js";
+import type { DiagnosticCurveKind } from "../../src/ui/diagnosticsWindow.js";
 
 describe("Frontend contracts", () => {
   it("supports A/B model slots and declarative parameter specs", () => {
@@ -51,5 +53,47 @@ describe("Frontend contracts", () => {
     expect(hexToRgb01("#ff0080")).toEqual([1, 0, 128 / 255]);
     expect(hexToRgbaCss("#00ff00", 0.5)).toBe("rgba(0, 255, 0, 0.5)");
     expect(hexToRgb01("invalid")).toEqual([1, 1, 1]);
+  });
+
+  it("exposes valid Axis 3 defaults and resolves all diagnostic/UI i18n keys", () => {
+    const projections: Projection3DMode[] = ["orthogonal", "stereographic", "gnomonic"];
+    const kinds: DiagnosticCurveKind[] = ["distance", "lookback", "scale_factor", "integrand"];
+    expect(projections).toHaveLength(3);
+    expect(kinds).toHaveLength(4);
+    expect(DEFAULT_ISOTROPIC_PARAMS.count).toBeGreaterThan(0);
+    expect(DEFAULT_ISOTROPIC_PARAMS.zMin).toBeLessThan(DEFAULT_ISOTROPIC_PARAMS.zMax);
+    expect(DEFAULT_ISOTROPIC_PARAMS.halfAngleDeg).toBeGreaterThan(0);
+    expect(DEFAULT_ISOTROPIC_PARAMS.halfAngleDeg).toBeLessThanOrEqual(180);
+
+    const requiredKeys = [
+      "ui.projection3d.label",
+      "ui.projection3d.orthogonal",
+      "ui.projection3d.stereographic",
+      "ui.projection3d.gnomonic",
+      "ui.isotropic.count",
+      "ui.isotropic.z_min",
+      "ui.isotropic.z_max",
+      "ui.isotropic.ra",
+      "ui.isotropic.dec",
+      "ui.isotropic.half_angle",
+      "ui.isotropic.seed",
+      "ui.sandbox.target_slot",
+      "ui.sandbox.apply_slot",
+      "ui.omega_plane.iso_age_10",
+      "ui.omega_plane.iso_age_13_8",
+      "ui.diagnostics.toggle",
+      "ui.diagnostics.title",
+      "ui.diagnostics.kind.distance",
+      "ui.diagnostics.kind.lookback",
+      "ui.diagnostics.kind.scale_factor",
+      "ui.diagnostics.kind.integrand",
+      "ui.diagnostics.z_max",
+      "ui.diagnostics.unavailable",
+    ];
+    for (const key of requiredKeys) {
+      const translated = t(key);
+      expect(translated).not.toBe(key);
+      expect(translated.length).toBeGreaterThan(0);
+    }
   });
 });

@@ -6,8 +6,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::Catalog;
+use crate::config::{NumericsConfig, PhysicalConstants};
 use crate::geometry::Point2D;
 use crate::model::{CosmologyModel, ModelError};
+use crate::numerics::integrate;
 
 /// Minimum number of samples required to construct a diagnostic curve over $[0, z_{\max}]$.
 const MIN_CURVE_SAMPLES: usize = 2;
@@ -16,11 +18,25 @@ const MIN_CURVE_SAMPLES: usize = 2;
 const LABEL_DISTANCE_CURVE: &str = "diagnostic.curve.distance";
 /// i18n key identifying a lookback-time curve $t_L(z)$.
 const LABEL_LOOKBACK_CURVE: &str = "diagnostic.curve.lookback_time";
+/// i18n key identifying the expansion integrand $1/\sqrt{P(a)} = 1 / (a^2 E(1/a - 1))$.
+const LABEL_INTEGRAND_CURVE: &str = "diagnostic.curve.integrand";
+/// i18n key identifying the cosmic scale-factor trajectory $a(t)$.
+const LABEL_SCALE_FACTOR_CURVE: &str = "diagnostic.curve.scale_factor";
 /// i18n keys for the $(\Omega_m, \Omega_\Lambda)$ parameter-plane boundary curves.
 const LABEL_PLANE_FLATNESS: &str = "diagnostic.plane.flatness";
 const LABEL_PLANE_COASTING: &str = "diagnostic.plane.coasting";
 const LABEL_PLANE_BOUNCE: &str = "diagnostic.plane.bounce";
 const LABEL_PLANE_RECOLLAPSE: &str = "diagnostic.plane.recollapse";
+const LABEL_PLANE_ISO_AGE: &str = "diagnostic.plane.iso_age";
+
+/// Small positive $u = \sqrt{a}$ guard when evaluating $E(1/u^2 - 1)$ at $u = 0$.
+const SCALE_FACTOR_U_ZERO: f64 = 0.0;
+/// Minimum $\Omega_\Lambda$ probed when bracketing iso-age curves on the $(\Omega_m, \Omega_\Lambda)$ plane.
+const ISO_AGE_MIN_OL: f64 = -1.5;
+/// Margin below the bounce singularity $\Omega_\Lambda^{\mathrm{bounce}}(\Omega_m)$ where age diverges.
+const ISO_AGE_BOUNCE_MARGIN: f64 = 1e-4;
+/// Number of bisection steps when solving $t_0(\Omega_m, \Omega_\Lambda) = t_{\mathrm{target}}$.
+const ISO_AGE_BISECTION_STEPS: usize = 36;
 
 /// Exact critical matter density separating hyperbolic (`cosh`) and trigonometric (`cos`)
 /// branches of the dust+$\Lambda$ no-Big-Bang boundary cubic.
@@ -143,6 +159,235 @@ pub fn compute_lookback_curve(
                 vec![("model_id", model.id().to_string())],
             )
         })
+    })
+}
+
+/// Samples the comoving-distance integrand $1/\sqrt{P(a)} = \frac{1}{a^2 E(1/a - 1)}$
+/// uniformly over $[a_{\min}, a_{\max}] \subseteq (0, 1]$.
+pub fn compute_integrand_curve(
+    model: &dyn CosmologyModel,
+    a_min: f64,
+    a_max: f64,
+    samples: usize,
+) -> Result<Curve2D, ModelError> {
+    if !a_min.is_finite() || a_min <= 0.0 || a_min > 1.0 {
+        return Err(ModelError::OutOfRange {
+            name: "a_min".to_string(),
+            value: a_min,
+        });
+    }
+    if !a_max.is_finite() || a_max < a_min || a_max > 1.0 {
+        return Err(ModelError::OutOfRange {
+            name: "a_max".to_string(),
+            value: a_max,
+        });
+    }
+    if samples < MIN_CURVE_SAMPLES {
+        return Err(ModelError::numerical("error.diagnostics.invalid_samples"));
+    }
+
+    let mut points = Vec::with_capacity(samples);
+    let last_idx = samples - 1;
+    let span = a_max - a_min;
+    for i in 0..samples {
+        let a = if i == last_idx {
+            a_max
+        } else {
+            a_min + span * (i as f64 / last_idx as f64)
+        };
+        let z = 1.0 / a - 1.0;
+        let e_z = model.dimensionless_hubble_at(z)?.ok_or_else(|| {
+            ModelError::numerical_with(
+                "error.diagnostics.missing_expansion",
+                vec![("model_id", model.id().to_string())],
+            )
+        })?;
+        let y = 1.0 / (a * a * e_z);
+        if !y.is_finite() {
+            return Err(ModelError::numerical("error.numerical.non_finite"));
+        }
+        points.push(Point2D { x: a, y });
+    }
+    Ok(Curve2D {
+        label: LABEL_INTEGRAND_CURVE.to_string(),
+        points,
+    })
+}
+
+/// Samples the cosmic scale-factor history $a(t)$ (with $t$ in Gyr on the horizontal axis
+/// and $a \in [0, a_{\max}]$ on the vertical axis) for expanding models exposing $E(z)$ and $t_H$.
+pub fn compute_scale_factor_curve(
+    model: &dyn CosmologyModel,
+    a_max: f64,
+    samples: usize,
+) -> Result<Curve2D, ModelError> {
+    if !a_max.is_finite() || a_max <= 0.0 || a_max > 1.0 {
+        return Err(ModelError::OutOfRange {
+            name: "a_max".to_string(),
+            value: a_max,
+        });
+    }
+    if samples < MIN_CURVE_SAMPLES {
+        return Err(ModelError::numerical("error.diagnostics.invalid_samples"));
+    }
+    let t_h = model.hubble_time_gyr_opt().ok_or_else(|| {
+        ModelError::numerical_with(
+            "error.diagnostics.missing_expansion",
+            vec![("model_id", model.id().to_string())],
+        )
+    })?;
+    if model.dimensionless_hubble_at(0.0)?.is_none() {
+        return Err(ModelError::numerical_with(
+            "error.diagnostics.missing_expansion",
+            vec![("model_id", model.id().to_string())],
+        ));
+    }
+
+    let numerics = NumericsConfig::default_preset()?;
+    let steps = samples - 1;
+    let slice_quad = crate::numerics::QuadratureConfig {
+        abs_tol: (numerics.quadrature.abs_tol / steps as f64).max(f64::MIN_POSITIVE),
+        rel_tol: numerics.quadrature.rel_tol,
+        max_depth: numerics.quadrature.max_depth,
+    };
+
+    // Substitute a = u² (da = 2u du) so √a cusps at the Big Bang become C^∞ smooth in u.
+    let mut points = Vec::with_capacity(samples);
+    let mut acc_gyr = 0.0;
+    let mut prev_u = SCALE_FACTOR_U_ZERO;
+    points.push(Point2D { x: 0.0, y: 0.0 });
+
+    for i in 1..=steps {
+        let a = if i == steps {
+            a_max
+        } else {
+            a_max * (i as f64 / steps as f64)
+        };
+        let curr_u = a.sqrt();
+        let delta = integrate(
+            |u| {
+                if u <= SCALE_FACTOR_U_ZERO {
+                    return Ok(0.0);
+                }
+                let z = 1.0 / (u * u) - 1.0;
+                let e_z = model
+                    .dimensionless_hubble_at(z)?
+                    .ok_or(ModelError::InvalidDomain)?;
+                Ok(2.0 / (u * e_z))
+            },
+            prev_u,
+            curr_u,
+            slice_quad,
+        )?;
+        acc_gyr += t_h * delta;
+        points.push(Point2D { x: acc_gyr, y: a });
+        prev_u = curr_u;
+    }
+
+    Ok(Curve2D {
+        label: LABEL_SCALE_FACTOR_CURVE.to_string(),
+        points,
+    })
+}
+
+fn dust_lambda_age_gyr(
+    om0: f64,
+    ol0: f64,
+    t_h: f64,
+    quadrature: crate::numerics::QuadratureConfig,
+) -> Option<f64> {
+    let ok0 = 1.0 - om0 - ol0;
+    // Substitute a = u² (da = 2u du) => a da / sqrt(P(a)) = 2 u² du / sqrt(Ω_Λ u⁶ + Ω_k u² + Ω_m).
+    let integral = integrate(
+        |u| {
+            let u2 = u * u;
+            let q = ol0 * u2 * u2 * u2 + ok0 * u2 + om0;
+            if !q.is_finite() || q <= 0.0 {
+                return Err(ModelError::InvalidDomain);
+            }
+            Ok((2.0 * u2) / q.sqrt())
+        },
+        0.0,
+        1.0,
+        quadrature,
+    )
+    .ok()?;
+    Some(t_h * integral)
+}
+
+/// Samples an iso-age contour $t_0(\Omega_m, \Omega_\Lambda) = t_{\mathrm{target}}$ (in Gyr)
+/// for dust+$\Lambda$ ($\Omega_r = 0$) universes at fixed `h0` (in $\mathrm{km\,s^{-1}\,Mpc^{-1}}$).
+pub fn compute_iso_age_curve(
+    om_max: f64,
+    target_age_gyr: f64,
+    h0: f64,
+    samples: usize,
+) -> Result<Curve2D, ModelError> {
+    if !om_max.is_finite() || om_max < 0.0 {
+        return Err(ModelError::OutOfRange {
+            name: "om_max".to_string(),
+            value: om_max,
+        });
+    }
+    if !target_age_gyr.is_finite() || target_age_gyr <= 0.0 {
+        return Err(ModelError::OutOfRange {
+            name: "target_age_gyr".to_string(),
+            value: target_age_gyr,
+        });
+    }
+    if !h0.is_finite() || h0 <= 0.0 {
+        return Err(ModelError::OutOfRange {
+            name: "H0".to_string(),
+            value: h0,
+        });
+    }
+    if samples < MIN_CURVE_SAMPLES {
+        return Err(ModelError::numerical("error.diagnostics.invalid_samples"));
+    }
+
+    let constants = PhysicalConstants::default_preset()?;
+    let numerics = NumericsConfig::default_preset()?;
+    let t_h = (constants.megaparsec_in_km / h0) / constants.julian_gyr_in_seconds();
+    let last_idx = samples - 1;
+    let mut points = Vec::new();
+
+    for i in 0..samples {
+        let om = if i == last_idx {
+            om_max
+        } else {
+            om_max * (i as f64 / last_idx as f64)
+        };
+        let mut lo = ISO_AGE_MIN_OL;
+        let mut hi = omega_lambda_bounce(om) - ISO_AGE_BOUNCE_MARGIN;
+        if hi <= lo {
+            continue;
+        }
+        let Some(age_lo) = dust_lambda_age_gyr(om, lo, t_h, numerics.quadrature) else {
+            continue;
+        };
+        let Some(age_hi) = dust_lambda_age_gyr(om, hi, t_h, numerics.quadrature) else {
+            continue;
+        };
+        if target_age_gyr < age_lo || target_age_gyr > age_hi {
+            continue;
+        }
+        for _ in 0..ISO_AGE_BISECTION_STEPS {
+            let mid = 0.5 * (lo + hi);
+            match dust_lambda_age_gyr(om, mid, t_h, numerics.quadrature) {
+                Some(age_mid) if age_mid < target_age_gyr => lo = mid,
+                Some(_) => hi = mid,
+                None => lo = mid,
+            }
+        }
+        points.push(Point2D {
+            x: om,
+            y: 0.5 * (lo + hi),
+        });
+    }
+
+    Ok(Curve2D {
+        label: LABEL_PLANE_ISO_AGE.to_string(),
+        points,
     })
 }
 

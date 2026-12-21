@@ -12,12 +12,15 @@ import {
   DEFAULT_DISPLAY_PALETTE,
   WebGl2CosmographyRenderer,
   type DisplayPalette,
+  type Projection3DMode,
   type ViewMode,
 } from "./renderer/index.js";
 import { SixViewsGridRenderer, type AxisBoxSelection, type HypercubeAxis } from "./renderer/sixViews.js";
 import {
+  DEFAULT_ISOTROPIC_PARAMS,
   DomUniverseUiController,
   type ComparisonReportDto,
+  type IsotropicConeParams,
   type ModelSlot,
   type ObserverFrameDeg,
   type ParameterSpecDto,
@@ -26,8 +29,11 @@ import {
 import {
   OMEGA_PLANE_OM_MAX,
   OMEGA_PLANE_SAMPLES,
+  type Curve2DDto,
   type OmegaPlaneCurvesDto,
 } from "./ui/omegaPlane.js";
+import { DiagnosticsWindow, type DiagnosticCurveKind } from "./ui/diagnosticsWindow.js";
+import { createFloatingTitleBar } from "./ui/floatingWindow.js";
 import { mountSandboxWindow } from "./ui/sandboxWindow.js";
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -36,14 +42,14 @@ const FORMAT_ASCII = "ascii_legacy";
 const FORMAT_CSV = "csv";
 const FORMAT_VOTABLE = "votable_xml";
 
-/** Default isotropic cone overlay settings (radians / redshift / seed). */
-const DEFAULT_ISO_COUNT = 2500;
-const DEFAULT_ISO_Z_MIN = 0.1;
-const DEFAULT_ISO_Z_MAX = 3.5;
-const DEFAULT_ISO_CENTER_RA_RAD = 0.0;
-const DEFAULT_ISO_CENTER_DEC_RAD = 0.0;
-const DEFAULT_ISO_HALF_ANGLE_RAD = Math.PI;
-const DEFAULT_ISO_SEED = 42n;
+const DEFAULT_H0_GYR = 67.66;
+const DIAGNOSTIC_CURVE_SAMPLES = 96;
+const DIAGNOSTIC_INTEGRAND_A_MIN = 0.05;
+const DIAGNOSTIC_MIN_A_MAX = 1.0;
+const DIAGNOSTIC_MAX_A_MAX = 3.0;
+const DIAGNOSTIC_Z_TO_A_SLOPE = 0.25;
+const ISO_AGE_TEN_GYR = 10.0;
+const ISO_AGE_CURRENT_GYR = 13.8;
 
 interface WasmSessionHandle {
   list_model_ids(): string[];
@@ -62,8 +68,10 @@ interface WasmSessionHandle {
   ): void;
   set_sandbox_config_json(slot: string, configJson: string): void;
   get_sandbox_config_json(): string | null | undefined;
+  get_sandbox_config_json_for(slot: string): string | undefined;
   object_count(): number;
   compute_positions_f32(slot: string): Float32Array;
+  compute_positions_projected_f32(slot: string, projection: string): Float32Array;
   compute_six_projections_f32(
     slot: string,
     raRad: number,
@@ -80,7 +88,40 @@ interface WasmSessionHandle {
     halfAngleRad: number,
     seed: bigint,
   ): Float32Array;
-  compute_distance_curve?(slot: string, zMax: number, samples: number): unknown;
+  generate_isotropic_cone_projected_f32(
+    slot: string,
+    count: number,
+    zMin: number,
+    zMax: number,
+    centerRaRad: number,
+    centerDecRad: number,
+    halfAngleRad: number,
+    seed: bigint,
+    projection: string,
+  ): Float32Array;
+  generate_isotropic_six_projections_f32(
+    slot: string,
+    count: number,
+    zMin: number,
+    zMax: number,
+    centerRaRad: number,
+    centerDecRad: number,
+    halfAngleRad: number,
+    seed: bigint,
+    obsRaRad: number,
+    obsDecRad: number,
+    obsBetaRad: number,
+  ): Float32Array;
+  compute_distance_curve(slot: string, zMax: number, samples: number): Curve2DDto;
+  compute_lookback_curve(slot: string, zMax: number, samples: number): Curve2DDto;
+  compute_scale_factor_curve(slot: string, aMax: number, samples: number): Curve2DDto;
+  compute_integrand_curve(slot: string, aMin: number, aMax: number, samples: number): Curve2DDto;
+  compute_iso_age_curve(
+    omMax: number,
+    targetAgeGyr: number,
+    h0: number,
+    samples: number,
+  ): Curve2DDto;
   compute_omega_plane_curves(omMax: number, samples: number): OmegaPlaneCurvesDto;
   select_hypercube(
     slot: string,
@@ -141,6 +182,12 @@ export async function bootstrap(): Promise<void> {
   const colorsToggle = document.querySelector<HTMLButtonElement>("[data-testid='colors-toggle']");
   const sandboxWindow = document.querySelector<HTMLElement>("[data-testid='sandbox-window']");
   const sandboxToggle = document.querySelector<HTMLButtonElement>("[data-testid='sandbox-toggle']");
+  const diagnosticsWindowEl = document.querySelector<HTMLElement>(
+    "[data-testid='diagnostics-window']",
+  );
+  const diagnosticsToggle = document.querySelector<HTMLButtonElement>(
+    "[data-testid='diagnostics-toggle']",
+  );
   if (!statusEl) {
     return;
   }
@@ -148,6 +195,7 @@ export async function bootstrap(): Promise<void> {
   statusEl.textContent = t("ui.wasm.status.loading");
   const renderer = new WebGl2CosmographyRenderer();
   const sixViews = new SixViewsGridRenderer();
+  const diagnosticsWindow = new DiagnosticsWindow();
   if (canvas) {
     renderer.attach(canvas);
   }
@@ -156,6 +204,9 @@ export async function bootstrap(): Promise<void> {
   let wasmVersion = "";
   let ui: DomUniverseUiController | null = null;
   let abEnabled = false;
+  let currentMorph = 0;
+  let projection3dMode: Projection3DMode = "orthogonal";
+  let isoParams: IsotropicConeParams = { ...DEFAULT_ISOTROPIC_PARAMS };
   let isoEnabled = false;
   let activeViewMode: ViewMode = "morph";
   let frameDeg: ObserverFrameDeg = { raDeg: 0, decDeg: 0, betaDeg: 0 };
@@ -166,8 +217,10 @@ export async function bootstrap(): Promise<void> {
   let dirtyB = true;
   let dirtyCompare = true;
   let dirtyIso = false;
+  let dirtyIsoSix = false;
   let dirtySixA = true;
   let dirtySixB = true;
+  let lastIsoAgeH0 = NaN;
   let cachedSixA: Float32Array = new Float32Array(0);
   let cachedSixB: Float32Array = new Float32Array(0);
   let rafHandle: number | null = null;
@@ -183,6 +236,7 @@ export async function bootstrap(): Promise<void> {
     cubeFrameRad = null;
     lastSelection = null;
     selectionLockedMask = null;
+    renderer.setSelectionMask(null);
     sixViews.setSelectionMask(null);
     ui?.setSelectionSummary(null);
   };
@@ -192,8 +246,9 @@ export async function bootstrap(): Promise<void> {
       clearSelectionState();
       return;
     }
+    const evalSlot: ModelSlot = abEnabled && currentMorph > 0.5 ? "B" : "A";
     const summary = session.select_hypercube(
-      "A",
+      evalSlot,
       cubeFrameRad.ra,
       cubeFrameRad.dec,
       cubeFrameRad.beta,
@@ -208,6 +263,7 @@ export async function bootstrap(): Promise<void> {
     );
     lastSelection = summary;
     selectionLockedMask = new Uint8Array(summary.mask);
+    renderer.setSelectionMask(selectionLockedMask);
     sixViews.setSelectionMask(selectionLockedMask);
     ui.setSelectionSummary(summary);
   };
@@ -267,29 +323,96 @@ export async function bootstrap(): Promise<void> {
     }
   };
 
+  const readSlotH0 = (slot: ModelSlot): number => {
+    if (!session) {
+      return DEFAULT_H0_GYR;
+    }
+    try {
+      return session.get_model_parameter(slot, "H0");
+    } catch {
+      return DEFAULT_H0_GYR;
+    }
+  };
+
+  const updateIsoAgeCurves = (): void => {
+    if (!session || !ui) {
+      return;
+    }
+    const h0 = readSlotH0("A");
+    if (h0 === lastIsoAgeH0) {
+      return;
+    }
+    lastIsoAgeH0 = h0;
+    const safeIso = (targetGyr: number): Curve2DDto | null => {
+      if (!session) return null;
+      try {
+        return session.compute_iso_age_curve(
+          OMEGA_PLANE_OM_MAX,
+          targetGyr,
+          h0,
+          OMEGA_PLANE_SAMPLES,
+        );
+      } catch {
+        return null;
+      }
+    };
+    ui.setOmegaPlaneIsoAgeCurves(safeIso(ISO_AGE_TEN_GYR), safeIso(ISO_AGE_CURRENT_GYR));
+  };
+
   const flushScene = (): void => {
     rafHandle = null;
     if (!session || !ui) {
       return;
     }
     syncCurvatureBadge();
+    updateIsoAgeCurves();
     const count = session.object_count();
     ui.setCatalogCount(count);
 
     try {
-      if (isoEnabled && dirtyIso) {
-        const isoPositions = session.generate_isotropic_cone_f32(
-          "A",
-          DEFAULT_ISO_COUNT,
-          DEFAULT_ISO_Z_MIN,
-          DEFAULT_ISO_Z_MAX,
-          DEFAULT_ISO_CENTER_RA_RAD,
-          DEFAULT_ISO_CENTER_DEC_RAD,
-          DEFAULT_ISO_HALF_ANGLE_RAD,
-          DEFAULT_ISO_SEED,
+      const ra = frameDeg.raDeg * DEG_TO_RAD;
+      const dec = frameDeg.decDeg * DEG_TO_RAD;
+      const beta = frameDeg.betaDeg * DEG_TO_RAD;
+
+      if (isoEnabled) {
+        const isoRaRad = isoParams.centerRaDeg * DEG_TO_RAD;
+        const isoDecRad = isoParams.centerDecDeg * DEG_TO_RAD;
+        const isoHalfRad = Math.min(
+          Math.PI,
+          Math.max(1e-4, isoParams.halfAngleDeg * DEG_TO_RAD),
         );
-        renderer.setIsotropicPositions(isoPositions);
-        dirtyIso = false;
+        const isoSeed = BigInt(Math.max(0, Math.round(isoParams.seed)));
+        if (activeViewMode === "six" && dirtyIsoSix) {
+          const isoSix = session.generate_isotropic_six_projections_f32(
+            "A",
+            isoParams.count,
+            isoParams.zMin,
+            isoParams.zMax,
+            isoRaRad,
+            isoDecRad,
+            isoHalfRad,
+            isoSeed,
+            ra,
+            dec,
+            beta,
+          );
+          sixViews.setIsotropicProjections(isoSix);
+          dirtyIsoSix = false;
+        } else if (activeViewMode !== "six" && dirtyIso) {
+          const isoPositions = session.generate_isotropic_cone_projected_f32(
+            "A",
+            isoParams.count,
+            isoParams.zMin,
+            isoParams.zMax,
+            isoRaRad,
+            isoDecRad,
+            isoHalfRad,
+            isoSeed,
+            projection3dMode,
+          );
+          renderer.setIsotropicPositions(isoPositions);
+          dirtyIso = false;
+        }
       }
 
       if (count === 0) {
@@ -300,44 +423,49 @@ export async function bootstrap(): Promise<void> {
         dirtyCompare = false;
         dirtySixA = false;
         dirtySixB = false;
-        return;
-      }
-
-      if (activeViewMode === "six") {
-        const ra = frameDeg.raDeg * DEG_TO_RAD;
-        const dec = frameDeg.decDeg * DEG_TO_RAD;
-        const beta = frameDeg.betaDeg * DEG_TO_RAD;
-        if (dirtySixA || (abEnabled && dirtySixB)) {
-          if (dirtySixA) {
-            cachedSixA = session.compute_six_projections_f32("A", ra, dec, beta);
-            dirtySixA = false;
-          }
-          if (abEnabled && dirtySixB) {
-            cachedSixB = session.compute_six_projections_f32("B", ra, dec, beta);
-            dirtySixB = false;
-          }
-          sixViews.setProjections(cachedSixA, abEnabled ? cachedSixB : cachedSixA);
-        }
       } else {
-        if (dirtyA) {
-          renderer.setPositionsA(session.compute_positions_f32("A"));
-          dirtyA = false;
+        if (activeViewMode === "six") {
+          if (dirtySixA || (abEnabled && dirtySixB)) {
+            if (dirtySixA) {
+              cachedSixA = session.compute_six_projections_f32("A", ra, dec, beta);
+              dirtySixA = false;
+            }
+            if (abEnabled && dirtySixB) {
+              cachedSixB = session.compute_six_projections_f32("B", ra, dec, beta);
+              dirtySixB = false;
+            }
+            sixViews.setProjections(cachedSixA, abEnabled ? cachedSixB : cachedSixA);
+          }
+        } else {
+          if (dirtyA) {
+            renderer.setPositionsA(
+              session.compute_positions_projected_f32("A", projection3dMode),
+            );
+            dirtyA = false;
+          }
+          if (abEnabled && dirtyB) {
+            renderer.setPositionsB(
+              session.compute_positions_projected_f32("B", projection3dMode),
+            );
+            dirtyB = false;
+          }
         }
-        if (abEnabled && dirtyB) {
-          renderer.setPositionsB(session.compute_positions_f32("B"));
-          dirtyB = false;
+
+        if (abEnabled && dirtyCompare) {
+          ui.setComparisonReport(session.compare_ab());
+          dirtyCompare = false;
+        }
+
+        // Preserve the selected object identities when cosmological parameters change
+        // (their Mpc coordinates move across models, so re-applying the old box would drop them).
+        if (selectionLockedMask) {
+          renderer.setSelectionMask(selectionLockedMask);
+          sixViews.setSelectionMask(selectionLockedMask);
         }
       }
 
-      if (abEnabled && dirtyCompare) {
-        ui.setComparisonReport(session.compare_ab());
-        dirtyCompare = false;
-      }
-
-      // Preserve the selected object identities when cosmological parameters change
-      // (their Mpc coordinates move across models, so re-applying the old box would drop them).
-      if (selectionLockedMask) {
-        sixViews.setSelectionMask(selectionLockedMask);
+      if (diagnosticsWindowEl && !diagnosticsWindowEl.hidden) {
+        diagnosticsWindow.refresh();
       }
       statusEl.dataset.state = "ready";
       statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
@@ -399,6 +527,7 @@ export async function bootstrap(): Promise<void> {
         dirtyA = true;
         dirtySixA = true;
         dirtyIso = isoEnabled;
+        dirtyIsoSix = isoEnabled;
       } else {
         dirtyB = true;
         dirtySixB = true;
@@ -410,21 +539,29 @@ export async function bootstrap(): Promise<void> {
       if (!session) {
         return;
       }
-      session.set_model_parameter(slot, paramId, value);
-      // Keep linked closure parameters (e.g. Ω_k, Ω_Λ) synchronized with WASM state.
-      syncSlotValues(slot);
-      if (slot === "A") {
-        dirtyA = true;
-        dirtySixA = true;
-        dirtyIso = isoEnabled;
-      } else {
-        dirtyB = true;
-        dirtySixB = true;
+      try {
+        session.set_model_parameter(slot, paramId, value);
+        // Keep linked closure parameters (e.g. Ω_k, Ω_Λ) synchronized with WASM state.
+        syncSlotValues(slot);
+        if (slot === "A") {
+          dirtyA = true;
+          dirtySixA = true;
+          dirtyIso = isoEnabled;
+          dirtyIsoSix = isoEnabled;
+        } else {
+          dirtyB = true;
+          dirtySixB = true;
+        }
+        dirtyCompare = true;
+        scheduleRefresh();
+      } catch (err) {
+        syncSlotValues(slot);
+        statusEl.dataset.state = "error";
+        statusEl.textContent = t(String(err));
       }
-      dirtyCompare = true;
-      scheduleRefresh();
     },
     onMorphChange: (alpha: number) => {
+      currentMorph = alpha;
       renderer.setMorphFactor(alpha);
       sixViews.setMorphFactor(alpha);
     },
@@ -437,12 +574,22 @@ export async function bootstrap(): Promise<void> {
       if (sixViewsRoot) {
         sixViewsRoot.hidden = !isSix;
       }
+      ui?.setProjection3dVisible(!isSix);
       renderer.setViewMode(mode);
+      scheduleRefresh();
+    },
+    onProjection3dChange: (mode: Projection3DMode) => {
+      projection3dMode = mode;
+      dirtyA = true;
+      dirtyB = true;
+      dirtyIso = isoEnabled;
       scheduleRefresh();
     },
     onAbToggle: (enabled: boolean) => {
       abEnabled = enabled;
+      diagnosticsWindow.setAbEnabled(enabled);
       if (!enabled) {
+        currentMorph = 0;
         renderer.setMorphFactor(0);
         sixViews.setMorphFactor(0);
         ui?.setComparisonReport(null);
@@ -453,11 +600,14 @@ export async function bootstrap(): Promise<void> {
       }
       scheduleRefresh();
     },
-    onIsotropicToggle: (enabled: boolean) => {
-      isoEnabled = enabled;
-      renderer.setIsotropicVisible(enabled);
-      if (enabled) {
+    onIsotropicChange: (params: IsotropicConeParams) => {
+      isoParams = params;
+      isoEnabled = params.enabled;
+      renderer.setIsotropicVisible(params.enabled);
+      sixViews.setIsotropicVisible(params.enabled);
+      if (params.enabled) {
         dirtyIso = true;
+        dirtyIsoSix = true;
         scheduleRefresh();
       }
     },
@@ -465,6 +615,7 @@ export async function bootstrap(): Promise<void> {
       frameDeg = nextFrame;
       dirtySixA = true;
       dirtySixB = true;
+      dirtyIsoSix = isoEnabled;
       scheduleRefresh();
     },
     onOmegaPlanePick: (om0: number, ode0: number) => {
@@ -478,6 +629,7 @@ export async function bootstrap(): Promise<void> {
         dirtyA = true;
         dirtySixA = true;
         dirtyIso = isoEnabled;
+        dirtyIsoSix = isoEnabled;
         dirtyCompare = true;
         scheduleRefresh();
       } catch {
@@ -503,6 +655,7 @@ export async function bootstrap(): Promise<void> {
       ui?.setFrameAngles(frameDeg);
       dirtySixA = true;
       dirtySixB = true;
+      dirtyIsoSix = isoEnabled;
       scheduleRefresh();
     },
     onSelectionClear: () => {
@@ -553,23 +706,14 @@ export async function bootstrap(): Promise<void> {
     const applyPalette = (): void => {
       renderer.setPalette(palette);
       sixViews.setPalette(palette);
+      diagnosticsWindow.setColors(palette.modelA, palette.modelB);
     };
 
     colorsToggle.textContent = t("ui.colors.toggle");
-    const titleBar = document.createElement("div");
-    titleBar.className = "floating-titlebar";
-    const title = document.createElement("span");
-    title.textContent = t("ui.colors.title");
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "floating-close";
-    closeBtn.textContent = "×";
-    closeBtn.title = t("ui.omega_plane.close");
-    closeBtn.addEventListener("click", () => {
+    const titleBar = createFloatingTitleBar(colorsWindow, t("ui.colors.title"), () => {
       colorsWindow.hidden = true;
       colorsToggle.classList.remove("active");
     });
-    titleBar.append(title, closeBtn);
 
     const body = document.createElement("div");
     body.className = "floating-body";
@@ -621,7 +765,6 @@ export async function bootstrap(): Promise<void> {
 
   if (sandboxToggle && sandboxWindow) {
     sandboxToggle.textContent = t("ui.sandbox.toggle");
-    const DEFAULT_SANDBOX_H0 = 67.66;
     mountSandboxWindow(
       sandboxWindow,
       () => {
@@ -629,32 +772,36 @@ export async function bootstrap(): Promise<void> {
         sandboxToggle.classList.remove("active");
       },
       {
-        getCurrentH0: () => {
-          if (!session) return DEFAULT_SANDBOX_H0;
-          try {
-            return session.get_model_parameter("A", "H0");
-          } catch {
-            return DEFAULT_SANDBOX_H0;
-          }
-        },
-        onApplyConfigJson: (json: string) => {
+        getCurrentH0: (slot: ModelSlot) => readSlotH0(slot),
+        onApplyConfigJson: (slot: ModelSlot, json: string) => {
           if (!session || !ui) return;
-          session.set_sandbox_config_json("A", json);
+          session.set_sandbox_config_json(slot, json);
+          if (slot === "B" && !abEnabled) {
+            abEnabled = true;
+            ui.setAbEnabled(true);
+            diagnosticsWindow.setAbEnabled(true);
+          }
           ui.setAvailableModels(
             session.list_model_ids(),
             session.get_slot_model_id("A"),
             session.get_slot_model_id("B"),
           );
-          syncSlotParameters("A");
-          dirtyA = true;
-          dirtySixA = true;
-          dirtyIso = isoEnabled;
+          syncSlotParameters(slot);
+          if (slot === "A") {
+            dirtyA = true;
+            dirtySixA = true;
+            dirtyIso = isoEnabled;
+            dirtyIsoSix = isoEnabled;
+          } else {
+            dirtyB = true;
+            dirtySixB = true;
+          }
           dirtyCompare = true;
           scheduleRefresh();
         },
-        onRequestExportJson: () => {
+        onRequestExportJson: (slot: ModelSlot) => {
           if (!session) return null;
-          return session.get_sandbox_config_json() ?? null;
+          return session.get_sandbox_config_json_for(slot) ?? null;
         },
       },
     );
@@ -662,6 +809,53 @@ export async function bootstrap(): Promise<void> {
     sandboxToggle.addEventListener("click", () => {
       sandboxWindow.hidden = !sandboxWindow.hidden;
       sandboxToggle.classList.toggle("active", !sandboxWindow.hidden);
+    });
+  }
+
+  if (diagnosticsToggle && diagnosticsWindowEl) {
+    diagnosticsToggle.textContent = t("ui.diagnostics.toggle");
+    diagnosticsWindow.mount(
+      diagnosticsWindowEl,
+      () => {
+        diagnosticsWindowEl.hidden = true;
+        diagnosticsToggle.classList.remove("active");
+      },
+      {
+        fetchCurve: (slot: ModelSlot, kind: DiagnosticCurveKind, zMax: number): Curve2DDto | null => {
+          if (!session) return null;
+          const aMax = Math.max(
+            DIAGNOSTIC_MIN_A_MAX,
+            Math.min(DIAGNOSTIC_MAX_A_MAX, 1 + DIAGNOSTIC_Z_TO_A_SLOPE * zMax),
+          );
+          try {
+            switch (kind) {
+              case "distance":
+                return session.compute_distance_curve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
+              case "lookback":
+                return session.compute_lookback_curve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
+              case "scale_factor":
+                return session.compute_scale_factor_curve(slot, aMax, DIAGNOSTIC_CURVE_SAMPLES);
+              case "integrand":
+                return session.compute_integrand_curve(
+                  slot,
+                  DIAGNOSTIC_INTEGRAND_A_MIN,
+                  aMax,
+                  DIAGNOSTIC_CURVE_SAMPLES,
+                );
+            }
+          } catch {
+            return null;
+          }
+        },
+      },
+    );
+
+    diagnosticsToggle.addEventListener("click", () => {
+      diagnosticsWindowEl.hidden = !diagnosticsWindowEl.hidden;
+      diagnosticsToggle.classList.toggle("active", !diagnosticsWindowEl.hidden);
+      if (!diagnosticsWindowEl.hidden) {
+        diagnosticsWindow.refresh();
+      }
     });
   }
 
@@ -688,7 +882,9 @@ export async function bootstrap(): Promise<void> {
     ui.setOmegaPlaneCurves(
       session.compute_omega_plane_curves(OMEGA_PLANE_OM_MAX, OMEGA_PLANE_SAMPLES),
     );
+    updateIsoAgeCurves();
     syncCurvatureBadge();
+    diagnosticsWindow.refresh();
   } catch (err) {
     statusEl.textContent = t("ui.wasm.status.error", { detail: String(err) });
     statusEl.dataset.state = "error";

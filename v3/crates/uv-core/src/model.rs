@@ -165,6 +165,21 @@ pub trait CosmologyModel: Send + Sync {
         Ok(self.observables_at(z)?.comoving_volume_mpc3)
     }
 
+    /// Returns the comoving curvature radius $R_0$ (in Mpc), or `None` for flat spaces.
+    fn curvature_radius(&self) -> Option<f64> {
+        None
+    }
+
+    /// Evaluates the dimensionless Hubble expansion rate $E(z) = H(z)/H_0$, if defined by the model.
+    fn dimensionless_hubble_at(&self, _z: f64) -> Result<Option<f64>, ModelError> {
+        Ok(None)
+    }
+
+    /// Returns the Hubble time $t_H = 1 / H_0$ in Julian Gyr, if the model has an expansion rate.
+    fn hubble_time_gyr_opt(&self) -> Option<f64> {
+        None
+    }
+
     /// Embeds an object $(\alpha, \delta, z)$ using a precomputed radial comoving distance
     /// `comoving_distance_mpc` (in Mpc), avoiding redundant distance integration.
     fn embed_with_distance(

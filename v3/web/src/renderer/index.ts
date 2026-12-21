@@ -19,6 +19,37 @@ const POINT_SIZE_PX = 2.6;
 const BASE_POINT_ALPHA = 0.85;
 const MIN_VISIBLE_ALPHA = 0.005;
 const MAX_DEVICE_PIXEL_RATIO = 3;
+const SELECTED_POINT_SIZE_BONUS_PX = 1.6;
+const SELECTION_POINT_ALPHA = 0.96;
+
+function extractSelectedPositions(src: Float32Array, mask: Uint8Array | null): Float32Array {
+  if (!mask || src.length < POSITION_STRIDE) {
+    return new Float32Array(0);
+  }
+  const count = Math.min(mask.length, Math.floor(src.length / POSITION_STRIDE));
+  let selectedCount = 0;
+  for (let i = 0; i < count; i += 1) {
+    if (mask[i] === 1) {
+      selectedCount += 1;
+    }
+  }
+  if (selectedCount === 0) {
+    return new Float32Array(0);
+  }
+  const out = new Float32Array(selectedCount * POSITION_STRIDE);
+  let writeIdx = 0;
+  for (let i = 0; i < count; i += 1) {
+    if (mask[i] !== 1) {
+      continue;
+    }
+    const readIdx = i * POSITION_STRIDE;
+    out[writeIdx] = src[readIdx];
+    out[writeIdx + 1] = src[readIdx + 1];
+    out[writeIdx + 2] = src[readIdx + 2];
+    writeIdx += POSITION_STRIDE;
+  }
+  return out;
+}
 
 /**
  * Conservative A/B opacity cross-fade without geometric distortion:
@@ -93,6 +124,7 @@ export function hexToRgbaCss(hex: string, alpha: number): string {
 }
 
 export type ViewMode = "morph" | "split" | "six";
+export type Projection3DMode = "orthogonal" | "stereographic" | "gnomonic";
 
 export interface CosmographyRenderer {
   attach(canvas: HTMLCanvasElement): void;
@@ -100,6 +132,7 @@ export interface CosmographyRenderer {
   setPositionsB(positions: Float32Array): void;
   setIsotropicPositions(positions: Float32Array): void;
   setIsotropicVisible(visible: boolean): void;
+  setSelectionMask(mask: Uint8Array | null): void;
   setViewMode(mode: ViewMode): void;
   setMorphFactor(alpha: number): void;
   setPalette(palette: DisplayPalette): void;
@@ -232,9 +265,13 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private bufA: WebGLBuffer | null = null;
   private bufB: WebGLBuffer | null = null;
   private bufIso: WebGLBuffer | null = null;
+  private bufSelA: WebGLBuffer | null = null;
+  private bufSelB: WebGLBuffer | null = null;
   private vaoA: WebGLVertexArrayObject | null = null;
   private vaoB: WebGLVertexArrayObject | null = null;
   private vaoIso: WebGLVertexArrayObject | null = null;
+  private vaoSelA: WebGLVertexArrayObject | null = null;
+  private vaoSelB: WebGLVertexArrayObject | null = null;
   private uMvp: WebGLUniformLocation | null = null;
   private uPointSize: WebGLUniformLocation | null = null;
   private uColor: WebGLUniformLocation | null = null;
@@ -242,11 +279,15 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private posA: Float32Array = new Float32Array(0);
   private posB: Float32Array = new Float32Array(0);
   private posIso: Float32Array = new Float32Array(0);
+  private posSelA: Float32Array = new Float32Array(0);
+  private posSelB: Float32Array = new Float32Array(0);
+  private selectionMask: Uint8Array | null = null;
   private isoVisible = false;
   private viewMode: ViewMode = "morph";
   private morph = 0;
   private colorA: [number, number, number] = [...COLOR_MODEL_A];
   private colorB: [number, number, number] = [...COLOR_MODEL_B];
+  private colorHypercube: [number, number, number] = hexToRgb01(DEFAULT_DISPLAY_PALETTE.hypercube);
   private clearColor: [number, number, number, number] = [...CLEAR_COLOR_RGBA];
   private bgHex = DEFAULT_DISPLAY_PALETTE.background;
   private yaw = 0.6;
@@ -354,41 +395,66 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const iso = createPointVao();
     this.vaoIso = iso.vao;
     this.bufIso = iso.buf;
+    const selA = createPointVao();
+    this.vaoSelA = selA.vao;
+    this.bufSelA = selA.buf;
+    const selB = createPointVao();
+    this.vaoSelB = selB.vao;
+    this.bufSelB = selB.buf;
 
     gl.bindVertexArray(null);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    this.uploadBuffer(this.bufA, this.posA);
+    this.uploadBuffer(this.bufB, this.posB);
+    this.uploadBuffer(this.bufIso, this.posIso);
+    this.rebuildSelectionBuffers();
     this.render();
+  }
+
+  private uploadBuffer(buf: WebGLBuffer | null, data: Float32Array): void {
+    if (this.gl && buf) {
+      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, buf);
+      this.gl.bufferData(this.gl.ARRAY_BUFFER, data, this.gl.STATIC_DRAW);
+    }
+  }
+
+  private rebuildSelectionBuffers(): void {
+    this.posSelA = extractSelectedPositions(this.posA, this.selectionMask);
+    this.posSelB = extractSelectedPositions(this.posB, this.selectionMask);
+    this.uploadBuffer(this.bufSelA, this.posSelA);
+    this.uploadBuffer(this.bufSelB, this.posSelB);
   }
 
   setPositionsA(positions: Float32Array): void {
     this.posA = positions;
-    if (this.gl && this.bufA) {
-      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.bufA);
-      this.gl.bufferData(this.gl.ARRAY_BUFFER, positions, this.gl.STATIC_DRAW);
-    }
+    this.uploadBuffer(this.bufA, positions);
     if (this.posB.length === 0) {
-      this.setPositionsB(positions);
+      this.posB = positions;
+      this.uploadBuffer(this.bufB, positions);
     }
+    this.rebuildSelectionBuffers();
     this.render();
   }
 
   setPositionsB(positions: Float32Array): void {
     this.posB = positions;
-    if (this.gl && this.bufB) {
-      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.bufB);
-      this.gl.bufferData(this.gl.ARRAY_BUFFER, positions, this.gl.STATIC_DRAW);
-    }
+    this.uploadBuffer(this.bufB, positions);
+    this.rebuildSelectionBuffers();
     this.render();
   }
 
   setIsotropicPositions(positions: Float32Array): void {
     this.posIso = positions;
-    if (this.gl && this.bufIso) {
-      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.bufIso);
-      this.gl.bufferData(this.gl.ARRAY_BUFFER, positions, this.gl.STATIC_DRAW);
-    }
+    this.uploadBuffer(this.bufIso, positions);
+    this.render();
+  }
+
+  setSelectionMask(mask: Uint8Array | null): void {
+    this.selectionMask = mask;
+    this.rebuildSelectionBuffers();
     this.render();
   }
 
@@ -410,6 +476,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   setPalette(palette: DisplayPalette): void {
     this.colorA = hexToRgb01(palette.modelA);
     this.colorB = hexToRgb01(palette.modelB);
+    this.colorHypercube = hexToRgb01(palette.hypercube);
     const bg = hexToRgb01(palette.background);
     this.clearColor = [bg[0], bg[1], bg[2], 1.0];
     this.bgHex = palette.background;
@@ -474,6 +541,31 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       gl.bindVertexArray(this.vaoB);
       gl.drawArrays(gl.POINTS, 0, countB);
     }
+
+    const drawSelected = (vao: WebGLVertexArrayObject | null, pos: Float32Array): void => {
+      const selCount = Math.floor(pos.length / POSITION_STRIDE);
+      if (selCount > 0 && vao) {
+        gl.uniform1f(
+          this.uPointSize,
+          (POINT_SIZE_PX + SELECTED_POINT_SIZE_BONUS_PX) * this.currentDpr,
+        );
+        gl.uniform4f(
+          this.uColor,
+          this.colorHypercube[0],
+          this.colorHypercube[1],
+          this.colorHypercube[2],
+          SELECTION_POINT_ALPHA,
+        );
+        gl.bindVertexArray(vao);
+        gl.drawArrays(gl.POINTS, 0, selCount);
+      }
+    };
+    if (alphaA > MIN_VISIBLE_ALPHA) {
+      drawSelected(this.vaoSelA, this.posSelA);
+    }
+    if (alphaB > MIN_VISIBLE_ALPHA) {
+      drawSelected(this.vaoSelB, this.posSelB);
+    }
     gl.bindVertexArray(null);
   }
 
@@ -494,7 +586,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const cyaw = Math.cos(this.yaw);
     const syaw = Math.sin(this.yaw);
 
-    const plot = (buf: Float32Array, rgb: readonly [number, number, number], alpha: number): void => {
+    const plot = (
+      buf: Float32Array,
+      rgb: readonly [number, number, number],
+      alpha: number,
+      sizePx = 2,
+    ): void => {
       if (alpha <= MIN_VISIBLE_ALPHA || buf.length < POSITION_STRIDE) {
         return;
       }
@@ -503,7 +600,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       for (let i = 0; i < count; i += 1) {
         const idx = i * POSITION_STRIDE;
         const rx = buf[idx] * cyaw - buf[idx + 1] * syaw;
-        ctx.fillRect(cx + rx * scale, cy - buf[idx + 2] * scale, 2, 2);
+        ctx.fillRect(cx + rx * scale, cy - buf[idx + 2] * scale, sizePx, sizePx);
       }
     };
 
@@ -512,6 +609,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     }
     plot(this.posA, this.colorA, BASE_POINT_ALPHA * alphaA);
     plot(this.posB, this.colorB, BASE_POINT_ALPHA * alphaB);
+    if (alphaA > MIN_VISIBLE_ALPHA) {
+      plot(this.posSelA, this.colorHypercube, SELECTION_POINT_ALPHA, 3);
+    }
+    if (alphaB > MIN_VISIBLE_ALPHA) {
+      plot(this.posSelB, this.colorHypercube, SELECTION_POINT_ALPHA, 3);
+    }
   }
 
   render(): void {
@@ -589,9 +692,13 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteBuffer(this.bufA);
       this.gl.deleteBuffer(this.bufB);
       this.gl.deleteBuffer(this.bufIso);
+      this.gl.deleteBuffer(this.bufSelA);
+      this.gl.deleteBuffer(this.bufSelB);
       this.gl.deleteVertexArray(this.vaoA);
       this.gl.deleteVertexArray(this.vaoB);
       this.gl.deleteVertexArray(this.vaoIso);
+      this.gl.deleteVertexArray(this.vaoSelA);
+      this.gl.deleteVertexArray(this.vaoSelB);
       this.gl.deleteProgram(this.program);
     }
     this.canvas = null;

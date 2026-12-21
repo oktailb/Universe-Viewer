@@ -427,6 +427,24 @@ impl CosmologyModel for FlrwModel {
         Ok(Some(self.comoving_volume_mpc3(d_c)?))
     }
 
+    fn curvature_radius(&self) -> Option<f64> {
+        self.curvature_radius_mpc()
+    }
+
+    fn dimensionless_hubble_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
+        if !z.is_finite() || z < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: "z".to_string(),
+                value: z,
+            });
+        }
+        Ok(Some(self.e_z(z)?))
+    }
+
+    fn hubble_time_gyr_opt(&self) -> Option<f64> {
+        Some(self.hubble_time_gyr())
+    }
+
     fn tabulate_comoving_distance(
         &self,
         z_min: f64,

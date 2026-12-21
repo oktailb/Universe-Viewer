@@ -4,10 +4,32 @@
  */
 
 import { t } from "../i18n.js";
-import type { ViewMode } from "../renderer/index.js";
-import { OmegaPlaneWidget, type OmegaPlaneCurvesDto } from "./omegaPlane.js";
+import type { Projection3DMode, ViewMode } from "../renderer/index.js";
+import { OmegaPlaneWidget, type Curve2DDto, type OmegaPlaneCurvesDto } from "./omegaPlane.js";
 
 export type ModelSlot = "A" | "B";
+
+export interface IsotropicConeParams {
+  enabled: boolean;
+  count: number;
+  zMin: number;
+  zMax: number;
+  centerRaDeg: number;
+  centerDecDeg: number;
+  halfAngleDeg: number;
+  seed: number;
+}
+
+export const DEFAULT_ISOTROPIC_PARAMS: IsotropicConeParams = {
+  enabled: false,
+  count: 2000,
+  zMin: 0.01,
+  zMax: 4.0,
+  centerRaDeg: 0,
+  centerDecDeg: 0,
+  halfAngleDeg: 180,
+  seed: 42,
+};
 
 export interface ParameterSpecDto {
   id: string;
@@ -57,8 +79,9 @@ export interface UiCallbacks {
   onParameterChange: (slot: ModelSlot, paramId: string, value: number) => void;
   onMorphChange: (alpha: number) => void;
   onViewModeChange: (mode: ViewMode) => void;
+  onProjection3dChange: (mode: Projection3DMode) => void;
   onAbToggle: (enabled: boolean) => void;
-  onIsotropicToggle: (enabled: boolean) => void;
+  onIsotropicChange: (params: IsotropicConeParams) => void;
   onFrameChange: (frame: ObserverFrameDeg) => void;
   onOmegaPlanePick: (om0: number, ode0: number) => void;
   onSelectionModeToggle: (enabled: boolean) => void;
@@ -71,7 +94,10 @@ export interface UniverseUiController {
   setAvailableModels(modelIds: string[], selectedA: string, selectedB: string): void;
   setModelParameters(slot: ModelSlot, specs: ParameterSpecDto[]): void;
   syncParameterValues(slot: ModelSlot, values: Record<string, number>): void;
+  setAbEnabled(enabled: boolean): void;
+  setProjection3dVisible(visible: boolean): void;
   setOmegaPlaneCurves(curves: OmegaPlaneCurvesDto): void;
+  setOmegaPlaneIsoAgeCurves(iso10: Curve2DDto | null, iso13_8: Curve2DDto | null): void;
   setOmegaPlanePoint(om0: number, ode0: number): void;
   setCurvatureInfo(geomA: string, geomB?: string): void;
   setSelectionSummary(summary: SelectionSummaryDto | null): void;
@@ -114,7 +140,9 @@ export class DomUniverseUiController implements UniverseUiController {
   private slotAParams: HTMLElement | null = null;
   private slotBParams: HTMLElement | null = null;
   private slotBSection: HTMLElement | null = null;
+  private abCheckboxEl: HTMLInputElement | null = null;
   private abControlsEl: HTMLElement | null = null;
+  private projection3dRowEl: HTMLElement | null = null;
   private viewModeSelect: HTMLSelectElement | null = null;
   private splitOptionEl: HTMLOptionElement | null = null;
   private morphOptionEl: HTMLOptionElement | null = null;
@@ -136,6 +164,7 @@ export class DomUniverseUiController implements UniverseUiController {
     B: new Map(),
   };
   private frame: ObserverFrameDeg = { raDeg: 0, decDeg: 0, betaDeg: 0 };
+  private isoParams: IsotropicConeParams = { ...DEFAULT_ISOTROPIC_PARAMS };
   private locks: ObserverLocks = { ra: false, dec: false, beta: false };
   private raInput: HTMLInputElement | null = null;
   private decInput: HTMLInputElement | null = null;
@@ -194,6 +223,27 @@ export class DomUniverseUiController implements UniverseUiController {
     this.morphOptionEl = morphOpt;
     this.splitOptionEl = splitOpt;
 
+    const proj3dWrap = document.createElement("div");
+    const proj3dLabel = document.createElement("label");
+    proj3dLabel.textContent = t("ui.projection3d.label");
+    const proj3dSelect = document.createElement("select");
+    proj3dSelect.dataset.testid = "projection-3d-select";
+    for (const [val, key] of [
+      ["orthogonal", "ui.projection3d.orthogonal"],
+      ["stereographic", "ui.projection3d.stereographic"],
+      ["gnomonic", "ui.projection3d.gnomonic"],
+    ] as const) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = t(key);
+      proj3dSelect.append(opt);
+    }
+    proj3dSelect.addEventListener("change", () => {
+      this.callbacks.onProjection3dChange(proj3dSelect.value as Projection3DMode);
+    });
+    proj3dWrap.append(proj3dLabel, proj3dSelect);
+    this.projection3dRowEl = proj3dWrap;
+
     const abRow = document.createElement("label");
     abRow.className = "checkbox-row";
     const abCheckbox = document.createElement("input");
@@ -204,6 +254,7 @@ export class DomUniverseUiController implements UniverseUiController {
       this.applyAbVisibility(abCheckbox.checked);
       this.callbacks.onAbToggle(abCheckbox.checked);
     });
+    this.abCheckboxEl = abCheckbox;
     const abText = document.createElement("span");
     abText.textContent = t("ui.ab.enable.label");
     abRow.append(abCheckbox, abText);
@@ -232,13 +283,65 @@ export class DomUniverseUiController implements UniverseUiController {
     abControls.append(morphLabel, morphInput, this.meanDiffEl, this.maxDiffEl);
     this.abControlsEl = abControls;
 
+    const isoParamsEl = document.createElement("div");
+    isoParamsEl.className = "iso-params";
+    isoParamsEl.hidden = true;
+    isoParamsEl.dataset.testid = "iso-params";
+
+    const addIsoField = (
+      key: keyof Omit<IsotropicConeParams, "enabled">,
+      labelKey: string,
+      min: number,
+      max: number,
+      step: number,
+      integer = false,
+    ): void => {
+      const wrap = document.createElement("label");
+      wrap.className = "iso-field";
+      const span = document.createElement("span");
+      span.textContent = t(labelKey);
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      input.value = String(this.isoParams[key]);
+      input.dataset.testid = `iso-${key}`;
+      input.addEventListener("change", () => {
+        const raw = Number(input.value);
+        if (!Number.isFinite(raw)) {
+          input.value = String(this.isoParams[key]);
+          return;
+        }
+        const clamped = Math.max(min, Math.min(max, integer ? Math.round(raw) : raw));
+        this.isoParams[key] = clamped;
+        if (this.isoParams.zMax < this.isoParams.zMin + 0.01) {
+          this.isoParams.zMax = Math.min(25, this.isoParams.zMin + 0.01);
+        }
+        input.value = String(this.isoParams[key]);
+        this.callbacks.onIsotropicChange({ ...this.isoParams });
+      });
+      wrap.append(span, input);
+      isoParamsEl.append(wrap);
+    };
+
+    addIsoField("count", "ui.isotropic.count", 10, 20000, 100, true);
+    addIsoField("seed", "ui.isotropic.seed", 0, 999999, 1, true);
+    addIsoField("zMin", "ui.isotropic.z_min", 0, 20, 0.05);
+    addIsoField("zMax", "ui.isotropic.z_max", 0.05, 25, 0.1);
+    addIsoField("centerRaDeg", "ui.isotropic.ra", 0, FULL_CIRCLE_DEG, 1);
+    addIsoField("centerDecDeg", "ui.isotropic.dec", MIN_DEC_DEG, MAX_DEC_DEG, 1);
+    addIsoField("halfAngleDeg", "ui.isotropic.half_angle", 1, 180, 1);
+
     const isoRow = document.createElement("label");
     isoRow.className = "checkbox-row";
     const isoCheckbox = document.createElement("input");
     isoCheckbox.type = "checkbox";
     isoCheckbox.dataset.testid = "isotropic-toggle";
     isoCheckbox.addEventListener("change", () => {
-      this.callbacks.onIsotropicToggle(isoCheckbox.checked);
+      this.isoParams.enabled = isoCheckbox.checked;
+      isoParamsEl.hidden = !isoCheckbox.checked;
+      this.callbacks.onIsotropicChange({ ...this.isoParams });
     });
     const isoText = document.createElement("span");
     isoText.textContent = t("ui.isotropic.toggle.label");
@@ -247,7 +350,16 @@ export class DomUniverseUiController implements UniverseUiController {
     this.curvatureEl = document.createElement("p");
     this.curvatureEl.className = "curvature-badge";
     this.curvatureEl.dataset.testid = "curvature-badge";
-    morphGroup.append(viewModeLabel, viewModeSelect, abRow, abControls, isoRow, this.curvatureEl);
+    morphGroup.append(
+      viewModeLabel,
+      viewModeSelect,
+      proj3dWrap,
+      abRow,
+      abControls,
+      isoRow,
+      isoParamsEl,
+      this.curvatureEl,
+    );
 
     const frameGroup = this.createFrameSection();
     const selectionGroup = this.createSelectionSection();
@@ -369,6 +481,19 @@ export class DomUniverseUiController implements UniverseUiController {
     if (this.decValEl) this.decValEl.textContent = this.frame.decDeg.toFixed(ANGLE_DECIMALS);
     if (this.betaInput) this.betaInput.value = String(this.frame.betaDeg);
     if (this.betaValEl) this.betaValEl.textContent = this.frame.betaDeg.toFixed(ANGLE_DECIMALS);
+  }
+
+  setAbEnabled(enabled: boolean): void {
+    if (this.abCheckboxEl) {
+      this.abCheckboxEl.checked = enabled;
+    }
+    this.applyAbVisibility(enabled);
+  }
+
+  setProjection3dVisible(visible: boolean): void {
+    if (this.projection3dRowEl) {
+      this.projection3dRowEl.hidden = !visible;
+    }
   }
 
   private applyAbVisibility(enabled: boolean): void {
@@ -651,6 +776,10 @@ export class DomUniverseUiController implements UniverseUiController {
 
   setOmegaPlaneCurves(curves: OmegaPlaneCurvesDto): void {
     this.omegaPlane.setCurves(curves);
+  }
+
+  setOmegaPlaneIsoAgeCurves(iso10: Curve2DDto | null, iso13_8: Curve2DDto | null): void {
+    this.omegaPlane.setIsoAgeCurves(iso10, iso13_8);
   }
 
   setOmegaPlanePoint(om0: number, ode0: number): void {

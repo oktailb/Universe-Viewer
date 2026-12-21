@@ -11,14 +11,16 @@ use serde::Serialize;
 use uv_core::catalog::{Catalog, CatalogFormat, parse_catalog};
 use uv_core::config::{CustomModelConfig, NumericsConfig};
 use uv_core::diagnostics::{
-    ComparisonReport, Curve2D, OmegaPlaneCurves, compute_distance_curve,
-    compute_omega_plane_curves, summarize_distance_comparison,
+    ComparisonReport, Curve2D, OmegaPlaneCurves, compute_distance_curve, compute_integrand_curve,
+    compute_iso_age_curve, compute_lookback_curve, compute_omega_plane_curves,
+    compute_scale_factor_curve, summarize_distance_comparison,
 };
 use uv_core::geometry::{
-    Hypercube4D, MetricSignature, ObserverFrame, ProjectionBasis, Vec4, ViewKind,
+    Hypercube4D, MetricSignature, ObserverFrame, Projection3D, ProjectionBasis, Vec4, ViewKind,
+    project_4d_to_3d,
 };
 use uv_core::model::{CosmologyModel, ModelError, ModelRegistry, ParameterSpec};
-use uv_core::models::custom::CustomEquationModel;
+use uv_core::models::custom::{CustomEquationModel, SANDBOX_MODEL_ID};
 use uv_core::numerics::{
     DistanceTable, IsotropicConeConfig, generate_isotropic_catalog_with_config,
 };
@@ -79,10 +81,18 @@ pub struct SelectionSummary {
     pub centroid_dec_deg: Option<f64>,
 }
 
+/// Suffix appended to default Sandbox ID when targeting slot B.
+const SANDBOX_SLOT_B_ID: &str = "sandbox_custom_b";
+/// Projection mode string tokens for 4D -> 3D viewport rendering.
+const PROJ_ORTHOGONAL: &str = "orthogonal";
+const PROJ_STEREOGRAPHIC: &str = "stereographic";
+const PROJ_GNOMONIC: &str = "gnomonic";
+
 /// Stable i18n error keys emitted by the WASM bridge.
 const ERR_INVALID_SLOT: &str = "error.wasm.invalid_slot";
 const ERR_UNKNOWN_MODEL: &str = "error.wasm.unknown_model";
 const ERR_UNKNOWN_FORMAT: &str = "error.wasm.unknown_format";
+const ERR_INVALID_PROJECTION: &str = "error.wasm.invalid_projection";
 const ERR_NO_CATALOG: &str = "error.wasm.no_catalog";
 const ERR_SERIALIZE: &str = "error.wasm.serialize";
 
@@ -100,6 +110,63 @@ fn parse_format_key(format: &str) -> Result<CatalogFormat, &'static str> {
         FORMAT_VOTABLE => Ok(CatalogFormat::VoTableXml),
         _ => Err(ERR_UNKNOWN_FORMAT),
     }
+}
+
+/// Parses a 3D projection mode token passed from JavaScript.
+fn parse_projection_3d(mode: &str) -> Result<Projection3D, &'static str> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        PROJ_ORTHOGONAL => Ok(Projection3D::Orthogonal),
+        PROJ_STEREOGRAPHIC => Ok(Projection3D::Stereographic),
+        PROJ_GNOMONIC => Ok(Projection3D::Gnomonic),
+        _ => Err(ERR_INVALID_PROJECTION),
+    }
+}
+
+fn project_embedded_six_views(
+    embedded: &[Vec4],
+    signature: MetricSignature,
+    ra_rad: f64,
+    dec_rad: f64,
+    beta_rad: f64,
+) -> Vec<f32> {
+    let basis = ProjectionBasis::from_observer(
+        ObserverFrame {
+            ra_rad,
+            dec_rad,
+            beta_rad,
+        },
+        signature,
+    );
+    let per_view_len = embedded.len() * STRIDE_XY;
+    let mut out = Vec::with_capacity(per_view_len * SIX_VIEWS.len());
+    for view in SIX_VIEWS {
+        for &point in embedded {
+            let p2 = basis.project(point, view, signature);
+            out.push(p2.x as f32);
+            out.push(p2.y as f32);
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+struct IsotropicCache {
+    slot: String,
+    model_id: String,
+    config_key: (usize, u64, u64, u64, u64, u64, u64),
+    embedded_4d: Vec<Vec4>,
+}
+
+fn iso_config_key(cfg: &IsotropicConeConfig) -> (usize, u64, u64, u64, u64, u64, u64) {
+    (
+        cfg.count,
+        cfg.z_min.to_bits(),
+        cfg.z_max.to_bits(),
+        cfg.center_ra_rad.to_bits(),
+        cfg.center_dec_rad.to_bits(),
+        cfg.half_angle_rad.to_bits(),
+        cfg.seed,
+    )
 }
 
 /// Per-slot cached comoving distances and 4D embedded coordinates.
@@ -127,8 +194,10 @@ pub struct UniverseSession {
     slot_b_id: String,
     catalog: Option<Catalog>,
     last_sandbox_config: Option<CustomModelConfig>,
+    last_sandbox_config_b: Option<CustomModelConfig>,
     cache_a: RefCell<SlotCache>,
     cache_b: RefCell<SlotCache>,
+    iso_cache: RefCell<Option<IsotropicCache>>,
 }
 
 impl UniverseSession {
@@ -149,6 +218,14 @@ impl UniverseSession {
         if let Ok(cache) = self.slot_cache(slot) {
             cache.borrow_mut().invalidate();
         }
+        let drop_iso = self
+            .iso_cache
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| c.slot == slot);
+        if drop_iso {
+            *self.iso_cache.borrow_mut() = None;
+        }
     }
 
     fn invalidate_model_caches(&self, model_id: &str) {
@@ -157,6 +234,14 @@ impl UniverseSession {
         }
         if self.slot_b_id == model_id {
             self.cache_b.borrow_mut().invalidate();
+        }
+        let drop_iso = self
+            .iso_cache
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| c.model_id == model_id);
+        if drop_iso {
+            *self.iso_cache.borrow_mut() = None;
         }
     }
 
@@ -330,6 +415,9 @@ impl UniverseSession {
     }
 
     /// Compiles and registers a full [`CustomModelConfig`] JSON document and binds it to `slot`.
+    ///
+    /// When `slot` is `"B"` and the payload uses the default `"sandbox_custom"` ID, it is stored
+    /// under `"sandbox_custom_b"` so slots A and B can hold independent Sandbox models.
     pub fn set_sandbox_config_json_key(
         &mut self,
         slot: &str,
@@ -338,14 +426,24 @@ impl UniverseSession {
         if slot != SLOT_A && slot != SLOT_B {
             return Err(ERR_INVALID_SLOT);
         }
-        let model = CustomEquationModel::from_json(config_json).map_err(|err| err.i18n_key())?;
-        self.last_sandbox_config = Some(model.to_config());
+        let mut config = CustomModelConfig::from_json(config_json).map_err(|err| err.i18n_key())?;
+        if slot == SLOT_B && config.id == SANDBOX_MODEL_ID {
+            config.id = SANDBOX_SLOT_B_ID.to_string();
+        }
+        let model = CustomEquationModel::from_config(config).map_err(|err| err.i18n_key())?;
+        let exported = model.to_config();
         let model_id = model.id().to_string();
         self.registry.register(Box::new(model));
         self.invalidate_model_caches(&model_id);
         match slot {
-            SLOT_A => self.slot_a_id = model_id,
-            SLOT_B => self.slot_b_id = model_id,
+            SLOT_A => {
+                self.last_sandbox_config = Some(exported);
+                self.slot_a_id = model_id;
+            }
+            SLOT_B => {
+                self.last_sandbox_config_b = Some(exported);
+                self.slot_b_id = model_id;
+            }
             _ => return Err(ERR_INVALID_SLOT),
         }
         self.invalidate_slot_cache(slot);
@@ -354,7 +452,20 @@ impl UniverseSession {
 
     /// Exports the latest Sandbox model configuration as JSON with live tuned parameter values.
     pub fn export_sandbox_config_json_key(&self) -> Result<Option<String>, &'static str> {
-        let Some(mut cfg) = self.last_sandbox_config.clone() else {
+        self.export_sandbox_config_json_for_key(SLOT_A)
+    }
+
+    /// Exports the latest Sandbox model configuration for `slot` (`"A"` or `"B"`).
+    pub fn export_sandbox_config_json_for_key(
+        &self,
+        slot: &str,
+    ) -> Result<Option<String>, &'static str> {
+        let cfg_opt = match slot {
+            SLOT_A => self.last_sandbox_config.clone(),
+            SLOT_B => self.last_sandbox_config_b.clone(),
+            _ => return Err(ERR_INVALID_SLOT),
+        };
+        let Some(mut cfg) = cfg_opt else {
             return Ok(None);
         };
         if let Some(model) = self.registry.get(&cfg.id) {
@@ -416,12 +527,32 @@ impl UniverseSession {
 
     /// Computes flat `[x, y, z, ...]` positions (Mpc, `f32`) for GPU upload (native-testable core).
     pub fn compute_positions_xyz_key(&self, slot: &str) -> Result<Vec<f32>, &'static str> {
+        self.compute_positions_projected_xyz_key(slot, PROJ_ORTHOGONAL)
+    }
+
+    /// Computes flat `[x, y, z, ...]` positions projected from 4D via `projection`
+    /// (`"orthogonal"`, `"stereographic"`, or `"gnomonic"`).
+    pub fn compute_positions_projected_xyz_key(
+        &self,
+        slot: &str,
+        projection: &str,
+    ) -> Result<Vec<f32>, &'static str> {
+        let mode = parse_projection_3d(projection)?;
+        let model = self.slot_model(slot)?;
+        let signature = model.metric_signature();
+        let r0 = model.curvature_radius();
         self.with_slot_embedded(slot, |embedded| {
             let mut out = Vec::with_capacity(embedded.len() * STRIDE_XYZ);
-            for p in embedded {
-                out.push(p.x as f32);
-                out.push(p.y as f32);
-                out.push(p.z as f32);
+            for &p in embedded {
+                if let Ok(xyz) = project_4d_to_3d(p, signature, r0, mode) {
+                    out.push(xyz[0] as f32);
+                    out.push(xyz[1] as f32);
+                    out.push(xyz[2] as f32);
+                } else {
+                    out.push(p.x as f32);
+                    out.push(p.y as f32);
+                    out.push(p.z as f32);
+                }
             }
             out
         })
@@ -486,23 +617,136 @@ impl UniverseSession {
         compute_distance_curve(model, z_max, samples).map_err(|err| err.i18n_key())
     }
 
+    /// Samples the lookback-time curve $t_L(z)$ (Gyr) for `slot`.
+    pub fn lookback_curve_key(
+        &self,
+        slot: &str,
+        z_max: f64,
+        samples: usize,
+    ) -> Result<Curve2D, &'static str> {
+        let model = self.slot_model(slot)?;
+        compute_lookback_curve(model, z_max, samples).map_err(|err| err.i18n_key())
+    }
+
+    /// Samples the scale-factor curve $a(t)$ for `slot`.
+    pub fn scale_factor_curve_key(
+        &self,
+        slot: &str,
+        a_max: f64,
+        samples: usize,
+    ) -> Result<Curve2D, &'static str> {
+        let model = self.slot_model(slot)?;
+        compute_scale_factor_curve(model, a_max, samples).map_err(|err| err.i18n_key())
+    }
+
+    /// Samples the expansion integrand $1/\sqrt{P(a)}$ for `slot`.
+    pub fn integrand_curve_key(
+        &self,
+        slot: &str,
+        a_min: f64,
+        a_max: f64,
+        samples: usize,
+    ) -> Result<Curve2D, &'static str> {
+        let model = self.slot_model(slot)?;
+        compute_integrand_curve(model, a_min, a_max, samples).map_err(|err| err.i18n_key())
+    }
+
+    /// Samples an iso-age contour $t_0(\Omega_m, \Omega_\Lambda) = t_{\mathrm{target}}$ (Gyr).
+    pub fn iso_age_curve_key(
+        &self,
+        om_max: f64,
+        target_age_gyr: f64,
+        h0: f64,
+        samples: usize,
+    ) -> Result<Curve2D, &'static str> {
+        compute_iso_age_curve(om_max, target_age_gyr, h0, samples).map_err(|err| err.i18n_key())
+    }
+
+    fn with_isotropic_embedded<R>(
+        &self,
+        slot: &str,
+        config: IsotropicConeConfig,
+        f: impl FnOnce(&[Vec4]) -> R,
+    ) -> Result<R, &'static str> {
+        let model = self.slot_model(slot)?;
+        let model_id = model.id().to_string();
+        let key = iso_config_key(&config);
+        let needs_rebuild = {
+            let guard = self.iso_cache.borrow();
+            !guard
+                .as_ref()
+                .is_some_and(|c| c.slot == slot && c.model_id == model_id && c.config_key == key)
+        };
+        if needs_rebuild {
+            let objs = generate_isotropic_catalog_with_config(model, config, &self.numerics)
+                .map_err(|err| err.i18n_key())?;
+            let mut embedded_4d = Vec::with_capacity(objs.len());
+            for obj in &objs {
+                embedded_4d.push(model.embed_object(obj).map_err(|err| err.i18n_key())?);
+            }
+            *self.iso_cache.borrow_mut() = Some(IsotropicCache {
+                slot: slot.to_string(),
+                model_id,
+                config_key: key,
+                embedded_4d,
+            });
+        }
+        let guard = self.iso_cache.borrow();
+        let entry = guard.as_ref().expect("isotropic cache populated above");
+        Ok(f(&entry.embedded_4d))
+    }
+
     /// Generates an isotropic synthetic cone for `slot` and returns flat `[x, y, z, ...]` (`f32`).
     pub fn generate_isotropic_xyz_key(
         &self,
         slot: &str,
         config: IsotropicConeConfig,
     ) -> Result<Vec<f32>, &'static str> {
+        self.generate_isotropic_projected_xyz_key(slot, config, PROJ_ORTHOGONAL)
+    }
+
+    /// Generates an isotropic synthetic cone projected via `projection` (`"orthogonal"`,
+    /// `"stereographic"`, or `"gnomonic"`).
+    pub fn generate_isotropic_projected_xyz_key(
+        &self,
+        slot: &str,
+        config: IsotropicConeConfig,
+        projection: &str,
+    ) -> Result<Vec<f32>, &'static str> {
+        let mode = parse_projection_3d(projection)?;
         let model = self.slot_model(slot)?;
-        let objs = generate_isotropic_catalog_with_config(model, config, &self.numerics)
-            .map_err(|err| err.i18n_key())?;
-        let mut out = Vec::with_capacity(objs.len() * STRIDE_XYZ);
-        for obj in &objs {
-            let p = model.embed_object(obj).map_err(|err| err.i18n_key())?;
-            out.push(p.x as f32);
-            out.push(p.y as f32);
-            out.push(p.z as f32);
-        }
-        Ok(out)
+        let signature = model.metric_signature();
+        let r0 = model.curvature_radius();
+        self.with_isotropic_embedded(slot, config, |embedded| {
+            let mut out = Vec::with_capacity(embedded.len() * STRIDE_XYZ);
+            for &p in embedded {
+                if let Ok(xyz) = project_4d_to_3d(p, signature, r0, mode) {
+                    out.push(xyz[0] as f32);
+                    out.push(xyz[1] as f32);
+                    out.push(xyz[2] as f32);
+                } else {
+                    out.push(p.x as f32);
+                    out.push(p.y as f32);
+                    out.push(p.z as f32);
+                }
+            }
+            out
+        })
+    }
+
+    /// Generates an isotropic synthetic cone and returns all 6 orthogonal 2D projections.
+    pub fn generate_isotropic_six_projections_xy_key(
+        &self,
+        slot: &str,
+        config: IsotropicConeConfig,
+        obs_ra_rad: f64,
+        obs_dec_rad: f64,
+        obs_beta_rad: f64,
+    ) -> Result<Vec<f32>, &'static str> {
+        let signature = self.slot_model(slot)?.metric_signature();
+        self.with_isotropic_embedded(slot, config, |embedded| {
+            project_embedded_six_views(embedded, signature, obs_ra_rad, obs_dec_rad, obs_beta_rad)
+        })
     }
 
     /// Computes all six historical orthogonal 2D projections (`Edge1..3`, `Front1..3`)
@@ -518,26 +762,8 @@ impl UniverseSession {
         beta_rad: f64,
     ) -> Result<Vec<f32>, &'static str> {
         let signature = self.slot_model(slot)?.metric_signature();
-        let basis = ProjectionBasis::from_observer(
-            ObserverFrame {
-                ra_rad,
-                dec_rad,
-                beta_rad,
-            },
-            signature,
-        );
-
         self.with_slot_embedded(slot, |embedded| {
-            let per_view_len = embedded.len() * STRIDE_XY;
-            let mut out = Vec::with_capacity(per_view_len * SIX_VIEWS.len());
-            for view in SIX_VIEWS {
-                for &point in embedded {
-                    let p2 = basis.project(point, view, signature);
-                    out.push(p2.x as f32);
-                    out.push(p2.y as f32);
-                }
-            }
-            out
+            project_embedded_six_views(embedded, signature, ra_rad, dec_rad, beta_rad)
         })
     }
 
@@ -674,8 +900,10 @@ impl UniverseSession {
             slot_b_id: DEFAULT_MODEL_B_ID.to_string(),
             catalog: None,
             last_sandbox_config: None,
+            last_sandbox_config_b: None,
             cache_a: RefCell::new(SlotCache::default()),
             cache_b: RefCell::new(SlotCache::default()),
+            iso_cache: RefCell::new(None),
         }
     }
 
@@ -770,6 +998,12 @@ impl UniverseSession {
             .map_err(JsValue::from_str)
     }
 
+    /// Exports the latest Sandbox configuration JSON for `slot` (`"A"` or `"B"`).
+    pub fn get_sandbox_config_json_for(&self, slot: &str) -> Result<Option<String>, JsValue> {
+        self.export_sandbox_config_json_for_key(slot)
+            .map_err(JsValue::from_str)
+    }
+
     /// Evaluates a 4D hypercube selection in the observer basis `(P, Q, R, T)` and returns
     /// `{ mask, selected_count, total_count, z_min, z_max, z_mean, centroid_ra_deg, centroid_dec_deg }`.
     #[allow(clippy::too_many_arguments)]
@@ -800,6 +1034,17 @@ impl UniverseSession {
     /// Returns flat `[x, y, z, ...]` positions (Mpc) as a `Float32Array` buffer for GPU rendering.
     pub fn compute_positions_f32(&self, slot: &str) -> Result<Vec<f32>, JsValue> {
         self.compute_positions_xyz_key(slot)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Returns flat `[x, y, z, ...]` positions projected from 4D using `projection`
+    /// (`"orthogonal"`, `"stereographic"`, or `"gnomonic"`).
+    pub fn compute_positions_projected_f32(
+        &self,
+        slot: &str,
+        projection: &str,
+    ) -> Result<Vec<f32>, JsValue> {
+        self.compute_positions_projected_xyz_key(slot, projection)
             .map_err(JsValue::from_str)
     }
 
@@ -853,6 +1098,60 @@ impl UniverseSession {
         serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 
+    /// Samples the lookback-time curve $t_L(z)$ (Gyr) for `slot`.
+    pub fn compute_lookback_curve(
+        &self,
+        slot: &str,
+        z_max: f64,
+        samples: usize,
+    ) -> Result<JsValue, JsValue> {
+        let curve = self
+            .lookback_curve_key(slot, z_max, samples)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Samples the cosmic scale-factor trajectory $a(t)$ for `slot`.
+    pub fn compute_scale_factor_curve(
+        &self,
+        slot: &str,
+        a_max: f64,
+        samples: usize,
+    ) -> Result<JsValue, JsValue> {
+        let curve = self
+            .scale_factor_curve_key(slot, a_max, samples)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Samples the expansion integrand $1/\sqrt{P(a)}$ for `slot`.
+    pub fn compute_integrand_curve(
+        &self,
+        slot: &str,
+        a_min: f64,
+        a_max: f64,
+        samples: usize,
+    ) -> Result<JsValue, JsValue> {
+        let curve = self
+            .integrand_curve_key(slot, a_min, a_max, samples)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Samples an iso-age curve on the $(\Omega_m, \Omega_\Lambda)$ plane at fixed `h0`.
+    pub fn compute_iso_age_curve(
+        &self,
+        om_max: f64,
+        target_age_gyr: f64,
+        h0: f64,
+        samples: usize,
+    ) -> Result<JsValue, JsValue> {
+        let curve = self
+            .iso_age_curve_key(om_max, target_age_gyr, h0, samples)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
     /// Generates an isotropic synthetic cone for `slot` and returns flat `[x, y, z, ...]` (`f32`).
     #[allow(clippy::too_many_arguments)]
     pub fn generate_isotropic_cone_f32(
@@ -877,6 +1176,68 @@ impl UniverseSession {
         };
         self.generate_isotropic_xyz_key(slot, config)
             .map_err(JsValue::from_str)
+    }
+
+    /// Generates an isotropic synthetic cone projected from 4D into 3D via `projection`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_isotropic_cone_projected_f32(
+        &self,
+        slot: &str,
+        count: usize,
+        z_min: f64,
+        z_max: f64,
+        center_ra_rad: f64,
+        center_dec_rad: f64,
+        half_angle_rad: f64,
+        seed: u64,
+        projection: &str,
+    ) -> Result<Vec<f32>, JsValue> {
+        let config = IsotropicConeConfig {
+            count,
+            z_min,
+            z_max,
+            center_ra_rad,
+            center_dec_rad,
+            half_angle_rad,
+            seed,
+        };
+        self.generate_isotropic_projected_xyz_key(slot, config, projection)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Generates an isotropic synthetic cone projected onto the 6 historical 2D views.
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_isotropic_six_projections_f32(
+        &self,
+        slot: &str,
+        count: usize,
+        z_min: f64,
+        z_max: f64,
+        center_ra_rad: f64,
+        center_dec_rad: f64,
+        half_angle_rad: f64,
+        seed: u64,
+        obs_ra_rad: f64,
+        obs_dec_rad: f64,
+        obs_beta_rad: f64,
+    ) -> Result<Vec<f32>, JsValue> {
+        let config = IsotropicConeConfig {
+            count,
+            z_min,
+            z_max,
+            center_ra_rad,
+            center_dec_rad,
+            half_angle_rad,
+            seed,
+        };
+        self.generate_isotropic_six_projections_xy_key(
+            slot,
+            config,
+            obs_ra_rad,
+            obs_dec_rad,
+            obs_beta_rad,
+        )
+        .map_err(JsValue::from_str)
     }
 }
 

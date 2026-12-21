@@ -196,6 +196,7 @@ fn session_emits_valid_i18n_error_keys() {
         "error.wasm.invalid_slot",
         "error.wasm.unknown_model",
         "error.wasm.unknown_format",
+        "error.wasm.invalid_projection",
         "error.wasm.no_catalog",
         "error.wasm.serialize",
     ] {
@@ -396,4 +397,81 @@ fn session_large_catalog_uses_distance_table_accurately() {
     let report = session.compare_ab_key().unwrap();
     assert_eq!(report.object_count, count);
     assert!(report.mean_relative_distance_diff.unwrap() > 0.0);
+}
+
+#[test]
+fn session_supports_projected_3d_diagnostic_curves_iso_six_views_and_sandbox_b() {
+    let mut session = UniverseSession::new();
+    session
+        .load_catalog_key("0.0 0.0 1.5\n", "ascii_legacy")
+        .unwrap();
+    session.set_model_parameter_key("A", "Ok0", -0.4).unwrap();
+
+    let orth = session
+        .compute_positions_projected_xyz_key("A", "orthogonal")
+        .unwrap();
+    let stereo = session
+        .compute_positions_projected_xyz_key("A", "stereographic")
+        .unwrap();
+    let gnom = session
+        .compute_positions_projected_xyz_key("A", "gnomonic")
+        .unwrap();
+    assert_ne!(orth, stereo);
+    assert_ne!(stereo, gnom);
+    assert_eq!(
+        session
+            .compute_positions_projected_xyz_key("A", "mercator")
+            .unwrap_err(),
+        "error.wasm.invalid_projection"
+    );
+
+    // Diagnostic curves & iso-age contour.
+    let lb = session.lookback_curve_key("A", 3.0, 8).unwrap();
+    assert_eq!(lb.points.len(), 8);
+    let sf = session.scale_factor_curve_key("A", 1.0, 8).unwrap();
+    assert_eq!(sf.points.len(), 8);
+    let integ = session.integrand_curve_key("A", 0.2, 1.0, 8).unwrap();
+    assert_eq!(integ.points.len(), 8);
+    let iso_age = session.iso_age_curve_key(1.5, 13.8, 67.66, 12).unwrap();
+    assert!(!iso_age.points.is_empty());
+
+    // Isotropic 6 projections & projected 3D share consistent counts.
+    let iso_cfg = IsotropicConeConfig {
+        count: 10,
+        z_min: 0.2,
+        z_max: 2.0,
+        center_ra_rad: 0.0,
+        center_dec_rad: 0.0,
+        half_angle_rad: 0.4,
+        seed: 42,
+    };
+    let iso_3d = session
+        .generate_isotropic_projected_xyz_key("A", iso_cfg, "stereographic")
+        .unwrap();
+    assert_eq!(iso_3d.len(), 10 * STRIDE_XYZ);
+    let iso_six = session
+        .generate_isotropic_six_projections_xy_key("A", iso_cfg, 0.0, 0.0, 0.0)
+        .unwrap();
+    assert_eq!(iso_six.len(), 10 * SIX_VIEWS_COUNT * STRIDE_XY);
+
+    // Sandbox applied to slot B keeps slot A independent.
+    let json_b = r#"{
+      "id": "sandbox_custom",
+      "name_key": "model.sandbox.name",
+      "description_key": "model.sandbox.description",
+      "signature": "flat",
+      "distance_expr": "500 * z",
+      "parameters": [
+        {"id": "H0", "label": "param.h0.label", "symbol": "H₀", "unit": "unit.km_s_mpc", "default_value": 70.0, "min": 10.0, "max": 200.0, "step": 0.1}
+      ]
+    }"#;
+    session.set_sandbox_config_json_key("B", json_b).unwrap();
+    assert_eq!(session.slot_model_id("A").unwrap(), "flrw_lcdm");
+    assert_eq!(session.slot_model_id("B").unwrap(), "sandbox_custom_b");
+    assert!(
+        session
+            .export_sandbox_config_json_for_key("B")
+            .unwrap()
+            .is_some()
+    );
 }

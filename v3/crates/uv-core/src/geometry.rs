@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::ModelError;
 
+/// Stereographic equatorial scale factor ($2 R_0 \tan(\chi/2) \approx R_0 \chi$ at small $\chi$).
+const STEREO_EQUATORIAL_SCALE: f64 = 2.0;
+/// Guard floor preventing division by zero near the antipodal pole ($t \to -R_0$) or equator ($t \to 0$).
+const PROJECTION_POLE_EPSILON: f64 = 1e-6;
+
 /// Full-sky volume coefficient for a flat Euclidean sphere: $V_C = \frac{4}{3}\pi D_C^3$.
 const FLAT_VOLUME_SPHERE_FACTOR: f64 = 4.0 / 3.0;
 /// Full-sky coefficient for curved comoving volume: $V_C = 2\pi R_0^3 \cdot [\dots]$.
@@ -323,6 +328,48 @@ pub fn transverse_comoving_distance(
             r0 * (comoving_distance_mpc / r0).sin()
         }
     })
+}
+
+/// 3D projection mode used when mapping 4D comoving embeddings ($S^3$, $H^3$, $\mathbb{R}^3$)
+/// into the interactive 3D WebGL viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Projection3D {
+    /// Drops the 4th coordinate $t$: $(x, y, z)$.
+    #[default]
+    Orthogonal,
+    /// Conformal stereographic projection from the antipodal pole $(0, 0, 0, -R_0)$ onto $t = 0$,
+    /// scaled by $2 R_0 / (R_0 + t)$ so small distances match Euclidean $D_C$ smoothly.
+    Stereographic,
+    /// Central gnomonic (Beltrami-Klein) projection onto the tangent hyperplane $t = R_0$,
+    /// mapping spatial geodesics to straight lines.
+    Gnomonic,
+}
+
+/// Projects a 4D embedded point $(x, y, z, t)$ into 3D coordinates `[x, y, z]` (in Mpc)
+/// according to `signature` and `mode`.
+pub fn project_4d_to_3d(
+    point: Vec4,
+    signature: MetricSignature,
+    curvature_radius_mpc: Option<f64>,
+    mode: Projection3D,
+) -> Result<[f64; 3], ModelError> {
+    if signature == MetricSignature::Flat3D || mode == Projection3D::Orthogonal {
+        return Ok([point.x, point.y, point.z]);
+    }
+    let r0 = require_r0(curvature_radius_mpc)?;
+    let floor = PROJECTION_POLE_EPSILON * r0;
+    let scale = match mode {
+        Projection3D::Orthogonal => 1.0,
+        Projection3D::Stereographic => {
+            let denom = (r0 + point.t).max(floor);
+            (STEREO_EQUATORIAL_SCALE * r0) / denom
+        }
+        Projection3D::Gnomonic => {
+            let denom = point.t.max(floor);
+            r0 / denom
+        }
+    };
+    Ok([point.x * scale, point.y * scale, point.z * scale])
 }
 
 /// Computes full-sky ($4\pi\ \mathrm{sr}$) cumulative comoving volume $V_C$ (in $\mathrm{Mpc}^3$),

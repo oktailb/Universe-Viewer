@@ -3,7 +3,8 @@
 //! Retirez `#[ignore = ...]` au fur et à mesure de votre implémentation.
 
 use uv_core::geometry::{
-    Hypercube4D, MetricSignature, ObserverFrame, ProjectionBasis, Vec4, ViewKind,
+    Hypercube4D, MetricSignature, ObserverFrame, Projection3D, ProjectionBasis, Vec4, ViewKind,
+    project_4d_to_3d,
 };
 
 const GEOMETRY_EPS: f64 = 1e-12;
@@ -134,4 +135,69 @@ fn hypercube_is_componentwise_not_lexicographic() {
     };
     assert!(!cube.contains(outside_y));
     assert!(!cube.contains(outside_t));
+}
+
+#[test]
+fn project_4d_to_3d_matches_stereographic_and_gnomonic_formulas() {
+    let r0 = 5000.0;
+    let chi = 0.6_f64;
+
+    // Closed S³ point along +X.
+    let s3_pt = Vec4 {
+        x: r0 * chi.sin(),
+        y: 0.0,
+        z: 0.0,
+        t: r0 * chi.cos(),
+    };
+    let orth = project_4d_to_3d(
+        s3_pt,
+        MetricSignature::Euclidean4D,
+        Some(r0),
+        Projection3D::Orthogonal,
+    )
+    .unwrap();
+    assert!((orth[0] - r0 * chi.sin()).abs() < GEOMETRY_EPS);
+
+    let stereo = project_4d_to_3d(
+        s3_pt,
+        MetricSignature::Euclidean4D,
+        Some(r0),
+        Projection3D::Stereographic,
+    )
+    .unwrap();
+    assert!((stereo[0] - 2.0 * r0 * (0.5 * chi).tan()).abs() < 1e-9);
+
+    let gnom = project_4d_to_3d(
+        s3_pt,
+        MetricSignature::Euclidean4D,
+        Some(r0),
+        Projection3D::Gnomonic,
+    )
+    .unwrap();
+    assert!((gnom[0] - r0 * chi.tan()).abs() < 1e-9);
+
+    // Open H³ point along +Z.
+    let h3_pt = Vec4 {
+        x: 0.0,
+        y: 0.0,
+        z: r0 * chi.sinh(),
+        t: r0 * chi.cosh(),
+    };
+    let h3_stereo = project_4d_to_3d(
+        h3_pt,
+        MetricSignature::Minkowski31,
+        Some(r0),
+        Projection3D::Stereographic,
+    )
+    .unwrap();
+    assert!((h3_stereo[2] - 2.0 * r0 * (0.5 * chi).tanh()).abs() < 1e-9);
+
+    let h3_gnom = project_4d_to_3d(
+        h3_pt,
+        MetricSignature::Minkowski31,
+        Some(r0),
+        Projection3D::Gnomonic,
+    )
+    .unwrap();
+    assert!((h3_gnom[2] - r0 * chi.tanh()).abs() < 1e-9);
 }

@@ -646,6 +646,28 @@ impl CosmologyModel for CustomEquationModel {
         Ok(Some(comoving_volume_mpc3))
     }
 
+    fn curvature_radius(&self) -> Option<f64> {
+        self.curvature_radius_mpc().ok().flatten()
+    }
+
+    fn dimensionless_hubble_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
+        if !z.is_finite() || z < 0.0 {
+            return Err(ModelError::OutOfRange {
+                name: VAR_REDSHIFT.to_string(),
+                value: z,
+            });
+        }
+        self.eval_hubble(z)
+    }
+
+    fn hubble_time_gyr_opt(&self) -> Option<f64> {
+        if self.program.has_hubble() {
+            self.hubble_time_gyr().ok()
+        } else {
+            None
+        }
+    }
+
     fn tabulate_comoving_distance(
         &self,
         z_min: f64,

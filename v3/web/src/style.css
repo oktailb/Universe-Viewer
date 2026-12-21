@@ -20,10 +20,28 @@ body {
 }
 
 #app {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(280px, 340px) 1fr;
   grid-template-rows: auto 1fr;
   min-height: 100vh;
+}
+
+#app.drag-over::after {
+  content: attr(data-drop-label);
+  position: fixed;
+  inset: 0.75rem;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: rgba(11, 16, 26, 0.82);
+  border: 2px dashed var(--accent);
+  border-radius: 10px;
+  pointer-events: none;
 }
 
 header {
@@ -654,4 +672,10 @@ input[type="range"] {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
+}
+
+.drop-hint {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--muted);
 }

@@ -46,6 +46,8 @@ const DEG_TO_RAD = Math.PI / 180;
 
 const FORMAT_ASCII = "ascii_legacy";
 const FORMAT_CSV = "csv";
+const FORMAT_TSV = "tsv";
+const FORMAT_JSON = "json";
 const FORMAT_VOTABLE = "votable_xml";
 
 const DEFAULT_H0_GYR = 67.66;
@@ -165,14 +167,42 @@ type WasmModule = {
 
 /** Infers the catalog format token expected by `uv-wasm` from a filename extension. */
 export function inferCatalogFormat(filename: string): string {
-  const lower = filename.toLowerCase();
-  if (lower.endsWith(".csv")) {
+  const lower = filename.trim().toLowerCase();
+  const uncompressed = lower.endsWith(".gz") ? lower.slice(0, -3) : lower;
+  if (uncompressed.endsWith(".csv")) {
     return FORMAT_CSV;
   }
-  if (lower.endsWith(".xml") || lower.endsWith(".vot") || lower.endsWith(".votable")) {
+  if (uncompressed.endsWith(".tsv") || uncompressed.endsWith(".tab")) {
+    return FORMAT_TSV;
+  }
+  if (uncompressed.endsWith(".json")) {
+    return FORMAT_JSON;
+  }
+  if (
+    uncompressed.endsWith(".xml") ||
+    uncompressed.endsWith(".vot") ||
+    uncompressed.endsWith(".votable")
+  ) {
     return FORMAT_VOTABLE;
   }
   return FORMAT_ASCII;
+}
+
+/** Extracts an i18n error key or readable message from an arbitrary thrown value. */
+function formatErrorMessage(err: unknown): string {
+  return t(err instanceof Error ? err.message : String(err));
+}
+
+/** Reads a catalog `File` as UTF-8 text, transparently decompressing `.gz` files in-browser. */
+export async function readCatalogFileText(file: File): Promise<string> {
+  if (!file.name.trim().toLowerCase().endsWith(".gz")) {
+    return file.text();
+  }
+  if (typeof DecompressionStream !== "function") {
+    throw new Error("error.catalog.gzip_unsupported");
+  }
+  const stream = file.stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).text();
 }
 
 async function tryLoadWasm(): Promise<WasmModule | null> {
@@ -563,31 +593,78 @@ export async function bootstrap(): Promise<void> {
     syncSlotValues(slot);
   };
 
-  ui = new DomUniverseUiController({
-    onCatalogFileSelected: (file: File) => {
-      if (!session) {
-        return;
-      }
-      void file.text().then((raw) => {
+  const loadCatalogFile = (file: File): void => {
+    if (!session) {
+      return;
+    }
+    void readCatalogFileText(file)
+      .then((raw) => {
         if (!session) {
           return;
         }
-        try {
-          session.load_catalog(raw, inferCatalogFormat(file.name));
-          clearSelectionState();
-          clearRulerState();
-          dirtyA = true;
-          dirtyB = true;
-          dirtyCompare = true;
-          dirtySixA = true;
-          dirtySixB = true;
-          scheduleRefresh();
-        } catch (err) {
-          statusEl.textContent = t(String(err));
-          statusEl.dataset.state = "error";
-        }
+        session.load_catalog(raw, inferCatalogFormat(file.name));
+        clearSelectionState();
+        clearRulerState();
+        dirtyA = true;
+        dirtyB = true;
+        dirtyCompare = true;
+        dirtySixA = true;
+        dirtySixB = true;
+        scheduleRefresh();
+      })
+      .catch((err) => {
+        statusEl.textContent = formatErrorMessage(err);
+        statusEl.dataset.state = "error";
       });
-    },
+  };
+
+  const appEl = document.getElementById("app");
+  if (appEl) {
+    appEl.dataset.dropLabel = t("ui.catalog.dropping");
+    let dragDepth = 0;
+    const hasFiles = (event: DragEvent): boolean =>
+      Array.from(event.dataTransfer?.types ?? []).includes("Files");
+
+    appEl.addEventListener("dragenter", (event) => {
+      if (!hasFiles(event)) {
+        return;
+      }
+      event.preventDefault();
+      dragDepth += 1;
+      appEl.classList.add("drag-over");
+    });
+    appEl.addEventListener("dragover", (event) => {
+      if (!hasFiles(event)) {
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = "copy";
+      }
+    });
+    appEl.addEventListener("dragleave", (event) => {
+      if (!hasFiles(event)) {
+        return;
+      }
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        appEl.classList.remove("drag-over");
+      }
+    });
+    appEl.addEventListener("drop", (event) => {
+      dragDepth = 0;
+      appEl.classList.remove("drag-over");
+      const file = event.dataTransfer?.files?.[0];
+      if (!file) {
+        return;
+      }
+      event.preventDefault();
+      loadCatalogFile(file);
+    });
+  }
+
+  ui = new DomUniverseUiController({
+    onCatalogFileSelected: loadCatalogFile,
     onModelChange: (slot: ModelSlot, modelId: string) => {
       if (!session) {
         return;

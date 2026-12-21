@@ -223,7 +223,7 @@ export class DomUniverseUiController implements UniverseUiController {
     fileLabel.textContent = t("ui.catalog.import.label");
     const fileInput = document.createElement("input");
     fileInput.type = "file";
-    fileInput.accept = ".txt,.csv,.xml,.vot";
+    fileInput.accept = ".txt,.csv,.tsv,.tab,.json,.xml,.vot,.votable,.gz";
     fileInput.dataset.testid = "catalog-file-input";
     fileInput.addEventListener("change", () => {
       const file = fileInput.files?.[0];
@@ -231,13 +231,17 @@ export class DomUniverseUiController implements UniverseUiController {
         this.callbacks.onCatalogFileSelected(file);
       }
     });
+    const dropHint = document.createElement("p");
+    dropHint.className = "drop-hint";
+    dropHint.dataset.testid = "catalog-drop-hint";
+    dropHint.textContent = t("ui.catalog.drop_hint");
     this.catalogStatus = document.createElement("p");
     this.catalogStatus.dataset.testid = "catalog-status";
     this.catalogStatus.textContent = t("ui.catalog.empty");
     this.curvatureEl = document.createElement("p");
     this.curvatureEl.className = "curvature-badge";
     this.curvatureEl.dataset.testid = "curvature-badge";
-    fileGroup.append(fileLabel, fileInput, this.catalogStatus, this.curvatureEl);
+    fileGroup.append(fileLabel, fileInput, dropHint, this.catalogStatus, this.curvatureEl);
 
     const tabBar = document.createElement("div");
     tabBar.className = "controls-tabs";

@@ -37,8 +37,12 @@ describe("Frontend contracts", () => {
   it("infers catalog formats from file extensions", () => {
     expect(inferCatalogFormat("Burbridge-p.txt")).toBe("ascii_legacy");
     expect(inferCatalogFormat("sdss.CSV")).toBe("csv");
+    expect(inferCatalogFormat("survey.tsv")).toBe("tsv");
+    expect(inferCatalogFormat("vizier.tab.gz")).toBe("tsv");
+    expect(inferCatalogFormat("milliquas.json.gz")).toBe("json");
     expect(inferCatalogFormat("Burbridge.xml")).toBe("votable_xml");
     expect(inferCatalogFormat("gaia.vot")).toBe("votable_xml");
+    expect(inferCatalogFormat("gaia.vot.gz")).toBe("votable_xml");
   });
 
   it("computes conservative A/B opacity crossfade without geometric distortion", () => {
@@ -115,6 +119,9 @@ describe("Frontend contracts", () => {
       "ui.ruler.distance_a",
       "ui.ruler.distance_b",
       "ui.ruler.clear",
+      "ui.catalog.drop_hint",
+      "ui.catalog.dropping",
+      "error.catalog.gzip_unsupported",
       "error.wasm.invalid_object_index",
     ];
     for (const key of requiredKeys) {

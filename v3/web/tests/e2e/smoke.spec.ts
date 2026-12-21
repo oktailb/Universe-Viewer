@@ -1,4 +1,5 @@
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
 
 const BURBRIDGE_PATH = path.resolve(process.cwd(), "../data/Burbridge-p.txt");
@@ -167,6 +168,39 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("ab-toggle")).toBeChecked();
     await expect(page.getByTestId("model-select-A")).toHaveValue("flrw_lcdm");
     await expect(page.getByTestId("model-select-B")).toHaveValue("sandbox_custom_b");
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("importe des catalogues TSV compressés (.tsv.gz) et JSON par glisser-déposer", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+
+    const tsv = "targetid\tra\tdec\tzspec\tmag\nDESI-1\t10.5\t-5.2\t1.15\t19.4\nDESI-2\t22.0\t12.4\t2.05\t20.1\n";
+    await page.getByTestId("catalog-file-input").setInputFiles({
+      name: "desi_sample.tsv.gz",
+      mimeType: "application/gzip",
+      buffer: gzipSync(Buffer.from(tsv, "utf-8")),
+    });
+    await expect(page.getByTestId("catalog-status")).toContainText("2");
+
+    const jsonCatalog = JSON.stringify([
+      { source_id: "J1", ra: 15.0, dec: 1.0, zbest: 0.4, rmag: 18.2 },
+      { source_id: "J2", ra: 30.0, dec: -2.0, zbest: 0.9, rmag: 19.0 },
+      { source_id: "J3", ra: 45.0, dec: 3.0, zbest: 1.7, rmag: 19.8 },
+    ]);
+    const dataTransfer = await page.evaluateHandle((payload: string) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([payload], "milliquas.json", { type: "application/json" }));
+      return dt;
+    }, jsonCatalog);
+    await page.getByTestId("uv-app").dispatchEvent("drop", { dataTransfer });
+    await expect(page.getByTestId("catalog-status")).toContainText("3");
 
     expect(pageErrors).toEqual([]);
   });

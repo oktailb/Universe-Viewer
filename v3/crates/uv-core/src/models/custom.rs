@@ -28,7 +28,10 @@ use std::collections::BTreeMap;
 
 use crate::catalog::CatalogObject;
 use crate::config::{CustomModelConfig, NumericsConfig, PhysicalConstants};
-use crate::geometry::{MetricSignature, Vec4};
+use crate::geometry::{
+    MetricSignature, Vec4, comoving_volume_full_sky, embed_spherical_comoving,
+    geodesic_distance_4d, transverse_comoving_distance,
+};
 use crate::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
 use crate::numerics::{QuadratureConfig, integrate, tabulate_integral};
 use crate::sandbox::{EquationProgram, EquationSource, SandboxError};
@@ -58,19 +61,6 @@ const VAR_MAG: &str = "mag";
 /// Speed-of-light variable name bound in equation evaluation contexts (km/s).
 const VAR_SPEED_OF_LIGHT: &str = "c";
 
-/// Volume factor for a flat Euclidean sphere: $V = \frac{4}{3}\pi D_C^3$.
-const FLAT_VOLUME_SPHERE_FACTOR: f64 = 4.0 / 3.0;
-/// Full-sky volume prefactor for curved FLRW manifolds: $V = 2\pi R_0^3 (\dots)$.
-const CURVED_VOLUME_FACTOR: f64 = 2.0 * std::f64::consts::PI;
-/// Taylor coefficient $c_3 = 2/3$ of $\sinh\chi\cosh\chi - \chi = \sum_{n\ge 1} \frac{2^{2n}}{(2n+1)!}\chi^{2n+1}$.
-const VOLUME_TAYLOR_C3: f64 = 2.0 / 3.0;
-/// Taylor coefficient $c_5 = 2/15$ (3rd-to-5th-order curvature correction).
-const VOLUME_TAYLOR_C5: f64 = 2.0 / 15.0;
-/// Taylor coefficient $c_7 = 4/315$.
-const VOLUME_TAYLOR_C7: f64 = 4.0 / 315.0;
-/// Taylor coefficient $c_9 = 2/2835$.
-const VOLUME_TAYLOR_C9: f64 = 2.0 / 2835.0;
-
 fn map_sandbox_error(err: SandboxError) -> ModelError {
     ModelError::numerical_with(err.i18n_key(), err.i18n_params())
 }
@@ -98,6 +88,7 @@ pub struct CustomEquationModel {
     description_key: String,
     signature: MetricSignature,
     curvature_ok0: f64,
+    curvature_radius_mpc_override: Option<f64>,
     specs: Vec<ParameterSpec>,
     values: BTreeMap<String, f64>,
     program: EquationProgram,
@@ -133,6 +124,7 @@ impl CustomEquationModel {
             description_key: "model.sandbox.description".to_string(),
             signature,
             curvature_ok0,
+            curvature_radius_mpc_override: None,
             specs,
             values,
             program,
@@ -180,6 +172,7 @@ impl CustomEquationModel {
             description_key: config.description_key,
             signature,
             curvature_ok0,
+            curvature_radius_mpc_override: config.curvature_radius_mpc,
             specs: config.parameters,
             values,
             program,
@@ -261,6 +254,7 @@ impl CustomEquationModel {
             description_key: self.description_key.clone(),
             signature: signature.to_string(),
             curvature_ok0,
+            curvature_radius_mpc: self.curvature_radius_mpc_override,
             hubble_expr: src.hubble_expr.clone(),
             distance_expr: src.distance_expr.clone(),
             luminosity_distance_expr: src.luminosity_distance_expr.clone(),
@@ -333,16 +327,21 @@ impl CustomEquationModel {
         Ok(seconds_per_hubble / self.constants.julian_gyr_in_seconds())
     }
 
-    /// Curvature radius $R_0 = D_H / \sqrt{|\Omega_k|}$, in Mpc (`None` for flat geometry).
+    /// Curvature radius $R_0$ in Mpc (`None` for flat geometry).
+    ///
+    /// Uses the explicit `curvature_radius_mpc` override when configured, otherwise
+    /// $R_0 = D_H / \sqrt{|\Omega_k|}$.
     fn curvature_radius_mpc(&self) -> Result<Option<f64>, ModelError> {
         match self.signature {
             MetricSignature::Flat3D => Ok(None),
-            MetricSignature::Euclidean4D => Ok(Some(
-                self.hubble_distance_mpc()? / (-self.curvature_ok0).sqrt(),
-            )),
-            MetricSignature::Minkowski31 => Ok(Some(
-                self.hubble_distance_mpc()? / self.curvature_ok0.sqrt(),
-            )),
+            MetricSignature::Euclidean4D => Ok(Some(match self.curvature_radius_mpc_override {
+                Some(r0) => r0,
+                None => self.hubble_distance_mpc()? / (-self.curvature_ok0).sqrt(),
+            })),
+            MetricSignature::Minkowski31 => Ok(Some(match self.curvature_radius_mpc_override {
+                Some(r0) => r0,
+                None => self.hubble_distance_mpc()? / self.curvature_ok0.sqrt(),
+            })),
         }
     }
 
@@ -392,61 +391,13 @@ impl CustomEquationModel {
     }
 
     fn transverse_comoving_distance_mpc(&self, d_c: f64) -> Result<f64, ModelError> {
-        match self.signature {
-            MetricSignature::Flat3D => Ok(d_c),
-            MetricSignature::Minkowski31 => {
-                let r0 = self
-                    .curvature_radius_mpc()?
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                Ok(r0 * (d_c / r0).sinh())
-            }
-            MetricSignature::Euclidean4D => {
-                let r0 = self
-                    .curvature_radius_mpc()?
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                Ok(r0 * (d_c / r0).sin())
-            }
-        }
+        let r0 = self.curvature_radius_mpc()?;
+        transverse_comoving_distance(d_c, self.signature, r0)
     }
 
     fn comoving_volume_mpc3(&self, d_c: f64) -> Result<f64, ModelError> {
-        match self.signature {
-            MetricSignature::Flat3D => {
-                Ok(FLAT_VOLUME_SPHERE_FACTOR * std::f64::consts::PI * d_c.powi(3))
-            }
-            MetricSignature::Minkowski31 => {
-                let r0 = self
-                    .curvature_radius_mpc()?
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                let chi = d_c / r0;
-                let bracket = if chi < self.small_chi_taylor_threshold {
-                    let c2 = chi * chi;
-                    chi * c2
-                        * (VOLUME_TAYLOR_C3
-                            + c2 * (VOLUME_TAYLOR_C5
-                                + c2 * (VOLUME_TAYLOR_C7 + c2 * VOLUME_TAYLOR_C9)))
-                } else {
-                    chi.sinh() * chi.cosh() - chi
-                };
-                Ok(CURVED_VOLUME_FACTOR * r0.powi(3) * bracket)
-            }
-            MetricSignature::Euclidean4D => {
-                let r0 = self
-                    .curvature_radius_mpc()?
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                let chi = d_c / r0;
-                let bracket = if chi < self.small_chi_taylor_threshold {
-                    let c2 = chi * chi;
-                    chi * c2
-                        * (VOLUME_TAYLOR_C3
-                            - c2 * (VOLUME_TAYLOR_C5
-                                - c2 * (VOLUME_TAYLOR_C7 - c2 * VOLUME_TAYLOR_C9)))
-                } else {
-                    chi - chi.sin() * chi.cos()
-                };
-                Ok(CURVED_VOLUME_FACTOR * r0.powi(3) * bracket)
-            }
-        }
+        let r0 = self.curvature_radius_mpc()?;
+        comoving_volume_full_sky(d_c, self.signature, r0, self.small_chi_taylor_threshold)
     }
 }
 
@@ -530,52 +481,10 @@ impl CosmologyModel for CustomEquationModel {
         }
         let d_c = comoving_distance_mpc;
         let mut point = if self.program.has_hubble() || self.program.has_distance() {
-            let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
-            let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
-            let ux = cos_dec * cos_ra;
-            let uy = cos_dec * sin_ra;
-            let uz = sin_dec;
-
-            match self.signature {
-                MetricSignature::Flat3D => Vec4 {
-                    x: d_c * ux,
-                    y: d_c * uy,
-                    z: d_c * uz,
-                    t: 0.0,
-                },
-                MetricSignature::Euclidean4D => {
-                    let r0 = self.curvature_radius_mpc()?.ok_or_else(|| {
-                        ModelError::numerical("error.model.missing_curvature_radius")
-                    })?;
-                    let (sin_chi, cos_chi) = (d_c / r0).sin_cos();
-                    Vec4 {
-                        x: r0 * sin_chi * ux,
-                        y: r0 * sin_chi * uy,
-                        z: r0 * sin_chi * uz,
-                        t: r0 * cos_chi,
-                    }
-                }
-                MetricSignature::Minkowski31 => {
-                    let r0 = self.curvature_radius_mpc()?.ok_or_else(|| {
-                        ModelError::numerical("error.model.missing_curvature_radius")
-                    })?;
-                    let chi = d_c / r0;
-                    let sinh_chi = chi.sinh();
-                    Vec4 {
-                        x: r0 * sinh_chi * ux,
-                        y: r0 * sinh_chi * uy,
-                        z: r0 * sinh_chi * uz,
-                        t: r0 * chi.cosh(),
-                    }
-                }
-            }
+            let r0 = self.curvature_radius_mpc()?;
+            embed_spherical_comoving(obj.ra_rad, obj.dec_rad, d_c, self.signature, r0)?
         } else {
-            Vec4 {
-                x: 0.0,
-                y: 0.0,
-                z: 0.0,
-                t: 0.0,
-            }
+            Vec4::default()
         };
 
         if self.program.has_any_embed() {
@@ -614,34 +523,8 @@ impl CosmologyModel for CustomEquationModel {
     }
 
     fn geodesic_distance(&self, a: Vec4, b: Vec4) -> Result<f64, ModelError> {
-        let dist = match self.signature {
-            MetricSignature::Flat3D => {
-                let dx = a.x - b.x;
-                let dy = a.y - b.y;
-                let dz = a.z - b.z;
-                (dx * dx + dy * dy + dz * dz).sqrt()
-            }
-            MetricSignature::Euclidean4D => {
-                let r0 = self
-                    .curvature_radius_mpc()?
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                let cos_chi = (a.dot(b, self.signature) / (r0 * r0)).clamp(-1.0, 1.0);
-                r0 * cos_chi.acos()
-            }
-            MetricSignature::Minkowski31 => {
-                let r0 = self
-                    .curvature_radius_mpc()?
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                let cosh_chi = (-a.dot(b, self.signature) / (r0 * r0)).max(1.0);
-                r0 * cosh_chi.acosh()
-            }
-        };
-        if !dist.is_finite() {
-            return Err(ModelError::numerical(
-                "error.numerical.non_finite_geodesic_distance",
-            ));
-        }
-        Ok(dist)
+        let r0 = self.curvature_radius_mpc()?;
+        geodesic_distance_4d(a, b, self.signature, r0)
     }
 
     fn observables_at(&self, z: f64) -> Result<Observables, ModelError> {

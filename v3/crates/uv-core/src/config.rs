@@ -261,6 +261,10 @@ pub struct CustomModelConfig {
     /// Spatial curvature density parameter $\Omega_k$ (negative for `"closed"`, positive for `"open"`).
     #[serde(default)]
     pub curvature_ok0: Option<f64>,
+    /// Optional explicit comoving curvature radius $R_0$ in Mpc for `"open"`/`"closed"` models
+    /// (allows curved direct-distance models without declaring `H0`).
+    #[serde(default)]
+    pub curvature_radius_mpc: Option<f64>,
     /// Optional expression for the dimensionless Hubble rate $E(z) = H(z)/H_0$.
     #[serde(default)]
     pub hubble_expr: Option<String>,
@@ -336,6 +340,15 @@ impl CustomModelConfig {
                         ],
                     ));
                 }
+                if let Some(r0) = self.curvature_radius_mpc {
+                    return Err(ModelError::invalid_config(
+                        "error.config.invalid_value",
+                        vec![
+                            ("name", "curvature_radius_mpc".to_string()),
+                            ("value", r0.to_string()),
+                        ],
+                    ));
+                }
             }
             "closed" => {
                 let ok0 = self.curvature_ok0.unwrap_or(-1.0);
@@ -348,6 +361,9 @@ impl CustomModelConfig {
                         ],
                     ));
                 }
+                if let Some(r0) = self.curvature_radius_mpc {
+                    validate_positive_finite("curvature_radius_mpc", r0)?;
+                }
             }
             "open" => {
                 let ok0 = self.curvature_ok0.unwrap_or(1.0);
@@ -359,6 +375,9 @@ impl CustomModelConfig {
                             ("value", ok0.to_string()),
                         ],
                     ));
+                }
+                if let Some(r0) = self.curvature_radius_mpc {
+                    validate_positive_finite("curvature_radius_mpc", r0)?;
                 }
             }
             other => {
@@ -397,7 +416,13 @@ impl CustomModelConfig {
         if let Some(constants) = &self.constants {
             constants.validate()?;
         }
-        validate_parameter_specs(&self.parameters)
+        validate_parameter_specs(&self.parameters)?;
+        let needs_h0 = is_present(&self.hubble_expr)
+            || (self.signature != "flat" && self.curvature_radius_mpc.is_none());
+        if needs_h0 {
+            let _ = find_required_default(&self.parameters, "H0")?;
+        }
+        Ok(())
     }
 
     /// Looks up the default value of a required parameter by ID.

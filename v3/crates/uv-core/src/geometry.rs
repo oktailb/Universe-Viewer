@@ -7,6 +7,21 @@
 use nalgebra::Vector4;
 use serde::{Deserialize, Serialize};
 
+use crate::model::ModelError;
+
+/// Full-sky volume coefficient for a flat Euclidean sphere: $V_C = \frac{4}{3}\pi D_C^3$.
+const FLAT_VOLUME_SPHERE_FACTOR: f64 = 4.0 / 3.0;
+/// Full-sky coefficient for curved comoving volume: $V_C = 2\pi R_0^3 \cdot [\dots]$.
+const CURVED_VOLUME_FACTOR: f64 = 2.0 * std::f64::consts::PI;
+/// Coefficient of $\chi^3$ in $\frac{1}{2}\sinh(2\chi) - \chi$ and $\chi - \frac{1}{2}\sin(2\chi)$: $2^2 / 3! = 2/3$.
+const VOLUME_TAYLOR_C3: f64 = 2.0 / 3.0;
+/// Coefficient of $\chi^5$: $2^4 / 5! = 2/15$.
+const VOLUME_TAYLOR_C5: f64 = 2.0 / 15.0;
+/// Coefficient of $\chi^7$: $2^6 / 7! = 4/315$.
+const VOLUME_TAYLOR_C7: f64 = 4.0 / 315.0;
+/// Coefficient of $\chi^9$: $2^8 / 9! = 2/2835$.
+const VOLUME_TAYLOR_C9: f64 = 2.0 / 2835.0;
+
 /// Position or basis vector in the 4D comoving embedding space $(x, y, z, t)$.
 ///
 /// Coordinates are expressed in Mpc for embedded objects, or dimensionless for
@@ -196,4 +211,158 @@ impl Hypercube4D {
             && (self.min.z..=self.max.z).contains(&point.z)
             && (self.min.t..=self.max.t).contains(&point.t)
     }
+}
+
+fn require_r0(curvature_radius_mpc: Option<f64>) -> Result<f64, ModelError> {
+    curvature_radius_mpc
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))
+}
+
+/// Embeds sky coordinates $(\alpha, \delta)$ and radial comoving distance $D_C$ (in Mpc)
+/// into the 4D comoving manifold selected by `signature`:
+///
+/// - Flat ($\mathbb{R}^3$): $(D_C \hat{u},\ 0)$
+/// - Closed ($S^3 \subset \mathbb{R}^4$): $(R_0 \sin\chi\,\hat{u},\ R_0 \cos\chi)$
+/// - Open ($H^3 \subset \mathbb{R}^{3,1}$): $(R_0 \sinh\chi\,\hat{u},\ R_0 \cosh\chi)$
+pub fn embed_spherical_comoving(
+    ra_rad: f64,
+    dec_rad: f64,
+    comoving_distance_mpc: f64,
+    signature: MetricSignature,
+    curvature_radius_mpc: Option<f64>,
+) -> Result<Vec4, ModelError> {
+    let (sin_dec, cos_dec) = dec_rad.sin_cos();
+    let (sin_ra, cos_ra) = ra_rad.sin_cos();
+    let ux = cos_dec * cos_ra;
+    let uy = cos_dec * sin_ra;
+    let uz = sin_dec;
+
+    Ok(match signature {
+        MetricSignature::Flat3D => Vec4 {
+            x: comoving_distance_mpc * ux,
+            y: comoving_distance_mpc * uy,
+            z: comoving_distance_mpc * uz,
+            t: 0.0,
+        },
+        MetricSignature::Euclidean4D => {
+            let r0 = require_r0(curvature_radius_mpc)?;
+            let (sin_chi, cos_chi) = (comoving_distance_mpc / r0).sin_cos();
+            Vec4 {
+                x: r0 * sin_chi * ux,
+                y: r0 * sin_chi * uy,
+                z: r0 * sin_chi * uz,
+                t: r0 * cos_chi,
+            }
+        }
+        MetricSignature::Minkowski31 => {
+            let r0 = require_r0(curvature_radius_mpc)?;
+            let chi = comoving_distance_mpc / r0;
+            let sinh_chi = chi.sinh();
+            Vec4 {
+                x: r0 * sinh_chi * ux,
+                y: r0 * sinh_chi * uy,
+                z: r0 * sinh_chi * uz,
+                t: r0 * chi.cosh(),
+            }
+        }
+    })
+}
+
+/// Computes the comoving geodesic distance between two embedded 4D points, in Mpc:
+///
+/// - Flat: $\|a - b\|_2$
+/// - Closed ($S^3$): $R_0 \arccos(\operatorname{clamp}(\langle a, b \rangle_{++++} / R_0^2, -1, 1))$
+/// - Open ($H^3$): $R_0 \operatorname{acosh}(\max(-\langle a, b \rangle_{+++-} / R_0^2, 1))$
+pub fn geodesic_distance_4d(
+    a: Vec4,
+    b: Vec4,
+    signature: MetricSignature,
+    curvature_radius_mpc: Option<f64>,
+) -> Result<f64, ModelError> {
+    let dist = match signature {
+        MetricSignature::Flat3D => {
+            let dx = a.x - b.x;
+            let dy = a.y - b.y;
+            let dz = a.z - b.z;
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        }
+        MetricSignature::Euclidean4D => {
+            let r0 = require_r0(curvature_radius_mpc)?;
+            let cos_chi = (a.dot(b, signature) / (r0 * r0)).clamp(-1.0, 1.0);
+            r0 * cos_chi.acos()
+        }
+        MetricSignature::Minkowski31 => {
+            let r0 = require_r0(curvature_radius_mpc)?;
+            let cosh_chi = (-a.dot(b, signature) / (r0 * r0)).max(1.0);
+            r0 * cosh_chi.acosh()
+        }
+    };
+    if !dist.is_finite() {
+        return Err(ModelError::numerical(
+            "error.numerical.non_finite_geodesic_distance",
+        ));
+    }
+    Ok(dist)
+}
+
+/// Computes transverse comoving distance $D_M$ (in Mpc) from radial comoving distance $D_C$.
+pub fn transverse_comoving_distance(
+    comoving_distance_mpc: f64,
+    signature: MetricSignature,
+    curvature_radius_mpc: Option<f64>,
+) -> Result<f64, ModelError> {
+    Ok(match signature {
+        MetricSignature::Flat3D => comoving_distance_mpc,
+        MetricSignature::Minkowski31 => {
+            let r0 = require_r0(curvature_radius_mpc)?;
+            r0 * (comoving_distance_mpc / r0).sinh()
+        }
+        MetricSignature::Euclidean4D => {
+            let r0 = require_r0(curvature_radius_mpc)?;
+            r0 * (comoving_distance_mpc / r0).sin()
+        }
+    })
+}
+
+/// Computes full-sky ($4\pi\ \mathrm{sr}$) cumulative comoving volume $V_C$ (in $\mathrm{Mpc}^3$),
+/// switching to a 9th-order Taylor expansion for $\chi < \chi_{\mathrm{eps}}$ near flatness
+/// to avoid catastrophic cancellation.
+pub fn comoving_volume_full_sky(
+    comoving_distance_mpc: f64,
+    signature: MetricSignature,
+    curvature_radius_mpc: Option<f64>,
+    small_chi_taylor_threshold: f64,
+) -> Result<f64, ModelError> {
+    Ok(match signature {
+        MetricSignature::Flat3D => {
+            FLAT_VOLUME_SPHERE_FACTOR * std::f64::consts::PI * comoving_distance_mpc.powi(3)
+        }
+        MetricSignature::Minkowski31 => {
+            let r0 = require_r0(curvature_radius_mpc)?;
+            let chi = comoving_distance_mpc / r0;
+            let bracket = if chi < small_chi_taylor_threshold {
+                let c2 = chi * chi;
+                chi * c2
+                    * (VOLUME_TAYLOR_C3
+                        + c2 * (VOLUME_TAYLOR_C5 + c2 * (VOLUME_TAYLOR_C7 + c2 * VOLUME_TAYLOR_C9)))
+            } else {
+                chi.sinh() * chi.cosh() - chi
+            };
+            CURVED_VOLUME_FACTOR * r0.powi(3) * bracket
+        }
+        MetricSignature::Euclidean4D => {
+            let r0 = require_r0(curvature_radius_mpc)?;
+            let chi = comoving_distance_mpc / r0;
+            let bracket = if chi < small_chi_taylor_threshold {
+                let c2 = chi * chi;
+                chi * c2
+                    * (VOLUME_TAYLOR_C3
+                        - c2 * (VOLUME_TAYLOR_C5 - c2 * (VOLUME_TAYLOR_C7 - c2 * VOLUME_TAYLOR_C9)))
+            } else {
+                chi - chi.sin() * chi.cos()
+            };
+            CURVED_VOLUME_FACTOR * r0.powi(3) * bracket
+        }
+    })
 }

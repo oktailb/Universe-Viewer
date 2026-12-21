@@ -262,3 +262,47 @@ fn parse_full_v3_data_burbridge_catalogs() {
         BURBRIDGE_XML_COUNT
     );
 }
+
+#[test]
+fn parse_csv_rfc4180_quoted_fields_bom_and_unclosed_quote_error() {
+    let csv = "\u{feff}\"id\",\"RA\",\"Dec\",\"z\",\"mag\"\n\"QSO, \"\"Alpha\"\"\",180.0,-45.0,1.25,19.4\n";
+    let catalog = parse_catalog(csv, CatalogFormat::Csv).unwrap();
+    assert_eq!(catalog.objects.len(), 1);
+    let obj = &catalog.objects[0];
+    assert_eq!(obj.id.as_deref(), Some("QSO, \"Alpha\""));
+    assert!((obj.ra_rad - CSV_TEST_RA_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((obj.dec_rad - CSV_TEST_DEC_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((obj.redshift - CSV_TEST_Z).abs() < ANGLE_CONV_EPS);
+    assert!((obj.magnitude.unwrap() - CSV_TEST_MAG).abs() < ANGLE_CONV_EPS);
+
+    let bad_quote = "id,RA,Dec,z\n\"unclosed,180.0,-45.0,1.25\n";
+    let err = parse_catalog(bad_quote, CatalogFormat::Csv).unwrap_err();
+    assert_eq!(err.i18n_key(), "error.catalog.parse_line");
+    assert_eq!(err.i18n_params()[0], ("line", "2".to_string()));
+}
+
+#[test]
+fn parse_votable_handles_single_quotes_tag_attributes_and_self_closing_cells() {
+    let xml = r#"<?xml version='1.0'?>
+<VOTABLE>
+  <RESOURCE><TABLE>
+    <field name='id' ucd='meta.id' datatype='char'/>
+    <FIELD name='ra' datatype='double' unit='deg' description='RA > 0'/>
+    <FIELD name='dec' datatype='double' unit='deg'/>
+    <FIELD name='redshift' datatype='float'/>
+    <FIELD name='mag' datatype='float'/>
+    <DATA><tabledata>
+      <tr id='r1'><td align='right'>OBJ-1</td><td>180.0</td><td>-45.0</td><td>1.5</td><td/></tr>
+      <tr id='r2'><td/><td>90.0</td><td>30.0</td><td>0.5</td><td>21.0</td></tr>
+    </tabledata></DATA>
+  </TABLE></RESOURCE>
+</VOTABLE>"#;
+
+    let catalog = parse_catalog(xml, CatalogFormat::VoTableXml).unwrap();
+    assert_eq!(catalog.objects.len(), 2);
+    assert_eq!(catalog.objects[0].id.as_deref(), Some("OBJ-1"));
+    assert!((catalog.objects[0].ra_rad - CSV_TEST_RA_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!(catalog.objects[0].magnitude.is_none());
+    assert!(catalog.objects[1].id.is_none());
+    assert!((catalog.objects[1].magnitude.unwrap() - 21.0).abs() < ANGLE_CONV_EPS);
+}

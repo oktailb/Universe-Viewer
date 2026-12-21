@@ -24,13 +24,10 @@ const FORMAT_NAME_ASCII: &str = "ascii_legacy";
 const FORMAT_NAME_CSV: &str = "csv";
 const FORMAT_NAME_VOTABLE: &str = "votable_xml";
 /// XML tag names used by the lightweight VOTable parser.
-const XML_FIELD_OPEN: &str = "<FIELD";
-const XML_TABLEDATA_OPEN: &str = "<TABLEDATA>";
-const XML_TABLEDATA_CLOSE: &str = "</TABLEDATA>";
-const XML_TR_OPEN: &str = "<TR>";
-const XML_TR_CLOSE: &str = "</TR>";
-const XML_TD_OPEN: &str = "<TD>";
-const XML_TD_CLOSE: &str = "</TD>";
+const XML_TAG_FIELD: &str = "FIELD";
+const XML_TAG_TABLEDATA: &str = "TABLEDATA";
+const XML_TAG_TR: &str = "TR";
+const XML_TAG_TD: &str = "TD";
 
 /// Structured catalog parsing errors exposing stable English i18n keys.
 #[derive(Debug, Error)]
@@ -260,7 +257,72 @@ impl AngleUnit {
     }
 }
 
-/// Parses a headered CSV catalog (`,` or `;` delimiter auto-detected from the header line).
+/// Detects `,` vs `;` outside quoted strings on a CSV header line.
+fn detect_csv_delimiter(header: &str) -> char {
+    let mut in_quotes = false;
+    let mut seen_comma = false;
+    let mut seen_semi = false;
+    let mut chars = header.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            if in_quotes && chars.peek() == Some(&'"') {
+                chars.next();
+            } else {
+                in_quotes = !in_quotes;
+            }
+        } else if !in_quotes {
+            if c == ',' {
+                seen_comma = true;
+            } else if c == ';' {
+                seen_semi = true;
+            }
+        }
+    }
+    if seen_semi && !seen_comma { ';' } else { ',' }
+}
+
+/// Splits a CSV line according to RFC 4180 (handles quoted fields and `""` escapes).
+fn split_csv_row(line: &str, delimiter: char) -> Result<Vec<String>, &'static str> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut quoted_field = false;
+    let mut chars = line.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    current.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                current.push(c);
+            }
+        } else if c == '"' && current.trim().is_empty() && !quoted_field {
+            current.clear();
+            in_quotes = true;
+            quoted_field = true;
+        } else if c == delimiter {
+            fields.push(current.trim().to_string());
+            current.clear();
+            quoted_field = false;
+        } else {
+            current.push(c);
+        }
+    }
+
+    if in_quotes {
+        return Err("error.catalog.invalid_format");
+    }
+    fields.push(current.trim().to_string());
+    Ok(fields)
+}
+
+/// Parses a headered CSV catalog (`,` or `;` delimiter auto-detected from the header line,
+/// supporting RFC 4180 quoted fields and optional UTF-8 BOM).
 ///
 /// Recognized column names (case-insensitive):
 /// - RA: `ra_rad` (radians), `ra_deg` or `ra` (degrees)
@@ -274,18 +336,18 @@ fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
 
-    let Some((_, header_raw)) = lines.next() else {
+    let Some((header_line_idx, header_raw_bom)) = lines.next() else {
         return Err(CatalogError::InvalidFormat(FORMAT_NAME_CSV.to_string()));
     };
-
-    let delimiter = if header_raw.contains(';') && !header_raw.contains(',') {
-        ';'
-    } else {
-        ','
-    };
-    let headers: Vec<String> = header_raw
-        .split(delimiter)
-        .map(|h| h.trim().to_ascii_lowercase())
+    let header_raw = header_raw_bom.trim_start_matches('\u{feff}');
+    let delimiter = detect_csv_delimiter(header_raw);
+    let headers: Vec<String> = split_csv_row(header_raw, delimiter)
+        .map_err(|msg| CatalogError::ParseLine {
+            line: header_line_idx + 1,
+            message: msg.to_string(),
+        })?
+        .into_iter()
+        .map(|h| h.to_ascii_lowercase())
         .collect();
 
     let (ra_idx, ra_unit) = find_angle_column(
@@ -314,7 +376,10 @@ fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
     let mut objects = Vec::new();
     for (zero_idx, raw_line) in lines {
         let line_no = zero_idx + 1;
-        let fields: Vec<&str> = raw_line.split(delimiter).map(str::trim).collect();
+        let fields = split_csv_row(raw_line, delimiter).map_err(|msg| CatalogError::ParseLine {
+            line: line_no,
+            message: msg.to_string(),
+        })?;
         let ra_raw = fields
             .get(ra_idx)
             .and_then(|s| parse_locale_f64(s))
@@ -350,7 +415,7 @@ fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
         let id = id_idx
             .and_then(|idx| fields.get(idx))
             .filter(|s| !s.is_empty())
-            .map(|s| (*s).to_string());
+            .cloned();
 
         objects.push(CatalogObject {
             id,
@@ -410,35 +475,143 @@ impl VoField {
     }
 }
 
-/// Extracts an XML attribute value (`key="value"`) from an opening tag slice.
+/// Finds the next XML opening tag `<tag_name ...>` (case-insensitive ASCII),
+/// respecting quoted attribute values and returning `(tag_start, after_gt, is_self_closing)`.
+fn find_tag_open(input: &str, tag_name: &str) -> Option<(usize, usize, bool)> {
+    let bytes = input.as_bytes();
+    let tag_bytes = tag_name.as_bytes();
+    let mut i = 0usize;
+
+    while i + 1 + tag_bytes.len() < bytes.len() {
+        if bytes[i] == b'<'
+            && bytes[i + 1..].len() > tag_bytes.len()
+            && bytes[i + 1..i + 1 + tag_bytes.len()].eq_ignore_ascii_case(tag_bytes)
+        {
+            let delim = bytes[i + 1 + tag_bytes.len()];
+            if delim.is_ascii_whitespace() || delim == b'>' || delim == b'/' {
+                let mut j = i + 1 + tag_bytes.len();
+                let mut quote: Option<u8> = None;
+                while j < bytes.len() {
+                    let b = bytes[j];
+                    if let Some(q) = quote {
+                        if b == q {
+                            quote = None;
+                        }
+                    } else if b == b'"' || b == b'\'' {
+                        quote = Some(b);
+                    } else if b == b'>' {
+                        let mut k = j;
+                        while k > i + 1 && bytes[k - 1].is_ascii_whitespace() {
+                            k -= 1;
+                        }
+                        let is_self_closing = k > i + 1 && bytes[k - 1] == b'/';
+                        return Some((i, j + 1, is_self_closing));
+                    }
+                    j += 1;
+                }
+                return None;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Finds the next XML closing tag `</tag_name>` (case-insensitive ASCII),
+/// returning `(close_start, after_gt)`.
+fn find_tag_close(input: &str, tag_name: &str) -> Option<(usize, usize)> {
+    let bytes = input.as_bytes();
+    let tag_bytes = tag_name.as_bytes();
+    let mut i = 0usize;
+
+    while i + 2 + tag_bytes.len() < bytes.len() {
+        if bytes[i] == b'<'
+            && bytes[i + 1] == b'/'
+            && bytes[i + 2..].len() > tag_bytes.len()
+            && bytes[i + 2..i + 2 + tag_bytes.len()].eq_ignore_ascii_case(tag_bytes)
+        {
+            let mut j = i + 2 + tag_bytes.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'>' {
+                return Some((i, j + 1));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extracts an XML attribute value (`key="value"` or `key='value'`, case-insensitive key)
+/// from an opening tag slice `<TAG ...>`.
 fn xml_attr(tag: &str, attr_name: &str) -> String {
-    let needle = format!("{attr_name}=\"");
-    let Some(start) = tag.find(&needle) else {
-        return String::new();
-    };
-    let rest = &tag[start + needle.len()..];
-    let Some(end) = rest.find('"') else {
-        return String::new();
-    };
-    rest[..end].trim().to_ascii_lowercase()
+    let bytes = tag.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        if name_start == i {
+            break;
+        }
+        let key = &tag[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || (bytes[i] != b'"' && bytes[i] != b'\'') {
+            continue;
+        }
+        let quote = bytes[i];
+        i += 1;
+        let val_start = i;
+        while i < bytes.len() && bytes[i] != quote {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let val = &tag[val_start..i];
+        i += 1;
+        if key.eq_ignore_ascii_case(attr_name) {
+            return val.trim().to_ascii_lowercase();
+        }
+    }
+    String::new()
 }
 
 fn parse_votable_fields(input: &str) -> Vec<VoField> {
     let mut fields = Vec::new();
     let mut cursor = input;
-    while let Some(start) = cursor.find(XML_FIELD_OPEN) {
-        let after_open = &cursor[start..];
-        let Some(end) = after_open.find('>') else {
-            break;
-        };
-        let tag = &after_open[..end];
+    while let Some((start, after_gt, _)) = find_tag_open(cursor, XML_TAG_FIELD) {
+        let tag = &cursor[start..after_gt];
         fields.push(VoField {
             name: xml_attr(tag, "name"),
             ucd: xml_attr(tag, "ucd"),
             datatype: xml_attr(tag, "datatype"),
             unit: xml_attr(tag, "unit"),
         });
-        cursor = &after_open[end + 1..];
+        cursor = &cursor[after_gt..];
     }
     fields
 }
@@ -495,24 +668,35 @@ fn parse_votable_xml(input: &str) -> Result<Catalog, CatalogError> {
     let ra_unit = fields[ra_idx].angle_unit();
     let dec_unit = fields[dec_idx].angle_unit();
 
-    let Some(td_start) = input.find(XML_TABLEDATA_OPEN) else {
+    let Some((_, td_content_start, td_self_closing)) = find_tag_open(input, XML_TAG_TABLEDATA)
+    else {
         return Err(CatalogError::InvalidFormat(FORMAT_NAME_VOTABLE.to_string()));
     };
-    let table_body = &input[td_start + XML_TABLEDATA_OPEN.len()..];
-    let Some(td_end) = table_body.find(XML_TABLEDATA_CLOSE) else {
+    if td_self_closing {
+        return Ok(Catalog {
+            name: FORMAT_NAME_VOTABLE.to_string(),
+            objects: Vec::new(),
+        });
+    }
+    let table_body = &input[td_content_start..];
+    let Some((td_end, _)) = find_tag_close(table_body, XML_TAG_TABLEDATA) else {
         return Err(CatalogError::InvalidFormat(FORMAT_NAME_VOTABLE.to_string()));
     };
     let mut cursor = &table_body[..td_end];
 
     let mut objects = Vec::new();
     let mut row_no = 0usize;
-    while let Some(tr_start) = cursor.find(XML_TR_OPEN) {
-        let after_tr = &cursor[tr_start + XML_TR_OPEN.len()..];
-        let Some(tr_end) = after_tr.find(XML_TR_CLOSE) else {
-            return Err(CatalogError::InvalidFormat(FORMAT_NAME_VOTABLE.to_string()));
-        };
+    while let Some((_, tr_content_start, tr_self_closing)) = find_tag_open(cursor, XML_TAG_TR) {
         row_no += 1;
-        let row_slice = &after_tr[..tr_end];
+        let (row_slice, next_cursor) = if tr_self_closing {
+            ("", &cursor[tr_content_start..])
+        } else {
+            let after_tr = &cursor[tr_content_start..];
+            let Some((tr_end, after_close)) = find_tag_close(after_tr, XML_TAG_TR) else {
+                return Err(CatalogError::InvalidFormat(FORMAT_NAME_VOTABLE.to_string()));
+            };
+            (&after_tr[..tr_end], &after_tr[after_close..])
+        };
         let cells = extract_td_cells(row_slice);
 
         let ra_raw = cells
@@ -559,7 +743,7 @@ fn parse_votable_xml(input: &str) -> Result<Catalog, CatalogError> {
             magnitude,
         });
 
-        cursor = &after_tr[tr_end + XML_TR_CLOSE.len()..];
+        cursor = next_cursor;
     }
 
     Ok(Catalog {
@@ -571,13 +755,18 @@ fn parse_votable_xml(input: &str) -> Result<Catalog, CatalogError> {
 fn extract_td_cells(row: &str) -> Vec<&str> {
     let mut cells = Vec::new();
     let mut cursor = row;
-    while let Some(start) = cursor.find(XML_TD_OPEN) {
-        let after_open = &cursor[start + XML_TD_OPEN.len()..];
-        let Some(end) = after_open.find(XML_TD_CLOSE) else {
+    while let Some((_, content_start, self_closing)) = find_tag_open(cursor, XML_TAG_TD) {
+        if self_closing {
+            cells.push("");
+            cursor = &cursor[content_start..];
+            continue;
+        }
+        let after_open = &cursor[content_start..];
+        let Some((end, after_close)) = find_tag_close(after_open, XML_TAG_TD) else {
             break;
         };
         cells.push(&after_open[..end]);
-        cursor = &after_open[end + XML_TD_CLOSE.len()..];
+        cursor = &after_open[after_close..];
     }
     cells
 }

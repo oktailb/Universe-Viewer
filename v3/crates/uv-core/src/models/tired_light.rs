@@ -21,15 +21,15 @@
 
 use crate::catalog::CatalogObject;
 use crate::config::{PhysicalConstants, TiredLightConfig};
-use crate::geometry::{MetricSignature, Vec4};
+use crate::geometry::{
+    MetricSignature, Vec4, comoving_volume_full_sky, embed_spherical_comoving, geodesic_distance_4d,
+};
 use crate::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
 
 /// Embedded default tired-light preset loaded from `v3/config/models/tired_light.json`.
 pub const DEFAULT_TIRED_LIGHT_JSON: &str =
     include_str!("../../../../config/models/tired_light.json");
 
-/// Full-sky volume factor for a Euclidean sphere: $V = \frac{4}{3}\pi d^3$.
-const EUCLIDEAN_SPHERE_VOLUME_FACTOR: f64 = 4.0 / 3.0;
 /// Hubble constant parameter ID shared by config and accessors.
 const PARAM_H0: &str = "H0";
 
@@ -197,27 +197,11 @@ impl CosmologyModel for TiredLightModel {
             });
         }
         let d = comoving_distance_mpc;
-        let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
-        let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
-        Ok(Vec4 {
-            x: d * cos_dec * cos_ra,
-            y: d * cos_dec * sin_ra,
-            z: d * sin_dec,
-            t: 0.0,
-        })
+        embed_spherical_comoving(obj.ra_rad, obj.dec_rad, d, MetricSignature::Flat3D, None)
     }
 
     fn geodesic_distance(&self, a: Vec4, b: Vec4) -> Result<f64, ModelError> {
-        let dx = a.x - b.x;
-        let dy = a.y - b.y;
-        let dz = a.z - b.z;
-        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-        if !dist.is_finite() {
-            return Err(ModelError::numerical(
-                "error.numerical.non_finite_geodesic_distance",
-            ));
-        }
-        Ok(dist)
+        geodesic_distance_4d(a, b, MetricSignature::Flat3D, None)
     }
 
     fn observables_at(&self, z: f64) -> Result<Observables, ModelError> {
@@ -230,7 +214,7 @@ impl CosmologyModel for TiredLightModel {
         let d = self.distance_mpc(z);
         let d_l = (1.0 + z).sqrt() * d;
         let d_a = d;
-        let volume = EUCLIDEAN_SPHERE_VOLUME_FACTOR * std::f64::consts::PI * d.powi(3);
+        let volume = comoving_volume_full_sky(d, MetricSignature::Flat3D, None, 0.0)?;
         Ok(Observables {
             comoving_distance_mpc: Some(d),
             luminosity_distance_mpc: Some(d_l),
@@ -258,8 +242,11 @@ impl CosmologyModel for TiredLightModel {
             });
         }
         let d = self.distance_mpc(z);
-        Ok(Some(
-            EUCLIDEAN_SPHERE_VOLUME_FACTOR * std::f64::consts::PI * d.powi(3),
-        ))
+        Ok(Some(comoving_volume_full_sky(
+            d,
+            MetricSignature::Flat3D,
+            None,
+            0.0,
+        )?))
     }
 }

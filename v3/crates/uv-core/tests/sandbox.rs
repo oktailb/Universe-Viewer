@@ -916,6 +916,7 @@ fn observable_overrides_reproduce_exact_non_etherington_tired_light_and_custom_v
         description_key: "model.sandbox.description".to_string(),
         signature: "flat".to_string(),
         curvature_ok0: None,
+        curvature_radius_mpc: None,
         hubble_expr: None,
         distance_expr: Some("(c / H0) * ln(1 + z)".to_string()),
         luminosity_distance_expr: Some("sqrt(1 + z) * d".to_string()),
@@ -1002,6 +1003,7 @@ fn free_4d_embedding_overrides_and_json_roundtrip() {
         description_key: "model.sandbox.description".to_string(),
         signature: "flat".to_string(),
         curvature_ok0: None,
+        curvature_radius_mpc: None,
         hubble_expr: Some("(1 + z)^n".to_string()),
         distance_expr: None,
         luminosity_distance_expr: None,
@@ -1157,4 +1159,60 @@ fn sandbox_extended_mutation_hardening() {
     assert_eq!(obs.luminosity_distance_mpc, Some(0.0));
     assert_eq!(obs.angular_diameter_distance_mpc, Some(0.0));
     assert_eq!(obs.comoving_volume_mpc3, Some(0.0));
+
+    // 5. Curved direct-distance model with explicit R0 (no H0 required) and early config validation.
+    let curved_r0_cfg = CustomModelConfig {
+        id: "curved_direct_r0".to_string(),
+        name_key: "model.sandbox.name".to_string(),
+        description_key: "model.sandbox.description".to_string(),
+        signature: "closed".to_string(),
+        curvature_ok0: Some(-1.0),
+        curvature_radius_mpc: Some(5000.0),
+        hubble_expr: None,
+        distance_expr: Some("1000 * z".to_string()),
+        luminosity_distance_expr: None,
+        angular_diameter_distance_expr: None,
+        lookback_time_expr: None,
+        comoving_volume_expr: None,
+        embed_x_expr: None,
+        embed_y_expr: None,
+        embed_z_expr: None,
+        embed_t_expr: None,
+        quadrature: None,
+        small_chi_taylor_threshold: None,
+        constants: None,
+        parameters: vec![],
+    };
+    let curved_r0 = CustomEquationModel::from_config(curved_r0_cfg.clone()).unwrap();
+    let obs_r0 = curved_r0.observables_at(1.0).unwrap();
+    assert_rel_close(
+        obs_r0.luminosity_distance_mpc.unwrap(),
+        2.0 * 5000.0 * (1000.0_f64 / 5000.0).sin(),
+        ANALYTICAL_REL_TOL,
+        "curved direct R0 d_L",
+    );
+    let roundtrip_r0 = CustomEquationModel::from_config(curved_r0.to_config()).unwrap();
+    assert_eq!(roundtrip_r0.to_config().curvature_radius_mpc, Some(5000.0));
+
+    // Missing H0 on curved model without curvature_radius_mpc is rejected at validation time.
+    let mut missing_h0 = curved_r0_cfg.clone();
+    missing_h0.curvature_radius_mpc = None;
+    assert_eq!(
+        missing_h0.validate().unwrap_err().i18n_key(),
+        "error.config.missing_parameter"
+    );
+
+    // Flat model rejects explicit curvature_radius_mpc; curved rejects non-positive R0.
+    let mut flat_with_r0 = CustomModelConfig::from_json(DEFAULT_EDS_JSON).unwrap();
+    flat_with_r0.curvature_radius_mpc = Some(4000.0);
+    assert_eq!(
+        flat_with_r0.validate().unwrap_err().i18n_key(),
+        "error.config.invalid_value"
+    );
+    let mut bad_r0 = curved_r0_cfg;
+    bad_r0.curvature_radius_mpc = Some(0.0);
+    assert_eq!(
+        bad_r0.validate().unwrap_err().i18n_key(),
+        "error.config.invalid_value"
+    );
 }

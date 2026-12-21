@@ -449,6 +449,25 @@ fn flrw_parameters_closure_flat_embedding_and_error_paths() {
         bounce.observables_at(BOUNCE_Z).unwrap_err().i18n_key(),
         "error.model.invalid_domain"
     );
+
+    // Closure constraint rejects updates that push derived Ok0 or Ode0 out of bounds atomically.
+    let mut closure = FlrwModel::new_planck18();
+    closure.set_parameter("Or0", 0.0).unwrap();
+    closure.set_parameter("Om0", 2.0).unwrap();
+    closure.set_parameter("Ode0", 2.0).unwrap();
+    let prev_om = closure.get_parameter("Om0").unwrap();
+    let prev_ok = closure.get_parameter("Ok0").unwrap();
+    assert_eq!(
+        closure.set_parameter("Om0", 4.5).unwrap_err().i18n_key(),
+        "error.model.out_of_range"
+    );
+    assert_eq!(closure.get_parameter("Om0").unwrap(), prev_om);
+    assert_eq!(closure.get_parameter("Ok0").unwrap(), prev_ok);
+    assert_eq!(
+        closure.set_parameter("Ok0", 2.0).unwrap_err().i18n_key(),
+        "error.model.out_of_range"
+    );
+    assert_eq!(closure.get_parameter("Ok0").unwrap(), prev_ok);
 }
 
 #[test]

@@ -16,7 +16,10 @@
 
 use crate::catalog::CatalogObject;
 use crate::config::{FlrwConfig, PhysicalConstants};
-use crate::geometry::{MetricSignature, Vec4};
+use crate::geometry::{
+    MetricSignature, Vec4, comoving_volume_full_sky, embed_spherical_comoving,
+    geodesic_distance_4d, transverse_comoving_distance,
+};
 use crate::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
 use crate::numerics::{QuadratureConfig, integrate, tabulate_integral};
 
@@ -26,19 +29,6 @@ pub const DEFAULT_FLRW_PLANCK18_JSON: &str =
 
 /// Constant factor in $E_{\mathrm{de}}(z)$ exponent: $3(1 + w_0 + w_a)$ from fluid equation.
 const CPL_DENSITY_EXPONENT_FACTOR: f64 = 3.0;
-/// Full-sky volume coefficient for Euclidean sphere: $V_C = \frac{4}{3}\pi D_C^3$.
-const FLAT_VOLUME_SPHERE_FACTOR: f64 = 4.0 / 3.0;
-/// Full-sky coefficient for curved comoving volume: $V_C = 2\pi R_0^3 \cdot [\dots]$.
-const CURVED_VOLUME_FACTOR: f64 = 2.0 * std::f64::consts::PI;
-
-/// Coefficient of $\chi^3$ in $\frac{1}{2}\sinh(2\chi) - \chi$ and $\chi - \frac{1}{2}\sin(2\chi)$: $2^2 / 3! = 2/3$.
-const VOLUME_TAYLOR_C3: f64 = 2.0 / 3.0;
-/// Coefficient of $\chi^5$: $2^4 / 5! = 2/15$.
-const VOLUME_TAYLOR_C5: f64 = 2.0 / 15.0;
-/// Coefficient of $\chi^7$: $2^6 / 7! = 4/315$.
-const VOLUME_TAYLOR_C7: f64 = 4.0 / 315.0;
-/// Coefficient of $\chi^9$: $2^8 / 9! = 2/2835$.
-const VOLUME_TAYLOR_C9: f64 = 2.0 / 2835.0;
 
 /// Parameter ID constants shared by config lookup and `CosmologyModel` accessors.
 const PARAM_H0: &str = "H0";
@@ -100,7 +90,7 @@ impl FlrwModel {
         // Enforce closure constraint Ω_k = 1 - Ω_m - Ω_Λ - Ω_r on initialization.
         let ok0 = 1.0 - om0 - ode0 - or0;
 
-        Ok(Self {
+        let model = Self {
             id: config.id,
             name_key: config.name_key,
             description_key: config.description_key,
@@ -116,7 +106,9 @@ impl FlrwModel {
             ok0,
             w0,
             wa,
-        })
+        };
+        model.validate_value(PARAM_OK0, ok0)?;
+        Ok(model)
     }
 
     /// Returns the physical constants currently bound to this model.
@@ -206,75 +198,18 @@ impl FlrwModel {
     }
 
     /// Transverse comoving distance $D_M(z)$, in Mpc (Hogg 1999, §4).
-    ///
-    /// - Flat ($\Omega_k = 0$): $D_M = D_C$
-    /// - Open ($\Omega_k > 0$): $D_M = \frac{D_H}{\sqrt{\Omega_k}} \sinh(\sqrt{\Omega_k} D_C / D_H)$
-    /// - Closed ($\Omega_k < 0$): $D_M = \frac{D_H}{\sqrt{|\Omega_k|}} \sin(\sqrt{|\Omega_k|} D_C / D_H)$
-    fn transverse_comoving_distance_mpc(&self, d_c: f64) -> f64 {
-        let d_h = self.hubble_distance_mpc();
-        match self.metric_signature() {
-            MetricSignature::Flat3D => d_c,
-            MetricSignature::Minkowski31 => {
-                let s = self.ok0.sqrt();
-                (d_h / s) * (s * d_c / d_h).sinh()
-            }
-            MetricSignature::Euclidean4D => {
-                let s = (-self.ok0).sqrt();
-                (d_h / s) * (s * d_c / d_h).sin()
-            }
-        }
+    fn transverse_comoving_distance_mpc(&self, d_c: f64) -> Result<f64, ModelError> {
+        transverse_comoving_distance(d_c, self.metric_signature(), self.curvature_radius_mpc())
     }
 
     /// Full-sky ($4\pi\ \mathrm{sr}$) cumulative comoving volume $V_C(z)$, in $\mathrm{Mpc}^3$.
-    ///
-    /// With $R_0 = D_H / \sqrt{|\Omega_k|}$ and $\chi = D_C(z) / R_0$:
-    /// - Flat: $V_C = \frac{4}{3}\pi D_C^3$
-    /// - Open ($k < 0, \Omega_k > 0$): $V_C = 2\pi R_0^3 (\sinh\chi\cosh\chi - \chi)$
-    /// - Closed ($k > 0, \Omega_k < 0$): $V_C = 2\pi R_0^3 (\chi - \sin\chi\cos\chi)$
-    ///
-    /// Uses a 9th-order Taylor expansion for $\chi < \chi_{\mathrm{eps}}$ to prevent
-    /// catastrophic cancellation near spatial flatness.
-    ///
-    /// # References
-    /// - Hogg, D. W. (1999), *Distance measures in cosmology*, arXiv:astro-ph/9905116, §7.
-    /// - `astropy.cosmology.FLRW.comoving_volume`.
-    fn comoving_volume_mpc3(&self, d_c: f64) -> f64 {
-        let d_h = self.hubble_distance_mpc();
-        match self.metric_signature() {
-            MetricSignature::Flat3D => {
-                FLAT_VOLUME_SPHERE_FACTOR * std::f64::consts::PI * d_c.powi(3)
-            }
-            MetricSignature::Minkowski31 => {
-                let s = self.ok0.sqrt();
-                let r0 = d_h / s;
-                let chi = d_c / r0;
-                let bracket = if chi < self.small_chi_taylor_threshold {
-                    let c2 = chi * chi;
-                    chi * c2
-                        * (VOLUME_TAYLOR_C3
-                            + c2 * (VOLUME_TAYLOR_C5
-                                + c2 * (VOLUME_TAYLOR_C7 + c2 * VOLUME_TAYLOR_C9)))
-                } else {
-                    chi.sinh() * chi.cosh() - chi
-                };
-                CURVED_VOLUME_FACTOR * r0.powi(3) * bracket
-            }
-            MetricSignature::Euclidean4D => {
-                let s = (-self.ok0).sqrt();
-                let r0 = d_h / s;
-                let chi = d_c / r0;
-                let bracket = if chi < self.small_chi_taylor_threshold {
-                    let c2 = chi * chi;
-                    chi * c2
-                        * (VOLUME_TAYLOR_C3
-                            - c2 * (VOLUME_TAYLOR_C5
-                                - c2 * (VOLUME_TAYLOR_C7 - c2 * VOLUME_TAYLOR_C9)))
-                } else {
-                    chi - chi.sin() * chi.cos()
-                };
-                CURVED_VOLUME_FACTOR * r0.powi(3) * bracket
-            }
-        }
+    fn comoving_volume_mpc3(&self, d_c: f64) -> Result<f64, ModelError> {
+        comoving_volume_full_sky(
+            d_c,
+            self.metric_signature(),
+            self.curvature_radius_mpc(),
+            self.small_chi_taylor_threshold,
+        )
     }
 
     fn validate_value(&self, id: &str, value: f64) -> Result<(), ModelError> {
@@ -344,20 +279,28 @@ impl CosmologyModel for FlrwModel {
         match id {
             PARAM_H0 => self.h0 = value,
             PARAM_OM0 => {
+                let new_ok0 = 1.0 - value - self.ode0 - self.or0;
+                self.validate_value(PARAM_OK0, new_ok0)?;
                 self.om0 = value;
-                self.ok0 = 1.0 - self.om0 - self.ode0 - self.or0;
+                self.ok0 = new_ok0;
             }
             PARAM_ODE0 => {
+                let new_ok0 = 1.0 - self.om0 - value - self.or0;
+                self.validate_value(PARAM_OK0, new_ok0)?;
                 self.ode0 = value;
-                self.ok0 = 1.0 - self.om0 - self.ode0 - self.or0;
+                self.ok0 = new_ok0;
             }
             PARAM_OR0 => {
+                let new_ok0 = 1.0 - self.om0 - self.ode0 - value;
+                self.validate_value(PARAM_OK0, new_ok0)?;
                 self.or0 = value;
-                self.ok0 = 1.0 - self.om0 - self.ode0 - self.or0;
+                self.ok0 = new_ok0;
             }
             PARAM_OK0 => {
+                let new_ode0 = 1.0 - self.om0 - self.or0 - value;
+                self.validate_value(PARAM_ODE0, new_ode0)?;
                 self.ok0 = value;
-                self.ode0 = 1.0 - self.om0 - self.or0 - self.ok0;
+                self.ode0 = new_ode0;
             }
             PARAM_W0 => self.w0 = value,
             PARAM_WA => self.wa = value,
@@ -399,83 +342,18 @@ impl CosmologyModel for FlrwModel {
                 value: comoving_distance_mpc,
             });
         }
-        let d_c = comoving_distance_mpc;
-        let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
-        let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
-        let ux = cos_dec * cos_ra;
-        let uy = cos_dec * sin_ra;
-        let uz = sin_dec;
-
-        Ok(match self.metric_signature() {
-            MetricSignature::Flat3D => Vec4 {
-                x: d_c * ux,
-                y: d_c * uy,
-                z: d_c * uz,
-                t: 0.0,
-            },
-            MetricSignature::Euclidean4D => {
-                let r0 = self
-                    .curvature_radius_mpc()
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                let (sin_chi, cos_chi) = (d_c / r0).sin_cos();
-                Vec4 {
-                    x: r0 * sin_chi * ux,
-                    y: r0 * sin_chi * uy,
-                    z: r0 * sin_chi * uz,
-                    t: r0 * cos_chi,
-                }
-            }
-            MetricSignature::Minkowski31 => {
-                let r0 = self
-                    .curvature_radius_mpc()
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                let chi = d_c / r0;
-                let sinh_chi = chi.sinh();
-                Vec4 {
-                    x: r0 * sinh_chi * ux,
-                    y: r0 * sinh_chi * uy,
-                    z: r0 * sinh_chi * uz,
-                    t: r0 * chi.cosh(),
-                }
-            }
-        })
+        embed_spherical_comoving(
+            obj.ra_rad,
+            obj.dec_rad,
+            comoving_distance_mpc,
+            self.metric_signature(),
+            self.curvature_radius_mpc(),
+        )
     }
 
-    /// Computes comoving geodesic distance between two embedded 4D points, in Mpc:
-    ///
-    /// - Flat: $\|a - b\|_2$
-    /// - Closed ($S^3$): $R_0 \arccos(\operatorname{clamp}(\langle a, b \rangle_{++++} / R_0^2, -1, 1))$
-    /// - Open ($H^3$): $R_0 \operatorname{acosh}(\max(-\langle a, b \rangle_{+++} / R_0^2, 1))$
+    /// Computes comoving geodesic distance between two embedded 4D points, in Mpc.
     fn geodesic_distance(&self, a: Vec4, b: Vec4) -> Result<f64, ModelError> {
-        let sig = self.metric_signature();
-        let dist = match sig {
-            MetricSignature::Flat3D => {
-                let dx = a.x - b.x;
-                let dy = a.y - b.y;
-                let dz = a.z - b.z;
-                (dx * dx + dy * dy + dz * dz).sqrt()
-            }
-            MetricSignature::Euclidean4D => {
-                let r0 = self
-                    .curvature_radius_mpc()
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                let cos_chi = (a.dot(b, sig) / (r0 * r0)).clamp(-1.0, 1.0);
-                r0 * cos_chi.acos()
-            }
-            MetricSignature::Minkowski31 => {
-                let r0 = self
-                    .curvature_radius_mpc()
-                    .ok_or_else(|| ModelError::numerical("error.model.missing_curvature_radius"))?;
-                let cosh_chi = (-a.dot(b, sig) / (r0 * r0)).max(1.0);
-                r0 * cosh_chi.acosh()
-            }
-        };
-        if !dist.is_finite() {
-            return Err(ModelError::numerical(
-                "error.numerical.non_finite_geodesic_distance",
-            ));
-        }
-        Ok(dist)
+        geodesic_distance_4d(a, b, self.metric_signature(), self.curvature_radius_mpc())
     }
 
     /// Evaluates cosmological observables at redshift $z \ge 0$:
@@ -503,7 +381,7 @@ impl CosmologyModel for FlrwModel {
         }
 
         let d_c = self.comoving_distance_mpc(z)?;
-        let d_m = self.transverse_comoving_distance_mpc(d_c);
+        let d_m = self.transverse_comoving_distance_mpc(d_c)?;
         let one_plus_z = 1.0 + z;
         let d_l = one_plus_z * d_m;
         let d_a = d_m / one_plus_z;
@@ -514,7 +392,7 @@ impl CosmologyModel for FlrwModel {
                 z,
                 self.quadrature,
             )?;
-        let v_c = self.comoving_volume_mpc3(d_c);
+        let v_c = self.comoving_volume_mpc3(d_c)?;
 
         Ok(Observables {
             comoving_distance_mpc: Some(d_c),
@@ -546,7 +424,7 @@ impl CosmologyModel for FlrwModel {
             return Ok(Some(0.0));
         }
         let d_c = self.comoving_distance_mpc(z)?;
-        Ok(Some(self.comoving_volume_mpc3(d_c)))
+        Ok(Some(self.comoving_volume_mpc3(d_c)?))
     }
 
     fn tabulate_comoving_distance(

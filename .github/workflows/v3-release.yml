@@ -2,6 +2,10 @@ name: V3 Release & Deploy
 
 on:
   push:
+    branches: [master, main]
+    paths:
+      - "v3/**"
+      - ".github/workflows/v3-release.yml"
     tags:
       - "v*"
   workflow_dispatch:

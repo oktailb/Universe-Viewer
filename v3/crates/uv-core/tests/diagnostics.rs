@@ -4,15 +4,18 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use uv_core::catalog::{Catalog, CatalogObject};
+use uv_core::config::NumericsConfig;
 use uv_core::diagnostics::{
-    compare_models_ab, compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
-    compute_lookback_curve, compute_omega_plane_curves, compute_redshift_histogram,
-    compute_scale_factor_curve, omega_lambda_bounce, omega_lambda_recollapse,
+    compare_models_ab, compute_correlation_xi, compute_distance_curve, compute_integrand_curve,
+    compute_iso_age_curve, compute_lookback_curve, compute_omega_plane_curves,
+    compute_redshift_histogram, compute_scale_factor_curve, omega_lambda_bounce,
+    omega_lambda_recollapse,
 };
 use uv_core::geometry::{MetricSignature, Vec4};
 use uv_core::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
 use uv_core::models::flrw::FlrwModel;
 use uv_core::models::tired_light::TiredLightModel;
+use uv_core::numerics::{IsotropicConeConfig, generate_isotropic_catalog};
 
 const I18N_FR_JSON: &str = include_str!("../../../config/i18n/fr.json");
 const REL_TOL: f64 = 1e-12;
@@ -394,6 +397,92 @@ fn redshift_histogram_bins_objects_and_matches_isotropic_volume_conservation() {
 
     assert_eq!(
         compute_redshift_histogram(&flrw, None, &zs, 1)
+            .unwrap_err()
+            .i18n_key(),
+        "error.diagnostics.invalid_samples"
+    );
+}
+
+#[test]
+fn correlation_xi_distinguishes_clustered_group_from_isotropic_cone() {
+    let flrw = FlrwModel::new_planck18();
+    let tl = TiredLightModel::new();
+    let numerics = NumericsConfig::default_preset().unwrap();
+
+    // 1) Pure isotropic cone -> Landy-Szalay xi(r) stays centered near 0.
+    let iso = generate_isotropic_catalog(
+        &flrw,
+        IsotropicConeConfig {
+            count: 180,
+            z_min: 0.4,
+            z_max: 1.8,
+            center_ra_rad: 0.5,
+            center_dec_rad: 0.1,
+            half_angle_rad: 0.4,
+            seed: 99,
+        },
+    )
+    .unwrap();
+    let iso_refs: Vec<&CatalogObject> = iso.iter().collect();
+    let iso_corr =
+        compute_correlation_xi(&flrw, Some(&tl), &iso_refs, 12, None, Some(7), &numerics).unwrap();
+    assert_eq!(iso_corr.total_count, 180);
+    assert_eq!(iso_corr.bins.len(), 12);
+    let mean_iso = iso_corr.mean_xi_a.unwrap();
+    assert!(
+        mean_iso.abs() < 0.2,
+        "expected isotropic catalog mean xi near 0, got {mean_iso}"
+    );
+    assert!(iso_corr.bins.iter().any(|b| b.xi_b.is_some()));
+
+    // 2) Wide cone containing a tight 3D quasar clump -> strong small-scale clustering excess.
+    let mut clustered = iso.clone();
+    for k in 0..35 {
+        let eps = (k as f64 - 17.0) * 1e-4;
+        clustered.push(CatalogObject {
+            id: None,
+            ra_rad: 0.5 + eps,
+            dec_rad: 0.1 + eps,
+            redshift: 1.0 + eps * 0.5,
+            magnitude: None,
+        });
+    }
+    let clust_refs: Vec<&CatalogObject> = clustered.iter().collect();
+    let clust_corr = compute_correlation_xi(
+        &flrw,
+        None,
+        &clust_refs,
+        12,
+        Some(1500.0),
+        Some(7),
+        &numerics,
+    )
+    .unwrap();
+    let small_scale_xi = clust_corr.bins[0].xi_a.unwrap();
+    assert!(
+        small_scale_xi > 1.5,
+        "expected positive small-scale excess xi > 1.5 for tight clump, got {small_scale_xi}"
+    );
+    assert!(
+        clust_corr.peak_significance.unwrap() > 3.0,
+        "expected > 3 sigma detection, got {:?}",
+        clust_corr.peak_significance
+    );
+
+    // 3) Curved geometry support (closed S^3 and open H^3) and degenerate / error inputs.
+    let mut closed = FlrwModel::new_planck18();
+    closed.set_parameter("Ok0", -0.35).unwrap();
+    let mut open = FlrwModel::new_planck18();
+    open.set_parameter("Ok0", 0.35).unwrap();
+    let curved_corr =
+        compute_correlation_xi(&closed, Some(&open), &iso_refs, 6, None, None, &numerics).unwrap();
+    assert_eq!(curved_corr.bins.len(), 6);
+
+    let single =
+        compute_correlation_xi(&flrw, None, &iso_refs[..1], 6, None, None, &numerics).unwrap();
+    assert!(single.bins.is_empty());
+    assert_eq!(
+        compute_correlation_xi(&flrw, None, &iso_refs, 1, None, None, &numerics)
             .unwrap_err()
             .i18n_key(),
         "error.diagnostics.invalid_samples"

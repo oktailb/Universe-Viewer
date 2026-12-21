@@ -5,11 +5,16 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, CatalogObject};
 use crate::config::{NumericsConfig, PhysicalConstants};
-use crate::geometry::Point2D;
+use crate::geometry::{
+    MetricSignature, ObserverFrame, Point2D, ProjectionBasis, Vec4, geodesic_distance_4d,
+};
 use crate::model::{CosmologyModel, ModelError};
-use crate::numerics::integrate;
+use crate::numerics::{
+    DistanceTable, IsotropicConeConfig, SeededRng, generate_isotropic_catalog_with_config,
+    integrate, sample_cone_direction,
+};
 
 /// Minimum number of samples required to construct a diagnostic curve over $[0, z_{\max}]$.
 const MIN_CURVE_SAMPLES: usize = 2;
@@ -18,6 +23,20 @@ const MIN_HISTOGRAM_BINS: usize = 2;
 const MAX_HISTOGRAM_BINS: usize = 200;
 /// Half-width used when all selected objects share an identical redshift.
 const DEGENERATE_Z_HALF_SPAN: f64 = 0.05;
+/// Bounds and sampling caps for two-point correlation function $\xi(r)$ pair counts ($O(N^2)$).
+const MIN_CORR_BINS: usize = 2;
+const MAX_CORR_BINS: usize = 80;
+const MAX_CORR_DATA_SAMPLES: usize = 600;
+const MIN_CORR_RANDOM_SAMPLES: usize = 200;
+const MAX_CORR_RANDOM_SAMPLES: usize = 800;
+const CORR_RANDOM_MULTIPLIER: usize = 2;
+const AUTO_RMAX_PROBE_POINTS: usize = 48;
+const AUTO_RMAX_FRACTION: f64 = 0.75;
+const MIN_AUTO_RMAX_MPC: f64 = 10.0;
+const BOUNDING_CONE_MIN_HALF_ANGLE_RAD: f64 = 1e-4;
+const BOUNDING_CENTROID_EPS: f64 = 1e-6;
+const FULL_SKY_HALF_ANGLE_EPS: f64 = 1e-3;
+const DEFAULT_RANDOM_SEED: u64 = 42;
 
 /// i18n key identifying a radial comoving distance curve $d(z)$.
 const LABEL_DISTANCE_CURVE: &str = "diagnostic.curve.distance";
@@ -732,5 +751,496 @@ pub fn compute_redshift_histogram(
         z_max,
         total_count,
         bins: out_bins,
+    })
+}
+
+/// Single comoving-separation bin of the Landy-Szalay two-point correlation function $\xi(r)$.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CorrelationBin {
+    /// Inclusive lower comoving separation edge $r_{\mathrm{low}}$ (Mpc).
+    pub r_low_mpc: f64,
+    /// Upper comoving separation edge $r_{\mathrm{high}}$ (Mpc).
+    pub r_high_mpc: f64,
+    /// Separation bin center $r_{\mathrm{mid}}$ (Mpc).
+    pub r_mid_mpc: f64,
+    /// Raw data-data pair count $DD(r)$ under model A.
+    pub dd_count: usize,
+    /// Raw data-random pair count $DR(r)$ under model A.
+    pub dr_count: usize,
+    /// Raw random-random pair count $RR(r)$ under model A.
+    pub rr_count: usize,
+    /// Landy-Szalay correlation $\xi_A(r) = (\widehat{DD} - 2\widehat{DR} + \widehat{RR}) / \widehat{RR}$.
+    pub xi_a: Option<f64>,
+    /// Optional Landy-Szalay correlation $\xi_B(r)$ under comparison model B.
+    pub xi_b: Option<f64>,
+    /// Poisson pair uncertainty estimate $\sigma_\xi \approx (1 + \xi_A) / \sqrt{\max(DD, 1)}$.
+    pub sigma_a: Option<f64>,
+}
+
+/// Pair distance statistics and Landy-Szalay two-point correlation function $\xi(r)$.
+///
+/// Compares the 3D/4D geodesic pair separation distribution of an observed sample $D$
+/// against a homogeneous isotropic Poisson catalog $R$ bounded by the same sky cone and
+/// redshift span:
+///
+/// $$\xi_{\mathrm{LS}}(r) = \frac{\widehat{DD}(r) - 2\widehat{DR}(r) + \widehat{RR}(r)}{\widehat{RR}(r)}$$
+///
+/// # References
+/// - Landy, S. D., & Szalay, A. S. (1993), *ApJ* 412, 64–71.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CorrelationReport {
+    /// Total valid objects in the input sample (full catalog or active selection).
+    pub total_count: usize,
+    /// Number of observed objects included in $O(N^2)$ pair counting.
+    pub sampled_count: usize,
+    /// Number of isotropic random objects generated for the baseline.
+    pub random_count: usize,
+    /// Maximum comoving separation $r_{\max}$ covered by the bins (Mpc).
+    pub r_max_mpc: f64,
+    /// Ordered comoving separation bins over $[0, r_{\max}]$.
+    pub bins: Vec<CorrelationBin>,
+    /// Mean $\xi_A(r)$ across populated bins ($> 0$ indicates clustering excess).
+    pub mean_xi_a: Option<f64>,
+    /// Peak positive clustering excess $\max_r (\xi_A(r) / \sigma_\xi(r))$, in units of $\sigma$.
+    pub peak_significance: Option<f64>,
+}
+
+fn sample_uniform_strided<'a>(
+    objects: &[&'a CatalogObject],
+    max_len: usize,
+) -> Vec<&'a CatalogObject> {
+    if objects.len() <= max_len {
+        return objects.to_vec();
+    }
+    let n = objects.len();
+    (0..max_len)
+        .map(|i| {
+            let idx = (i * n) / max_len;
+            objects[idx]
+        })
+        .collect()
+}
+
+fn bounding_cone_config(
+    objects: &[&CatalogObject],
+    random_count: usize,
+    seed: u64,
+) -> IsotropicConeConfig {
+    let mut sx = 0.0;
+    let mut sy = 0.0;
+    let mut sz = 0.0;
+    let mut z_min = f64::INFINITY;
+    let mut z_max = f64::NEG_INFINITY;
+
+    let mut dirs = Vec::with_capacity(objects.len());
+    for obj in objects {
+        let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
+        let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
+        let ux = cos_dec * cos_ra;
+        let uy = cos_dec * sin_ra;
+        let uz = sin_dec;
+        sx += ux;
+        sy += uy;
+        sz += uz;
+        dirs.push((ux, uy, uz));
+        z_min = z_min.min(obj.redshift);
+        z_max = z_max.max(obj.redshift);
+    }
+
+    let norm = (sx * sx + sy * sy + sz * sz).sqrt();
+    let (center_ra_rad, center_dec_rad, half_angle_rad) = if norm < BOUNDING_CENTROID_EPS {
+        (0.0, 0.0, std::f64::consts::PI)
+    } else {
+        let cx = sx / norm;
+        let cy = sy / norm;
+        let cz = sz / norm;
+        let c_dec = cz.clamp(-1.0, 1.0).asin();
+        let c_ra = cy.atan2(cx).rem_euclid(std::f64::consts::TAU);
+        let mut max_ang = 0.0f64;
+        for &(ux, uy, uz) in &dirs {
+            let dot = (ux * cx + uy * cy + uz * cz).clamp(-1.0, 1.0);
+            max_ang = max_ang.max(dot.acos());
+        }
+        let capped = if max_ang >= std::f64::consts::PI - FULL_SKY_HALF_ANGLE_EPS {
+            std::f64::consts::PI
+        } else {
+            max_ang.max(BOUNDING_CONE_MIN_HALF_ANGLE_RAD)
+        };
+        (c_ra, c_dec, capped)
+    };
+
+    IsotropicConeConfig {
+        count: random_count,
+        z_min,
+        z_max,
+        center_ra_rad,
+        center_dec_rad,
+        half_angle_rad,
+        seed,
+    }
+}
+
+fn generate_random_baseline(
+    model: &dyn CosmologyModel,
+    objects: &[&CatalogObject],
+    cone: IsotropicConeConfig,
+    numerics: &NumericsConfig,
+) -> Result<Vec<CatalogObject>, ModelError> {
+    match generate_isotropic_catalog_with_config(model, cone, numerics) {
+        Ok(randoms) => Ok(randoms),
+        Err(_) => {
+            // Fallback for custom equation models without a comoving-volume override:
+            // preserve exact empirical redshift distribution and uniform cone directions.
+            let basis = ProjectionBasis::from_observer(
+                ObserverFrame {
+                    ra_rad: cone.center_ra_rad,
+                    dec_rad: cone.center_dec_rad,
+                    beta_rad: 0.0,
+                },
+                MetricSignature::Flat3D,
+            );
+            let mut rng = SeededRng::new(cone.seed);
+            let mut out = Vec::with_capacity(cone.count);
+            for _ in 0..cone.count {
+                let z_idx = (rng.next_unit_f64() * objects.len() as f64).floor() as usize;
+                let redshift = objects[z_idx.min(objects.len() - 1)].redshift;
+                let (ra_rad, dec_rad) =
+                    sample_cone_direction(&basis, cone.half_angle_rad, &mut rng);
+                out.push(CatalogObject {
+                    id: None,
+                    ra_rad,
+                    dec_rad,
+                    redshift,
+                    magnitude: None,
+                });
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn embed_for_correlation(
+    model: &dyn CosmologyModel,
+    objects: &[&CatalogObject],
+    numerics: &NumericsConfig,
+) -> Result<Vec<Vec4>, ModelError> {
+    if objects.is_empty() {
+        return Ok(Vec::new());
+    }
+    let z_min = objects
+        .iter()
+        .map(|o| o.redshift)
+        .fold(f64::INFINITY, f64::min);
+    let z_max = objects
+        .iter()
+        .map(|o| o.redshift)
+        .fold(f64::NEG_INFINITY, f64::max);
+
+    let mut embedded = Vec::with_capacity(objects.len());
+    if objects.len() > 64 {
+        let table = DistanceTable::build_with_config(model, z_min, z_max, numerics)?;
+        for obj in objects {
+            let dc = table.eval(obj.redshift)?;
+            embedded.push(model.embed_with_distance(obj, dc)?);
+        }
+    } else {
+        for obj in objects {
+            let dc = model.comoving_distance_at(obj.redshift)?.ok_or_else(|| {
+                ModelError::numerical_with(
+                    "error.diagnostics.missing_distance",
+                    vec![("model_id", model.id().to_string())],
+                )
+            })?;
+            embedded.push(model.embed_with_distance(obj, dc)?);
+        }
+    }
+    Ok(embedded)
+}
+
+fn estimate_auto_r_max(
+    embedded: &[Vec4],
+    signature: MetricSignature,
+    curvature_radius: Option<f64>,
+) -> Result<f64, ModelError> {
+    let n = embedded.len();
+    let step = (n / AUTO_RMAX_PROBE_POINTS).max(1);
+    let mut probe = Vec::new();
+    for i in (0..n).step_by(step) {
+        probe.push(embedded[i]);
+    }
+    let mut max_d = 0.0f64;
+    for i in 0..probe.len() {
+        for j in (i + 1)..probe.len() {
+            let d = geodesic_distance_4d(probe[i], probe[j], signature, curvature_radius)?;
+            if d > max_d {
+                max_d = d;
+            }
+        }
+    }
+    Ok((max_d * AUTO_RMAX_FRACTION).max(MIN_AUTO_RMAX_MPC))
+}
+
+fn separation_to_chord_sq(
+    r_mpc: f64,
+    signature: MetricSignature,
+    curvature_radius: Option<f64>,
+) -> f64 {
+    match signature {
+        MetricSignature::Flat3D => r_mpc * r_mpc,
+        MetricSignature::Euclidean4D => {
+            let r0 = curvature_radius.unwrap_or(1.0);
+            let half_chi = (0.5 * r_mpc / r0).min(std::f64::consts::FRAC_PI_2);
+            let chord = 2.0 * r0 * half_chi.sin();
+            chord * chord
+        }
+        MetricSignature::Minkowski31 => {
+            let r0 = curvature_radius.unwrap_or(1.0);
+            let half_chi = 0.5 * r_mpc / r0;
+            let chord = 2.0 * r0 * half_chi.sinh();
+            chord * chord
+        }
+    }
+}
+
+#[inline]
+fn pair_chord_sq(a: Vec4, b: Vec4, signature: MetricSignature) -> f64 {
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    let dz = a.z - b.z;
+    let spatial = dx * dx + dy * dy + dz * dz;
+    match signature {
+        MetricSignature::Flat3D => spatial,
+        MetricSignature::Euclidean4D => {
+            let dt = a.t - b.t;
+            spatial + dt * dt
+        }
+        MetricSignature::Minkowski31 => {
+            let dt = a.t - b.t;
+            (spatial - dt * dt).max(0.0)
+        }
+    }
+}
+
+struct SlotPairCounts {
+    dd: Vec<usize>,
+    dr: Vec<usize>,
+    rr: Vec<usize>,
+    xi: Vec<Option<f64>>,
+    sigma: Vec<Option<f64>>,
+}
+
+fn count_slot_correlation(
+    model: &dyn CosmologyModel,
+    sampled: &[&CatalogObject],
+    randoms: &[CatalogObject],
+    r_edges: &[f64],
+    numerics: &NumericsConfig,
+    pre_embedded_data: Option<Vec<Vec4>>,
+) -> Result<SlotPairCounts, ModelError> {
+    let bins = r_edges.len() - 1;
+    let data_pts = match pre_embedded_data {
+        Some(v) => v,
+        None => embed_for_correlation(model, sampled, numerics)?,
+    };
+    let rand_refs: Vec<&CatalogObject> = randoms.iter().collect();
+    let rand_pts = embed_for_correlation(model, &rand_refs, numerics)?;
+
+    let sig = model.metric_signature();
+    let r0 = model.curvature_radius();
+    let inner_edges: Vec<f64> = r_edges[1..bins]
+        .iter()
+        .map(|&r| separation_to_chord_sq(r, sig, r0))
+        .collect();
+    let max_edge_sq = separation_to_chord_sq(r_edges[bins], sig, r0);
+
+    let bin_pair = |a: Vec4, b: Vec4| -> Option<usize> {
+        let m = pair_chord_sq(a, b, sig);
+        if m > max_edge_sq {
+            return None;
+        }
+        Some(inner_edges.partition_point(|&edge| edge <= m))
+    };
+
+    let mut dd = vec![0usize; bins];
+    for i in 0..data_pts.len() {
+        let pi = data_pts[i];
+        for &pj in &data_pts[(i + 1)..] {
+            if let Some(idx) = bin_pair(pi, pj) {
+                dd[idx] += 1;
+            }
+        }
+    }
+
+    let mut dr = vec![0usize; bins];
+    for &pi in &data_pts {
+        for &rj in &rand_pts {
+            if let Some(idx) = bin_pair(pi, rj) {
+                dr[idx] += 1;
+            }
+        }
+    }
+
+    let mut rr = vec![0usize; bins];
+    for i in 0..rand_pts.len() {
+        let ri = rand_pts[i];
+        for &rj in &rand_pts[(i + 1)..] {
+            if let Some(idx) = bin_pair(ri, rj) {
+                rr[idx] += 1;
+            }
+        }
+    }
+
+    let nd = data_pts.len() as f64;
+    let nr = rand_pts.len() as f64;
+    let norm_dd = 0.5 * nd * (nd - 1.0);
+    let norm_dr = nd * nr;
+    let norm_rr = 0.5 * nr * (nr - 1.0);
+
+    let mut xi = Vec::with_capacity(bins);
+    let mut sigma = Vec::with_capacity(bins);
+    for b in 0..bins {
+        if rr[b] == 0 || norm_rr <= 0.0 || norm_dd <= 0.0 || norm_dr <= 0.0 {
+            xi.push(None);
+            sigma.push(None);
+            continue;
+        }
+        let dd_hat = dd[b] as f64 / norm_dd;
+        let dr_hat = dr[b] as f64 / norm_dr;
+        let rr_hat = rr[b] as f64 / norm_rr;
+        let val = (dd_hat - 2.0 * dr_hat + rr_hat) / rr_hat;
+        let sig_est = (1.0 + val.max(-0.99)) / (dd[b].max(1) as f64).sqrt();
+        xi.push(Some(val));
+        sigma.push(Some(sig_est));
+    }
+
+    Ok(SlotPairCounts {
+        dd,
+        dr,
+        rr,
+        xi,
+        sigma,
+    })
+}
+
+/// Computes the Landy-Szalay two-point spatial correlation function $\xi(r)$ for a set of
+/// catalog objects (full catalog or active selection) compared to an isotropic random catalog.
+///
+/// - When `r_max_mpc` is `None`, automatically chooses an informative scale from the sample diameter.
+/// - Samples above `MAX_CORR_DATA_SAMPLES` are uniformly strided to bound runtime in WASM.
+pub fn compute_correlation_xi(
+    model_a: &dyn CosmologyModel,
+    model_b: Option<&dyn CosmologyModel>,
+    objects: &[&CatalogObject],
+    bins: usize,
+    r_max_mpc: Option<f64>,
+    seed: Option<u64>,
+    numerics: &NumericsConfig,
+) -> Result<CorrelationReport, ModelError> {
+    if !(MIN_CORR_BINS..=MAX_CORR_BINS).contains(&bins) {
+        return Err(ModelError::numerical("error.diagnostics.invalid_samples"));
+    }
+    if let Some(rmax) = r_max_mpc
+        && (!rmax.is_finite() || rmax <= 0.0)
+    {
+        return Err(ModelError::OutOfRange {
+            name: "r_max_mpc".to_string(),
+            value: rmax,
+        });
+    }
+
+    let valid: Vec<&CatalogObject> = objects
+        .iter()
+        .copied()
+        .filter(|o| o.redshift.is_finite() && o.redshift >= 0.0)
+        .collect();
+    if valid.len() < 2 {
+        return Ok(CorrelationReport {
+            total_count: valid.len(),
+            ..CorrelationReport::default()
+        });
+    }
+
+    let sampled = sample_uniform_strided(&valid, MAX_CORR_DATA_SAMPLES);
+    let random_count = (sampled.len() * CORR_RANDOM_MULTIPLIER)
+        .clamp(MIN_CORR_RANDOM_SAMPLES, MAX_CORR_RANDOM_SAMPLES);
+    let cone = bounding_cone_config(&sampled, random_count, seed.unwrap_or(DEFAULT_RANDOM_SEED));
+
+    let embedded_a = embed_for_correlation(model_a, &sampled, numerics)?;
+    let r_max = match r_max_mpc {
+        Some(v) => v,
+        None => estimate_auto_r_max(
+            &embedded_a,
+            model_a.metric_signature(),
+            model_a.curvature_radius(),
+        )?,
+    };
+
+    let mut r_edges = Vec::with_capacity(bins + 1);
+    for i in 0..=bins {
+        let edge = if i == bins {
+            r_max
+        } else {
+            r_max * (i as f64 / bins as f64)
+        };
+        r_edges.push(edge);
+    }
+
+    let randoms_a = generate_random_baseline(model_a, &sampled, cone, numerics)?;
+    let counts_a = count_slot_correlation(
+        model_a,
+        &sampled,
+        &randoms_a,
+        &r_edges,
+        numerics,
+        Some(embedded_a),
+    )?;
+
+    let counts_b = match model_b {
+        Some(mb) => {
+            let randoms_b = generate_random_baseline(mb, &sampled, cone, numerics)?;
+            Some(count_slot_correlation(
+                mb, &sampled, &randoms_b, &r_edges, numerics, None,
+            )?)
+        }
+        None => None,
+    };
+
+    let mut out_bins = Vec::with_capacity(bins);
+    let mut xi_sum = 0.0;
+    let mut xi_count = 0usize;
+    let mut peak_sig: Option<f64> = None;
+
+    for b in 0..bins {
+        let xi_a = counts_a.xi[b];
+        let sigma_a = counts_a.sigma[b];
+        if let (Some(xv), Some(sv)) = (xi_a, sigma_a) {
+            xi_sum += xv;
+            xi_count += 1;
+            if sv > 0.0 {
+                let z_score = xv / sv;
+                peak_sig = Some(peak_sig.map_or(z_score, |prev| prev.max(z_score)));
+            }
+        }
+        out_bins.push(CorrelationBin {
+            r_low_mpc: r_edges[b],
+            r_high_mpc: r_edges[b + 1],
+            r_mid_mpc: 0.5 * (r_edges[b] + r_edges[b + 1]),
+            dd_count: counts_a.dd[b],
+            dr_count: counts_a.dr[b],
+            rr_count: counts_a.rr[b],
+            xi_a,
+            xi_b: counts_b.as_ref().and_then(|cb| cb.xi[b]),
+            sigma_a,
+        });
+    }
+
+    Ok(CorrelationReport {
+        total_count: valid.len(),
+        sampled_count: sampled.len(),
+        random_count: randoms_a.len(),
+        r_max_mpc: r_max,
+        bins: out_bins,
+        mean_xi_a: (xi_count > 0).then(|| xi_sum / xi_count as f64),
+        peak_significance: peak_sig,
     })
 }

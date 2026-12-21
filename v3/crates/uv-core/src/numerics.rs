@@ -636,7 +636,7 @@ impl VolumeTable {
 /// any $1/\cos\delta$ singularity near the celestial poles.
 ///
 /// Returns `(ra_rad, dec_rad)` with `ra_rad` $\in [0, 2\pi)$ and `dec_rad` $\in [-\pi/2, +\pi/2]$.
-fn sample_cone_direction(
+pub(crate) fn sample_cone_direction(
     basis: &ProjectionBasis,
     half_angle_rad: f64,
     rng: &mut SeededRng,

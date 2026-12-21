@@ -1,5 +1,5 @@
 /**
- * Floating cosmological diagnostic curve viewer ($d_C(z)$, $t_L(z)$, $a(t)$, $1/\sqrt{P(a)}$, $N(z)$).
+ * Floating cosmological diagnostic curve viewer ($d_C(z)$, $t_L(z)$, $a(t)$, $1/\sqrt{P(a)}$, $N(z)$, $\xi(r)$).
  */
 
 import { t } from "../i18n.js";
@@ -11,7 +11,8 @@ export type DiagnosticCurveKind =
   | "lookback"
   | "scale_factor"
   | "integrand"
-  | "redshift_hist";
+  | "redshift_hist"
+  | "correlation_xi";
 
 export interface RedshiftHistogramBinDto {
   z_low: number;
@@ -28,13 +29,40 @@ export interface RedshiftHistogramDto {
   bins: RedshiftHistogramBinDto[];
 }
 
+export interface CorrelationBinDto {
+  r_low_mpc: number;
+  r_high_mpc: number;
+  r_mid_mpc: number;
+  dd_count: number;
+  dr_count: number;
+  rr_count: number;
+  xi_a: number | null;
+  xi_b: number | null;
+  sigma_a: number | null;
+}
+
+export interface CorrelationReportDto {
+  total_count: number;
+  sampled_count: number;
+  random_count: number;
+  r_max_mpc: number;
+  bins: CorrelationBinDto[];
+  mean_xi_a: number | null;
+  peak_significance: number | null;
+}
+
 export interface DiagnosticsCallbacks {
   fetchCurve(
     slot: "A" | "B",
-    kind: Exclude<DiagnosticCurveKind, "redshift_hist">,
+    kind: Exclude<DiagnosticCurveKind, "redshift_hist" | "correlation_xi">,
     zMax: number,
   ): Curve2DDto | null;
   fetchRedshiftHistogram(bins: number, selectionOnly: boolean): RedshiftHistogramDto | null;
+  fetchCorrelationXi(
+    bins: number,
+    rMaxMpc: number,
+    selectionOnly: boolean,
+  ): CorrelationReportDto | null;
 }
 
 const CANVAS_WIDTH_PX = 350;
@@ -44,11 +72,13 @@ const PAD_RIGHT_PX = 12;
 const PAD_TOP_PX = 12;
 const PAD_BOTTOM_PX = 24;
 const DEFAULT_Z_MAX = 4.0;
+const DEFAULT_CORR_RMAX_MPC = 0;
 const DEFAULT_HIST_BINS = 24;
 const MIN_HIST_BINS = 4;
 const MAX_HIST_BINS = 80;
 const BG_COLOR = "#080a12";
 const GRID_COLOR = "rgba(147, 161, 190, 0.18)";
+const ZERO_LINE_COLOR = "rgba(147, 161, 190, 0.55)";
 const AXIS_COLOR = "rgba(147, 161, 190, 0.65)";
 const HIST_BAR_COLOR = "rgba(147, 197, 253, 0.48)";
 const HIST_BAR_STROKE = "rgba(147, 197, 253, 0.85)";
@@ -59,6 +89,8 @@ export class DiagnosticsWindow {
   private kindSelect: HTMLSelectElement | null = null;
   private zMaxWrap: HTMLElement | null = null;
   private zMaxInput: HTMLInputElement | null = null;
+  private rMaxWrap: HTMLElement | null = null;
+  private rMaxInput: HTMLInputElement | null = null;
   private binsWrap: HTMLElement | null = null;
   private binsInput: HTMLInputElement | null = null;
   private selectionOnlyRow: HTMLElement | null = null;
@@ -93,6 +125,7 @@ export class DiagnosticsWindow {
       ["scale_factor", "ui.diagnostics.kind.scale_factor"],
       ["integrand", "ui.diagnostics.kind.integrand"],
       ["redshift_hist", "ui.diagnostics.kind.redshift_hist"],
+      ["correlation_xi", "ui.diagnostics.kind.correlation_xi"],
     ] as const) {
       const opt = document.createElement("option");
       opt.value = val;
@@ -116,6 +149,22 @@ export class DiagnosticsWindow {
     zMaxInput.addEventListener("change", () => this.refresh());
     zMaxWrap.append(zMaxSpan, zMaxInput);
 
+    const rMaxWrap = document.createElement("label");
+    rMaxWrap.className = "diagnostics-zmax";
+    rMaxWrap.hidden = true;
+    const rMaxSpan = document.createElement("span");
+    rMaxSpan.textContent = t("ui.diagnostics.r_max");
+    const rMaxInput = document.createElement("input");
+    rMaxInput.type = "number";
+    rMaxInput.className = "param-number";
+    rMaxInput.min = "0";
+    rMaxInput.max = "50000";
+    rMaxInput.step = "100";
+    rMaxInput.value = String(DEFAULT_CORR_RMAX_MPC);
+    rMaxInput.dataset.testid = "diagnostics-rmax";
+    rMaxInput.addEventListener("change", () => this.refresh());
+    rMaxWrap.append(rMaxSpan, rMaxInput);
+
     const binsWrap = document.createElement("label");
     binsWrap.className = "diagnostics-zmax";
     binsWrap.hidden = true;
@@ -132,10 +181,12 @@ export class DiagnosticsWindow {
     binsInput.addEventListener("change", () => this.refresh());
     binsWrap.append(binsSpan, binsInput);
 
-    controls.append(kindSelect, zMaxWrap, binsWrap);
+    controls.append(kindSelect, zMaxWrap, rMaxWrap, binsWrap);
     this.kindSelect = kindSelect;
     this.zMaxWrap = zMaxWrap;
     this.zMaxInput = zMaxInput;
+    this.rMaxWrap = rMaxWrap;
+    this.rMaxInput = rMaxInput;
     this.binsWrap = binsWrap;
     this.binsInput = binsInput;
 
@@ -221,7 +272,7 @@ export class DiagnosticsWindow {
         this.selectionOnlyBox.checked = false;
       }
     }
-    if (this.kindSelect?.value === "redshift_hist") {
+    if (this.kindSelect?.value === "redshift_hist" || this.kindSelect?.value === "correlation_xi") {
       this.refresh();
     }
   }
@@ -240,19 +291,27 @@ export class DiagnosticsWindow {
     }
     const kind = this.kindSelect.value as DiagnosticCurveKind;
     const isHist = kind === "redshift_hist";
-    if (this.zMaxWrap) this.zMaxWrap.hidden = isHist;
-    if (this.binsWrap) this.binsWrap.hidden = !isHist;
-    if (this.selectionOnlyRow) this.selectionOnlyRow.hidden = !isHist;
+    const isCorr = kind === "correlation_xi";
+    const isCatalogStat = isHist || isCorr;
+    if (this.zMaxWrap) this.zMaxWrap.hidden = isCatalogStat;
+    if (this.rMaxWrap) this.rMaxWrap.hidden = !isCorr;
+    if (this.binsWrap) this.binsWrap.hidden = !isCatalogStat;
+    if (this.selectionOnlyRow) this.selectionOnlyRow.hidden = !isCatalogStat;
     if (this.legendObsItem) this.legendObsItem.hidden = !isHist;
 
-    if (isHist) {
+    if (isCatalogStat) {
       const bins = Math.max(
         MIN_HIST_BINS,
         Math.min(MAX_HIST_BINS, Math.round(Number(this.binsInput?.value) || DEFAULT_HIST_BINS)),
       );
       if (this.binsInput) this.binsInput.value = String(bins);
       const selOnly = Boolean(this.hasSelection && this.selectionOnlyBox?.checked);
-      this.renderHistogram(this.callbacks.fetchRedshiftHistogram(bins, selOnly));
+      if (isHist) {
+        this.renderHistogram(this.callbacks.fetchRedshiftHistogram(bins, selOnly));
+      } else {
+        const rMax = Math.max(0, Number(this.rMaxInput?.value) || DEFAULT_CORR_RMAX_MPC);
+        this.renderCorrelationXi(this.callbacks.fetchCorrelationXi(bins, rMax, selOnly));
+      }
       return;
     }
 
@@ -453,6 +512,125 @@ export class DiagnosticsWindow {
       } else {
         this.statusEl.textContent = summary;
       }
+    }
+  }
+
+  private renderCorrelationXi(report: CorrelationReportDto | null): void {
+    const ctx = this.ctx;
+    const canvas = this.canvas;
+    if (!ctx || !canvas) {
+      return;
+    }
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.fillStyle = BG_COLOR;
+    ctx.fillRect(0, 0, w, h);
+
+    if (!report || report.bins.length === 0 || report.total_count < 2) {
+      if (this.statusEl) {
+        this.statusEl.textContent = t("ui.diagnostics.no_pairs");
+      }
+      return;
+    }
+
+    let yMin = -0.25;
+    let yMax = 0.25;
+    for (const bin of report.bins) {
+      if (bin.xi_a !== null) {
+        const sig = bin.sigma_a ?? 0;
+        yMin = Math.min(yMin, bin.xi_a - sig);
+        yMax = Math.max(yMax, bin.xi_a + sig);
+      }
+      if (bin.xi_b !== null) {
+        yMin = Math.min(yMin, bin.xi_b);
+        yMax = Math.max(yMax, bin.xi_b);
+      }
+    }
+    const yPad = (yMax - yMin) * 0.08;
+    const { toCanvas } = this.drawPlotFrame(
+      ctx,
+      w,
+      h,
+      0,
+      report.r_max_mpc,
+      yMin - yPad,
+      yMax + yPad,
+    );
+
+    // Draw isotropic Poisson baseline reference line at xi = 0.
+    const [xStart, yZero] = toCanvas(0, 0);
+    const [xEnd] = toCanvas(report.r_max_mpc, 0);
+    ctx.save();
+    ctx.strokeStyle = ZERO_LINE_COLOR;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(xStart, yZero);
+    ctx.lineTo(xEnd, yZero);
+    ctx.stroke();
+    ctx.restore();
+
+    // Draw +-1 sigma Poisson uncertainty bars for slot A.
+    ctx.save();
+    ctx.strokeStyle = this.colorA;
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    for (const bin of report.bins) {
+      if (bin.xi_a === null || bin.sigma_a === null) continue;
+      const [px, yLo] = toCanvas(bin.r_mid_mpc, bin.xi_a - bin.sigma_a);
+      const [, yHi] = toCanvas(bin.r_mid_mpc, bin.xi_a + bin.sigma_a);
+      ctx.moveTo(px, yLo);
+      ctx.lineTo(px, yHi);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    const drawXi = (pick: (b: CorrelationBinDto) => number | null, color: string, dash: number[]): boolean => {
+      const pts: [number, number][] = [];
+      for (const bin of report.bins) {
+        const val = pick(bin);
+        if (val !== null) {
+          pts.push(toCanvas(bin.r_mid_mpc, val));
+        }
+      }
+      if (pts.length === 0) return false;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.setLineDash(dash);
+      if (pts.length >= 2) {
+        ctx.beginPath();
+        pts.forEach(([px, py], idx) => {
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.fillStyle = color;
+      for (const [px, py] of pts) {
+        ctx.beginPath();
+        ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      return true;
+    };
+
+    drawXi((b) => b.xi_a, this.colorA, []);
+    if (this.abEnabled) {
+      drawXi((b) => b.xi_b, this.colorB, [5, 3]);
+    }
+
+    if (this.statusEl) {
+      this.statusEl.textContent = t("ui.diagnostics.corr_summary", {
+        sampled: report.sampled_count,
+        total: report.total_count,
+        random: report.random_count,
+        rMax: Math.round(report.r_max_mpc),
+        meanXi: report.mean_xi_a !== null ? report.mean_xi_a.toFixed(2) : t("ui.ab.na"),
+        peakSig:
+          report.peak_significance !== null ? report.peak_significance.toFixed(1) : t("ui.ab.na"),
+      });
     }
   }
 }

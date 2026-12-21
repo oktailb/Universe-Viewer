@@ -71,9 +71,10 @@ describe("Frontend contracts", () => {
       "scale_factor",
       "integrand",
       "redshift_hist",
+      "correlation_xi",
     ];
     expect(projections).toHaveLength(3);
-    expect(kinds).toHaveLength(5);
+    expect(kinds).toHaveLength(6);
     expect(DEFAULT_ISOTROPIC_PARAMS.count).toBeGreaterThan(0);
     expect(DEFAULT_ISOTROPIC_PARAMS.zMin).toBeLessThan(DEFAULT_ISOTROPIC_PARAMS.zMax);
     expect(DEFAULT_ISOTROPIC_PARAMS.halfAngleDeg).toBeGreaterThan(0);
@@ -103,12 +104,16 @@ describe("Frontend contracts", () => {
       "ui.diagnostics.kind.scale_factor",
       "ui.diagnostics.kind.integrand",
       "ui.diagnostics.kind.redshift_hist",
+      "ui.diagnostics.kind.correlation_xi",
       "ui.diagnostics.z_max",
+      "ui.diagnostics.r_max",
       "ui.diagnostics.bins",
       "ui.diagnostics.selection_only",
       "ui.diagnostics.observed",
       "ui.diagnostics.no_catalog",
+      "ui.diagnostics.no_pairs",
       "ui.diagnostics.hist_summary",
+      "ui.diagnostics.corr_summary",
       "ui.diagnostics.unavailable",
       "ui.selection.isolate",
       "ui.tab.models",

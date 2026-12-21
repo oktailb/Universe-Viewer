@@ -36,6 +36,7 @@ import {
 } from "./ui/omegaPlane.js";
 import {
   DiagnosticsWindow,
+  type CorrelationReportDto,
   type DiagnosticCurveKind,
   type RedshiftHistogramDto,
 } from "./ui/diagnosticsWindow.js";
@@ -145,6 +146,12 @@ interface WasmSessionHandle {
     bins: number,
     includeB: boolean,
   ): RedshiftHistogramDto;
+  compute_correlation_xi(
+    mask: Uint8Array,
+    bins: number,
+    rMaxMpc: number,
+    includeB: boolean,
+  ): CorrelationReportDto;
   select_hypercube(
     slot: string,
     raRad: number,
@@ -1029,7 +1036,7 @@ export async function bootstrap(): Promise<void> {
       {
         fetchCurve: (
           slot: ModelSlot,
-          kind: Exclude<DiagnosticCurveKind, "redshift_hist">,
+          kind: Exclude<DiagnosticCurveKind, "redshift_hist" | "correlation_xi">,
           zMax: number,
         ): Curve2DDto | null => {
           if (!session) return null;
@@ -1066,6 +1073,19 @@ export async function bootstrap(): Promise<void> {
           const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
           try {
             return session.compute_redshift_histogram(mask, bins, abEnabled);
+          } catch {
+            return null;
+          }
+        },
+        fetchCorrelationXi: (
+          bins: number,
+          rMaxMpc: number,
+          selectionOnly: boolean,
+        ): CorrelationReportDto | null => {
+          if (!session || session.object_count() < 2) return null;
+          const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
+          try {
+            return session.compute_correlation_xi(mask, bins, rMaxMpc, abEnabled);
           } catch {
             return null;
           }

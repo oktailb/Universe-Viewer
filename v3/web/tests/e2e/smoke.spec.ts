@@ -1,9 +1,18 @@
+import path from "node:path";
 import { expect, test } from "@playwright/test";
+
+const BURBRIDGE_PATH = path.resolve(process.cwd(), "../data/Burbridge-p.txt");
 
 test.describe("Universe Viewer V3 — tests fonctionnels", () => {
   test("l'application démarre sans erreur console et monte le viewport", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("pageerror", (err) => errors.push(err.message));
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        consoleErrors.push(msg.text());
+      }
+    });
 
     await page.goto("/");
 
@@ -11,15 +20,94 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("uv-viewport")).toBeVisible();
 
     const status = page.getByTestId("wasm-status");
-    await expect(status).toHaveAttribute("data-state", /^(ready|missing-wasm)$/);
-    expect(errors).toEqual([]);
+    await expect(status).toHaveAttribute("data-state", "ready");
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
   });
 
-  test.skip("charge Burbridge-p.txt et compare ΛCDM vs Lumière fatiguée en mode A/B", async ({
+  test("charge Burbridge-p.txt, compare A/B, projette en 3D/6 vues et sélectionne par hypercube", async ({
     page,
   }) => {
-    // TDD fonctionnel : à activer dès que le chargeur de catalogue et le mode A/B sont câblés.
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
     await page.goto("/");
     await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+
+    await page.getByTestId("catalog-file-input").setInputFiles(BURBRIDGE_PATH);
+    await expect(page.getByTestId("catalog-status")).toContainText("7236");
+
+    // La projection 3D est désactivée sur espace plat puis activée dès que Ω_k != 0.
+    const proj3dSelect = page.getByTestId("projection-3d-select");
+    await expect(proj3dSelect).toBeDisabled();
+    await expect(page.getByTestId("projection-3d-flat-hint")).toBeVisible();
+
+    await page.getByTestId("param-input-A-Ok0").fill("-0.4");
+    await page.getByTestId("param-input-A-Ok0").dispatchEvent("change");
+    await expect(proj3dSelect).toBeEnabled();
+    await proj3dSelect.selectOption("stereographic");
+
+    // Cône isotrope & mode A/B.
+    await page.getByTestId("isotropic-toggle").check();
+    await expect(page.getByTestId("iso-params")).toBeVisible();
+
+    await page.getByTestId("ab-toggle").check();
+    await expect(page.getByTestId("model-select-B")).toBeVisible();
+    await expect(page.getByTestId("ab-mean-diff")).toContainText("%");
+    await expect(page.getByTestId("ab-max-diff")).toContainText("%");
+
+    // Bascule vers les 6 projections et sélection par hypercube 4D.
+    await page.getByTestId("view-mode-select").selectOption("six");
+    await expect(page.getByTestId("six-views")).toBeVisible();
+    const firstCanvas = page.getByTestId("six-views").locator("canvas").first();
+    await expect(firstCanvas).toBeVisible();
+
+    await page.getByTestId("selection-mode-toggle").check();
+    const box = await firstCanvas.boundingBox();
+    expect(box).not.toBeNull();
+    if (box) {
+      await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.25);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.75);
+      await page.mouse.up();
+    }
+    await expect(page.getByTestId("selection-count")).toContainText("/ 7236");
+    await page.getByTestId("selection-clear-btn").click();
+    await expect(page.getByTestId("selection-clear-btn")).toBeDisabled();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("affiche toutes les courbes de diagnostic et applique le Sandbox au slot B sans écraser A", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+
+    // Fenêtre Diagnostics : distance, temps de regard, a(t) et 1/sqrt(P(a)).
+    await page.getByTestId("diagnostics-toggle").click();
+    await expect(page.getByTestId("diagnostics-window")).toBeVisible();
+    const kindSelect = page.getByTestId("diagnostics-kind-select");
+    for (const kind of ["distance", "lookback", "scale_factor", "integrand"]) {
+      await kindSelect.selectOption(kind);
+      await expect(page.getByTestId("diagnostics-status")).toHaveText("");
+    }
+    await page.getByTestId("diagnostics-toggle").click();
+    await expect(page.getByTestId("diagnostics-window")).toBeHidden();
+
+    // Fenêtre Sandbox : application sur le slot B en préservant le modèle A.
+    await page.getByTestId("sandbox-toggle").click();
+    await expect(page.getByTestId("sandbox-window")).toBeVisible();
+    await page.getByTestId("sandbox-target-slot").selectOption("B");
+    await page.getByTestId("sandbox-apply").click();
+
+    await expect(page.getByTestId("ab-toggle")).toBeChecked();
+    await expect(page.getByTestId("model-select-A")).toHaveValue("flrw_lcdm");
+    await expect(page.getByTestId("model-select-B")).toHaveValue("sandbox_custom_b");
+
+    expect(pageErrors).toEqual([]);
   });
 });

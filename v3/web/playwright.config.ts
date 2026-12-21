@@ -1,4 +1,15 @@
-import { defineConfig, devices } from "@playwright/test";
+import { existsSync } from "node:fs";
+import { chromium, defineConfig, devices } from "@playwright/test";
+
+function resolveWindowsFallbackChannel(): string | undefined {
+  if (process.env.PLAYWRIGHT_CHANNEL) {
+    return process.env.PLAYWRIGHT_CHANNEL;
+  }
+  if (process.platform === "win32" && !existsSync(chromium.executablePath())) {
+    return "msedge";
+  }
+  return undefined;
+}
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -13,7 +24,10 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
-      use: { ...devices["Desktop Chrome"] },
+      use: {
+        ...devices["Desktop Chrome"],
+        channel: resolveWindowsFallbackChannel(),
+      },
     },
   ],
   webServer: {

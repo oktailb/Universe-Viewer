@@ -621,7 +621,14 @@ fn session_loads_tsv_and_json_catalogs() {
 
     let html_tbl = "<table><tr><th>id</th><th>ra</th><th>dec</th><th>z</th></tr><tr><td>H1</td><td>15.0</td><td>-2.0</td><td>0.95</td></tr></table>";
     assert_eq!(session.load_catalog_key(html_tbl, "html").unwrap(), 1);
+    assert_eq!(
+        session
+            .append_catalog_key("ra,dec,z\n30.0,5.0,1.45\n", "csv")
+            .unwrap(),
+        2
+    );
     assert!((session.object_info_key(0).unwrap().redshift - 0.95).abs() < 1e-9);
+    assert!((session.object_info_key(1).unwrap().redshift - 1.45).abs() < 1e-9);
 }
 
 #[test]

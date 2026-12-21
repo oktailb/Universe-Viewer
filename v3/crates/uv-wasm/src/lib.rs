@@ -594,11 +594,28 @@ impl UniverseSession {
         count
     }
 
+    fn merge_catalog(&mut self, mut incoming: Catalog) -> usize {
+        if let Some(existing) = self.catalog.as_mut() {
+            existing.objects.append(&mut incoming.objects);
+            let total = existing.objects.len();
+            self.invalidate_all_caches();
+            return total;
+        }
+        self.store_catalog(incoming)
+    }
+
     /// Parses and stores a catalog in session memory (native-testable core).
     pub fn load_catalog_key(&mut self, raw: &str, format: &str) -> Result<usize, &'static str> {
         let fmt = parse_format_key(format)?;
         let catalog = parse_catalog(raw, fmt).map_err(|err| err.i18n_key())?;
         Ok(self.store_catalog(catalog))
+    }
+
+    /// Parses a catalog chunk and appends its objects to the session catalog (native-testable core).
+    pub fn append_catalog_key(&mut self, raw: &str, format: &str) -> Result<usize, &'static str> {
+        let fmt = parse_format_key(format)?;
+        let catalog = parse_catalog(raw, fmt).map_err(|err| err.i18n_key())?;
+        Ok(self.merge_catalog(catalog))
     }
 
     /// Parses and stores a binary or text catalog buffer in session memory (native-testable core).
@@ -1184,12 +1201,19 @@ impl UniverseSession {
             .map_err(JsValue::from_str)
     }
 
-    /// Loads a raw catalog (`"ascii_legacy"`, `"csv"`, `"tsv"`, `"json"`, or `"votable_xml"`)
+    /// Loads a raw catalog (`"ascii_legacy"`, `"csv"`, `"tsv"`, `"json"`, `"html"`, or `"votable_xml"`)
     /// into WASM memory.
     pub fn load_catalog(&mut self, raw: &str, format: &str) -> Result<usize, JsValue> {
         let fmt = parse_format_key(format).map_err(|k| key_error_to_js(k, format))?;
         let catalog = parse_catalog(raw, fmt).map_err(catalog_error_to_js)?;
         Ok(self.store_catalog(catalog))
+    }
+
+    /// Parses a catalog slice and appends its objects to the active session catalog.
+    pub fn append_catalog(&mut self, raw: &str, format: &str) -> Result<usize, JsValue> {
+        let fmt = parse_format_key(format).map_err(|k| key_error_to_js(k, format))?;
+        let catalog = parse_catalog(raw, fmt).map_err(catalog_error_to_js)?;
+        Ok(self.merge_catalog(catalog))
     }
 
     /// Loads a binary or text catalog buffer (`"fits"`, `"votable_xml"`, `"csv"`, etc.) into WASM memory.

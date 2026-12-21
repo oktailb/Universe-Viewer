@@ -43,6 +43,12 @@ import {
 import { bringFloatingWindowToFront, createFloatingTitleBar } from "./ui/floatingWindow.js";
 import { mountOnlineCatalogWindow } from "./ui/onlineCatalogWindow.js";
 import { mountSandboxWindow } from "./ui/sandboxWindow.js";
+import {
+  compressCatalogCsv,
+  loadCachedCatalog,
+  saveCachedCatalog,
+  triggerBlobDownload,
+} from "./catalogStorage.js";
 
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -73,6 +79,7 @@ interface WasmSessionHandle {
   set_model_parameter(slot: string, paramId: string, value: number): void;
   load_catalog(raw: string, format: string): number;
   append_catalog(raw: string, format: string): number;
+  export_catalog_csv(mask: Uint8Array): string;
   load_catalog_bytes(bytes: Uint8Array, format: string): number;
   set_sandbox_model(
     slot: string,
@@ -225,6 +232,16 @@ export function formatErrorMessage(err: unknown): string {
     return t(err.message);
   }
   return t(String(err));
+}
+
+async function decompressGzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream !== "function") {
+    throw new Error("error.catalog.gzip_unsupported");
+  }
+  const copy = new Uint8Array(compressed.byteLength);
+  copy.set(compressed);
+  const stream = new Blob([copy.buffer]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
 /** Reads a catalog `File` into raw bytes, transparently decompressing `.gz` files in-browser. */
@@ -736,6 +753,50 @@ export async function bootstrap(): Promise<void> {
         bringFloatingWindowToFront(onlineWindowEl);
       }
     },
+    onExportCatalog: () => {
+      if (!session || session.object_count() === 0) {
+        return;
+      }
+      const csv = session.export_catalog_csv(new Uint8Array(0));
+      const count = session.object_count();
+      void compressCatalogCsv(csv)
+        .then(({ bytes, compressed }) => {
+          const filename = compressed
+            ? `universe_catalog_${count}.csv.gz`
+            : `universe_catalog_${count}.csv`;
+          triggerBlobDownload(
+            bytes,
+            filename,
+            compressed ? "application/gzip" : "text/csv;charset=utf-8",
+          );
+        })
+        .catch((err) => {
+          statusEl.textContent = formatErrorMessage(err);
+          statusEl.dataset.state = "error";
+        });
+    },
+    onRestoreCache: () => {
+      if (!session || !ui) {
+        return;
+      }
+      void loadCachedCatalog()
+        .then(async (entry) => {
+          if (!entry || !session) {
+            return;
+          }
+          const bytes = entry.filename.endsWith(".gz")
+            ? await decompressGzipBytes(entry.bytes)
+            : entry.bytes;
+          const count = session.load_catalog_bytes(bytes, entry.format);
+          markCatalogLoaded();
+          statusEl.textContent = t("ui.catalog.cache_restored", { count });
+          statusEl.dataset.state = "ready";
+        })
+        .catch((err) => {
+          statusEl.textContent = formatErrorMessage(err);
+          statusEl.dataset.state = "error";
+        });
+    },
     onModelChange: (slot: ModelSlot, modelId: string) => {
       if (!session) {
         return;
@@ -1155,6 +1216,25 @@ export async function bootstrap(): Promise<void> {
           markCatalogLoaded();
           return count;
         },
+        onPersistCache: async (sourceId) => {
+          if (!session || !ui || session.object_count() === 0) {
+            return;
+          }
+          const csv = session.export_catalog_csv(new Uint8Array(0));
+          const { bytes, compressed } = await compressCatalogCsv(csv);
+          const count = session.object_count();
+          const filename = compressed ? `${sourceId}_${count}.csv.gz` : `${sourceId}_${count}.csv`;
+          const ok = await saveCachedCatalog({
+            filename,
+            format: FORMAT_CSV,
+            bytes,
+            objectCount: count,
+            savedAtIso: new Date().toISOString(),
+          });
+          if (ok) {
+            ui.setCachedCatalogInfo(count);
+          }
+        },
       },
     );
   }
@@ -1186,6 +1266,13 @@ export async function bootstrap(): Promise<void> {
     syncCurvatureBadge();
     diagnosticsWindow.refresh();
     scheduleRefresh();
+    void loadCachedCatalog()
+      .then((cached) => {
+        ui?.setCachedCatalogInfo(cached ? cached.objectCount : null);
+      })
+      .catch(() => {
+        // Ignore IndexedDB unavailability in private/restricted browsers.
+      });
   } catch (err) {
     statusEl.textContent = t("ui.wasm.status.error", { detail: String(err) });
     statusEl.dataset.state = "error";

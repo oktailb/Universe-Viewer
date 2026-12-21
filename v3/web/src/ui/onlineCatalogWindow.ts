@@ -20,6 +20,7 @@ import { createFloatingTitleBar } from "./floatingWindow.js";
 
 export interface OnlineCatalogCallbacks {
   onLoadCsvSlice: (csv: string, isFirstSlice: boolean) => number;
+  onPersistCache?: (sourceId: OnlineSourceId) => Promise<void>;
 }
 
 /** Mounts interactive chunked query controls, server tuning settings, and progress bar. */
@@ -238,10 +239,25 @@ export function mountOnlineCatalogWindow(
       },
       controller.signal,
     )
-      .then((result) => {
+      .then(async (result) => {
+        if (result.loadedObjects > 0 && callbacks.onPersistCache) {
+          try {
+            await callbacks.onPersistCache(params.source);
+          } catch {
+            // Non-fatal if IndexedDB quota is exceeded or blocked in private browsing.
+          }
+        }
         if (result.cancelled) {
           status.dataset.state = "ready";
           status.textContent = t("ui.online.cancelled", { count: result.loadedObjects });
+          return;
+        }
+        if (result.partialErrorKey) {
+          status.dataset.state = "error";
+          status.textContent = t("ui.online.partial_saved", {
+            count: result.loadedObjects,
+            detail: t(result.partialErrorKey, result.partialErrorParams),
+          });
           return;
         }
         const meta = ONLINE_CATALOG_SOURCES.find((s) => s.id === params.source);

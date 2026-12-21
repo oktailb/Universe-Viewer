@@ -94,6 +94,8 @@ export interface GeodesicMeasurementDto {
 export interface UiCallbacks {
   onCatalogFileSelected: (file: File) => void;
   onOpenOnlineCatalog: () => void;
+  onExportCatalog: () => void;
+  onRestoreCache: () => void;
   onModelChange: (slot: ModelSlot, modelId: string) => void;
   onParameterChange: (slot: ModelSlot, paramId: string, value: number) => void;
   onMorphChange: (alpha: number) => void;
@@ -132,6 +134,7 @@ export interface UniverseUiController {
   setSelectionSummary(summary: SelectionSummaryDto | null): void;
   setFrameAngles(frame: ObserverFrameDeg): void;
   setCatalogCount(count: number): void;
+  setCachedCatalogInfo(count: number | null): void;
   setComparisonReport(report: ComparisonReportDto | null): void;
   applyFrameDelta(
     dRaDeg: number,
@@ -179,6 +182,8 @@ export class DomUniverseUiController implements UniverseUiController {
   private morphOptionEl: HTMLOptionElement | null = null;
   private morphInputEl: HTMLInputElement | null = null;
   private catalogStatus: HTMLElement | null = null;
+  private exportCatalogBtn: HTMLButtonElement | null = null;
+  private restoreCacheBtn: HTMLButtonElement | null = null;
   private meanDiffEl: HTMLElement | null = null;
   private maxDiffEl: HTMLElement | null = null;
   private curvatureEl: HTMLElement | null = null;
@@ -244,13 +249,36 @@ export class DomUniverseUiController implements UniverseUiController {
     onlineBtn.addEventListener("click", () => {
       this.callbacks.onOpenOnlineCatalog();
     });
+    const ioRow = document.createElement("div");
+    ioRow.className = "catalog-io-actions";
+    const exportBtn = document.createElement("button");
+    exportBtn.type = "button";
+    exportBtn.className = "header-btn";
+    exportBtn.dataset.testid = "catalog-export-btn";
+    exportBtn.textContent = t("ui.catalog.export");
+    exportBtn.disabled = true;
+    exportBtn.addEventListener("click", () => {
+      this.callbacks.onExportCatalog();
+    });
+    const restoreBtn = document.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.className = "header-btn";
+    restoreBtn.dataset.testid = "catalog-cache-restore-btn";
+    restoreBtn.hidden = true;
+    restoreBtn.addEventListener("click", () => {
+      this.callbacks.onRestoreCache();
+    });
+    ioRow.append(exportBtn, restoreBtn);
+    this.exportCatalogBtn = exportBtn;
+    this.restoreCacheBtn = restoreBtn;
+
     this.catalogStatus = document.createElement("p");
     this.catalogStatus.dataset.testid = "catalog-status";
     this.catalogStatus.textContent = t("ui.catalog.empty");
     this.curvatureEl = document.createElement("p");
     this.curvatureEl.className = "curvature-badge";
     this.curvatureEl.dataset.testid = "curvature-badge";
-    fileGroup.append(fileLabel, fileInput, dropHint, onlineBtn, this.catalogStatus, this.curvatureEl);
+    fileGroup.append(fileLabel, fileInput, dropHint, onlineBtn, ioRow, this.catalogStatus, this.curvatureEl);
 
     const tabBar = document.createElement("div");
     tabBar.className = "controls-tabs";
@@ -1051,11 +1079,26 @@ export class DomUniverseUiController implements UniverseUiController {
   }
 
   setCatalogCount(count: number): void {
+    if (this.exportCatalogBtn) {
+      this.exportCatalogBtn.disabled = count === 0;
+    }
     if (!this.catalogStatus) {
       return;
     }
     this.catalogStatus.textContent =
       count > 0 ? t("ui.catalog.loaded", { count }) : t("ui.catalog.empty");
+  }
+
+  setCachedCatalogInfo(count: number | null): void {
+    if (!this.restoreCacheBtn) {
+      return;
+    }
+    if (count === null || count <= 0) {
+      this.restoreCacheBtn.hidden = true;
+      return;
+    }
+    this.restoreCacheBtn.textContent = t("ui.catalog.cache_restore", { count });
+    this.restoreCacheBtn.hidden = false;
   }
 
   setComparisonReport(report: ComparisonReportDto | null): void {

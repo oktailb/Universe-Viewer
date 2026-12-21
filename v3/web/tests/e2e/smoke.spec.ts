@@ -258,6 +258,11 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     let sliceHits = 0;
     await page.route("https://skyserver.sdss.org/**", async (route) => {
       sliceHits += 1;
+      // Simulate a transient 503 on slice 2's first attempt before succeeding.
+      if (sliceHits === 2) {
+        await route.fulfill({ status: 503, body: "Service Unavailable" });
+        return;
+      }
       await route.fulfill({
         status: 200,
         contentType: "text/csv; charset=utf-8",
@@ -279,7 +284,22 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("online-progress")).toBeVisible();
     await expect(page.getByTestId("online-status")).toContainText("2 tranche");
     await expect(page.getByTestId("catalog-status")).toContainText("4");
-    expect(sliceHits).toBe(2);
+    expect(sliceHits).toBe(3);
+
+    // Export local .csv.gz and verify IndexedDB cache persistence across full page reload.
+    const downloadPromise = page.waitForEvent("download");
+    await page.getByTestId("catalog-export-btn").click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/\.csv(\.gz)?$/);
+
+    await page.reload();
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+    const cacheRestoreBtn = page.getByTestId("catalog-cache-restore-btn");
+    await expect(cacheRestoreBtn).toBeVisible();
+    await expect(cacheRestoreBtn).toContainText("4");
+    await cacheRestoreBtn.click();
+    await expect(page.getByTestId("catalog-status")).toContainText("4");
+
     expect(pageErrors).toEqual([]);
   });
 

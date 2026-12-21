@@ -685,6 +685,16 @@ input[type="range"] {
   text-align: center;
 }
 
+.catalog-io-actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.catalog-io-actions .header-btn {
+  flex: 1;
+}
+
 .online-catalog-window {
   width: 380px;
   left: 22rem;

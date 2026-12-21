@@ -603,6 +603,21 @@ fn session_loads_tsv_and_json_catalogs() {
     let count_fits = session.load_catalog_bytes_key(&fits, "fits").unwrap();
     assert_eq!(count_fits, 1);
     assert!((session.object_info_key(0).unwrap().ra_deg - 45.0).abs() < 1e-9);
+
+    // Regression: legacy VOTable XML containing raw ISO-8859-1 flag bytes (like Burbridge.xml line 59).
+    let mut latin1_votable = Vec::new();
+    latin1_votable.extend_from_slice(
+        br#"<VOTABLE><RESOURCE><TABLE><FIELD name="_RAJ2000" ucd="POS_EQ_RA_MAIN" datatype="float"/><FIELD name="_DEJ2000" ucd="POS_EQ_DEC_MAIN" datatype="float"/><FIELD name="z" ucd="REDSHIFT_HC" datatype="float"/><DATA><TABLEDATA><TR><TD>000,0041"#,
+    );
+    latin1_votable.extend_from_slice(&[0xF0, 0xDE]);
+    latin1_votable.extend_from_slice(br#"</TD><TD>-0,7444</TD><TD>2,110</TD></TR></TABLEDATA></DATA></TABLE></RESOURCE></VOTABLE>"#);
+    assert_eq!(
+        session
+            .load_catalog_bytes_key(&latin1_votable, "votable_xml")
+            .unwrap(),
+        1
+    );
+    assert!((session.object_info_key(0).unwrap().redshift - 2.11).abs() < 1e-9);
 }
 
 #[test]

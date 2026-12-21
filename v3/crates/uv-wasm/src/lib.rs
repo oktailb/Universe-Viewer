@@ -4,11 +4,14 @@
 //! `v3/config/i18n/` rather than hardcoded user-facing prose.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use wasm_bindgen::prelude::*;
 
 use serde::Serialize;
-use uv_core::catalog::{Catalog, CatalogFormat, CatalogObject, parse_catalog, parse_fits_bytes};
+use uv_core::catalog::{
+    Catalog, CatalogError, CatalogFormat, CatalogObject, parse_catalog, parse_fits_bytes,
+};
 use uv_core::config::{CustomModelConfig, NumericsConfig};
 use uv_core::diagnostics::{
     ComparisonReport, CorrelationReport, Curve2D, OmegaPlaneCurves, RedshiftHistogram,
@@ -148,6 +151,34 @@ fn parse_format_key(format: &str) -> Result<CatalogFormat, &'static str> {
         FORMAT_JSON => Ok(CatalogFormat::Json),
         _ => Err(ERR_UNKNOWN_FORMAT),
     }
+}
+
+/// Structured error DTO forwarded to JS when `i18n_params` are available.
+#[derive(Serialize)]
+struct WasmI18nErrorDto {
+    key: &'static str,
+    params: BTreeMap<&'static str, String>,
+}
+
+fn serialize_wasm_error(dto: &WasmI18nErrorDto) -> JsValue {
+    let serializer = serde_wasm_bindgen::Serializer::json_compatible();
+    dto.serialize(&serializer)
+        .unwrap_or_else(|_| JsValue::from_str(dto.key))
+}
+
+fn catalog_error_to_js(err: CatalogError) -> JsValue {
+    let key = err.i18n_key();
+    let params: BTreeMap<&'static str, String> = err.i18n_params().into_iter().collect();
+    serialize_wasm_error(&WasmI18nErrorDto { key, params })
+}
+
+fn key_error_to_js(key: &'static str, format: &str) -> JsValue {
+    if key == ERR_UNKNOWN_FORMAT {
+        let mut params = BTreeMap::new();
+        params.insert("format", format.to_string());
+        return serialize_wasm_error(&WasmI18nErrorDto { key, params });
+    }
+    JsValue::from_str(key)
 }
 
 /// Parses a 3D projection mode token passed from JavaScript.
@@ -553,17 +584,24 @@ impl UniverseSession {
         Ok(())
     }
 
+    fn store_catalog(&mut self, catalog: Catalog) -> usize {
+        let count = catalog.objects.len();
+        self.catalog = Some(catalog);
+        self.invalidate_all_caches();
+        count
+    }
+
     /// Parses and stores a catalog in session memory (native-testable core).
     pub fn load_catalog_key(&mut self, raw: &str, format: &str) -> Result<usize, &'static str> {
         let fmt = parse_format_key(format)?;
         let catalog = parse_catalog(raw, fmt).map_err(|err| err.i18n_key())?;
-        let count = catalog.objects.len();
-        self.catalog = Some(catalog);
-        self.invalidate_all_caches();
-        Ok(count)
+        Ok(self.store_catalog(catalog))
     }
 
-    /// Parses and stores a binary or UTF-8 catalog buffer in session memory (native-testable core).
+    /// Parses and stores a binary or text catalog buffer in session memory (native-testable core).
+    ///
+    /// Non-FITS text inputs use lossy UTF-8 decoding so legacy ISO-8859-1 astronomical tables
+    /// (such as VizieR VOTables containing Latin-1 flag bytes) load cleanly like `File.text()`.
     pub fn load_catalog_bytes_key(
         &mut self,
         bytes: &[u8],
@@ -571,13 +609,10 @@ impl UniverseSession {
     ) -> Result<usize, &'static str> {
         if format.trim().eq_ignore_ascii_case(FORMAT_FITS) {
             let catalog = parse_fits_bytes(bytes).map_err(|err| err.i18n_key())?;
-            let count = catalog.objects.len();
-            self.catalog = Some(catalog);
-            self.invalidate_all_caches();
-            return Ok(count);
+            return Ok(self.store_catalog(catalog));
         }
-        let raw = std::str::from_utf8(bytes).map_err(|_| "error.catalog.invalid_format")?;
-        self.load_catalog_key(raw, format)
+        let raw = String::from_utf8_lossy(bytes);
+        self.load_catalog_key(&raw, format)
     }
 
     /// Computes flat `[x, y, z, ...]` positions (Mpc, `f32`) for GPU upload (native-testable core).
@@ -1149,14 +1184,19 @@ impl UniverseSession {
     /// Loads a raw catalog (`"ascii_legacy"`, `"csv"`, `"tsv"`, `"json"`, or `"votable_xml"`)
     /// into WASM memory.
     pub fn load_catalog(&mut self, raw: &str, format: &str) -> Result<usize, JsValue> {
-        self.load_catalog_key(raw, format)
-            .map_err(JsValue::from_str)
+        let fmt = parse_format_key(format).map_err(|k| key_error_to_js(k, format))?;
+        let catalog = parse_catalog(raw, fmt).map_err(catalog_error_to_js)?;
+        Ok(self.store_catalog(catalog))
     }
 
-    /// Loads a binary catalog buffer (`"fits"` or UTF-8 text formats) into WASM memory.
+    /// Loads a binary or text catalog buffer (`"fits"`, `"votable_xml"`, `"csv"`, etc.) into WASM memory.
     pub fn load_catalog_bytes(&mut self, bytes: &[u8], format: &str) -> Result<usize, JsValue> {
-        self.load_catalog_bytes_key(bytes, format)
-            .map_err(JsValue::from_str)
+        if format.trim().eq_ignore_ascii_case(FORMAT_FITS) {
+            let catalog = parse_fits_bytes(bytes).map_err(catalog_error_to_js)?;
+            return Ok(self.store_catalog(catalog));
+        }
+        let raw = String::from_utf8_lossy(bytes);
+        self.load_catalog(&raw, format)
     }
 
     /// Compiles and binds a live Sandbox equation model (`"sandbox_custom"`) to `slot`.

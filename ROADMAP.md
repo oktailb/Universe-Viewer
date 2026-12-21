@@ -61,7 +61,7 @@ v3/
 - [x] Mise en place de l’arborescence `v3/` (workspace Cargo `uv-core` + `uv-wasm`, squelette `web/` Vite/TS, squelette `validation/`).
 - [x] Externalisation de la configuration runtime et des constantes SI/IAU (`v3/config/constants.json`, `numerics.json`, `models/flrw_planck18.json`, `i18n/fr.json`) avec validation JSON.
 - [x] Validation locale Rust complète (`cargo fmt`, `clippy -D warnings`, `cargo test --workspace` : 27/27 tests actifs, `cargo check -p uv-wasm --target wasm32-unknown-unknown`).
-- [x] Vérification de la chaîne Web/WASM locale (`wasm-pack build`, `npm run typecheck`, `test:unit`, `vite build`). Reste à exécuter Playwright E2E (téléchargement Chromium bloqué par `ECONNRESET` sur le CDN Playwright).
+- [x] Vérification de la chaîne Web/WASM locale (`wasm-pack build`, `npm run typecheck`, `test:unit`, `vite build`, et Playwright E2E activé avec repli Edge local sous Windows / Chromium en CI).
 
 ### Phase 1 — Moteur `uv-core` : socle FLRW & parité scientifique V1 *(en cours)*
 - [x] Types de base : `Vec4`, `MetricSignature`, `CatalogObject`, `Catalog`, `ParameterSpec`.
@@ -71,7 +71,7 @@ v3/
 - [x] Modèle **FLRW courbe ($\Lambda$CDM avec $\Omega_\Lambda, \Omega_m, \Omega_k, \Omega_r$ + extension $w_0 w_a$CDM)** :
   - [x] Distance comobile $d_C(z)$, $d_M(z)$, $d_L(z)$, $d_A(z)$, temps de regard en arrière $t_L(z)$, volume comobile total $V_C(z)$ (développement limité près de la platitude).
   - [x] Plongement 4D ($S^3, H^3, \mathbb{R}^3$), repère mobile $(\alpha, \delta, \beta)$, 6 projections 2D, sélection par hypercube 4D et distance géodésique entre 2 objets.
-  - [x] Courbes de diagnostic et plan $(\Omega_m, \Omega_\Lambda)$ : `compute_distance_curve`, `compute_lookback_curve`, `compare_models_ab`, et frontières exactes `compute_omega_plane_curves` (platitude, $q_0 = 0$, rebond/sans Big Bang, recontraction). Restent : $a(t)$, $1/\sqrt{P(a)}$ et courbes iso-âges.
+  - [x] Courbes de diagnostic et plan $(\Omega_m, \Omega_\Lambda)$ : `compute_distance_curve`, `compute_lookback_curve`, `compute_scale_factor_curve` ($a(t)$), `compute_integrand_curve` ($1/\sqrt{P(a)}$), `compute_iso_age_curve`, `compare_models_ab`, et frontières exactes `compute_omega_plane_curves` (platitude, $q_0 = 0$, rebond/sans Big Bang, recontraction).
   - [x] Générateur isotrope rigoureux sur $S^2$ (base orthonormée 3D exacte, sans singularité polaire, reproductible par graine, configuration runtime).
 - [x] Parseurs de catalogues : ASCII historique (`Burbridge-p.txt` / virgules locales, 7 236 quasars), CSV (`,`/`;`, conversion deg→rad), **VOTable (XML)** conforme IVOA (`Burbridge.xml`, 7 237 entrées avec suffixes VizieR gérés).
 - [x] Suite de validation croisée Python (`validation/`) contre `astropy.cosmology` : `tests/fixtures/astropy_reference.json` généré (Astropy 8.0.3, 5 cas dont `flat_lcdm_planck18_like`, `open`, `closed` et `curved_w0wa_cdm`), `flrw_matches_astropy_reference_within_1e_8` vert (`1e-8`).
@@ -94,9 +94,9 @@ v3/
 ### Phase 3 — Pont WASM & Interface Web interactive (Mode A/B)
 - [x] Exposition `uv-wasm` : `UniverseSession` complet + bundle compilé via `wasm-pack` 0.15.1 (`uv_wasm_bg.wasm` : 257,8 Ko gzippé en dev).
 - [x] Socle rendu **WebGL2** (`WebGl2CosmographyRenderer` avec fallback Canvas 2D, caméra orbitale/zoom et morphing GPU continu A → B).
-- [ ] Vues cosmographiques complètes :
+- [x] Vues cosmographiques complètes :
   - [x] Les 6 projections 2D historiques (*Edge 1–3*, *Front 1–3*) calculées en Rust/WASM (`ProjectionBasis`), avec sliders `(α, δ, β)` verrouillables, rotation directe au glisser et **sélection par hypercube 4D** (boîte interactive, surbrillance simultanée, stats en $z$ et recentrage sur centroïde).
-  - [ ] Vue **3D interactive** (projection stéréographique / gnomonique de $S^3$ et $H^3$, rotation libre).
+  - [x] Vue **3D interactive** (projection orthogonale / stéréographique / gnomonique de $S^3$ et $H^3$, rotation libre et synchronisation `(α, δ, β)`).
 - [x] **Mode pédagogique A/B** :
   - [x] Split-screen synchronisé (même catalogue, même caméra, modèle A à gauche | modèle B à droite via `gl.scissor`).
   - [x] Curseur de **fondu d’opacité conservatif** A / B (sans déformation géométrique : A seul à `0`, les deux à 100 % à `0.5`, B seul à `1`) + métriques d’écart relatif moyen/max (`compare_ab`) + superposition du catalogue isotrope (modèle A).
@@ -119,8 +119,8 @@ v3/
 2. ~~**Implémenter `parse_catalog` (`uv-core::catalog`)**~~ *(fait — `AsciiLegacy`, `Csv`, `VoTableXml`, 6/6 tests verts)*
 3. ~~**Finaliser `TiredLightModel` et `ModelRegistry`**~~ *(fait — preset JSON externe, test analytique vert, 35/35 tests actifs, 0 ignoré)*
 4. ~~**Lancer la première campagne de mutation**~~ *(fait — 759 mutants testés, score passé de 74,4 % à 89,2 % mesurés avant l’ajout des dernières assertions `3-4-12` et fermeture `set_parameter` ; reste `catalog.rs` et `config.rs` à auditer)*
-5. ~~**Implémenter `uv-core::diagnostics` + tests TDD**~~ *(fait pour `compute_distance_curve`, `compute_lookback_curve`, `compare_models_ab` et `compute_omega_plane_curves` ; restent $a(t)$, $1/\sqrt{P(a)}$ et les courbes iso-âges)*
-6. ~~**Câbler le pont `uv-wasm` et la chaîne Web**~~ *(fait — `wasm-pack` 0.15.1, `WebGl2CosmographyRenderer`, `DomUniverseUiController`, mode simple par défaut + A/B optionnel, plan $(\Omega_m, \Omega_\Lambda)$ flottant, 6 projections + hypercube 4D ; reste à installer Chromium pour Playwright E2E)*
+5. ~~**Implémenter `uv-core::diagnostics` + tests TDD**~~ *(fait — `compute_distance_curve`, `compute_lookback_curve`, `compute_scale_factor_curve`, `compute_integrand_curve`, `compute_iso_age_curve`, `compare_models_ab` et `compute_omega_plane_curves`)*
+6. ~~**Câbler le pont `uv-wasm` et la chaîne Web**~~ *(fait — `wasm-pack`, `WebGl2CosmographyRenderer`, `DomUniverseUiController`, mode simple par défaut + A/B optionnel, plan $(\Omega_m, \Omega_\Lambda)$ et diagnostics flottants, 6 projections + hypercube 4D, Playwright E2E activé)*
 
 ---
 

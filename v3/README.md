@@ -43,22 +43,28 @@ Voir la feuille de route complète dans [../ROADMAP.md](../ROADMAP.md) et les r�
 ## Démarrage rapide (Windows PowerShell, depuis `v3/`)
 
 ```powershell
-# 1. Vérification complète Rust (fmt + clippy + tests actifs)
+# 1. Vérification complète Rust (fmt + clippy + tests actifs + wasm32)
 .\scripts\uv.ps1 check
 
 # 2. Exécuter les tests TDD encore marqués #[ignore] (ou retirer #[ignore] au fil du code)
 .\scripts\uv.ps1 test -Ignored
 
-# 3. Générer les fixtures de référence numériques Astropy (crée un venv isolé dans validation/.venv)
+# 3. Lancer la campagne de tests de mutation (cargo-mutants)
+.\scripts\uv.ps1 mutants
+
+# 4. Générer les fixtures de référence numériques Astropy (crée un venv isolé dans validation/.venv)
 .\scripts\uv.ps1 astropy
 
-# 4. Lancer l'application Web en local (recompile uv-wasm si wasm-pack est installé)
+# 5. Compiler uv-wasm (dev ou -Release)
+.\scripts\uv.ps1 wasm
+
+# 6. Lancer l'application Web en local (recompile uv-wasm si wasm-pack est installé)
 .\scripts\uv.ps1 dev
 
-# 5. Lancer les tests frontend + fonctionnels E2E dans Chromium
+# 7. Lancer les tests frontend + fonctionnels E2E (Chromium en CI, repli Edge sous Windows)
 .\scripts\uv.ps1 e2e
 
-# 6. Construire une archive de release publiable (v3/dist/universe-viewer-v3-web.zip)
+# 8. Construire une archive de release publiable (v3/dist/universe-viewer-v3-web.zip)
 .\scripts\uv.ps1 release
 ```
 

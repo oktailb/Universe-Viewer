@@ -505,3 +505,30 @@ fn session_measures_geodesic_distance_and_object_info() {
     assert!(closed_a.distance_b_mpc.is_none());
     assert!(closed_a.distance_a_mpc > 0.0);
 }
+
+#[test]
+fn session_computes_redshift_histogram_for_catalog_and_mask() {
+    let mut session = UniverseSession::new();
+    session
+        .load_catalog_key(
+            "ra_deg,dec_deg,z\n0,0,0.3\n10,0,0.6\n20,0,1.2\n30,0,1.8\n",
+            "csv",
+        )
+        .unwrap();
+
+    let full = session
+        .compute_redshift_histogram_key(&[], 4, true)
+        .unwrap();
+    assert_eq!(full.total_count, 4);
+    assert_eq!(full.bins.len(), 4);
+    assert!(full.bins[0].expected_a.is_some());
+    assert!(full.bins[0].expected_b.is_some());
+
+    let masked = session
+        .compute_redshift_histogram_key(&[0, 1, 1, 0], 2, false)
+        .unwrap();
+    assert_eq!(masked.total_count, 2);
+    assert!((masked.z_min - 0.6).abs() < 1e-12);
+    assert!((masked.z_max - 1.2).abs() < 1e-12);
+    assert!(masked.bins[0].expected_b.is_none());
+}

@@ -6,8 +6,8 @@ use serde::Deserialize;
 use uv_core::catalog::{Catalog, CatalogObject};
 use uv_core::diagnostics::{
     compare_models_ab, compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
-    compute_lookback_curve, compute_omega_plane_curves, compute_scale_factor_curve,
-    omega_lambda_bounce, omega_lambda_recollapse,
+    compute_lookback_curve, compute_omega_plane_curves, compute_redshift_histogram,
+    compute_scale_factor_curve, omega_lambda_bounce, omega_lambda_recollapse,
 };
 use uv_core::geometry::{MetricSignature, Vec4};
 use uv_core::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
@@ -361,5 +361,41 @@ fn integrand_scale_factor_and_iso_age_curves_match_analytical_identities() {
         (near_om03.y - 0.69).abs() < 0.05,
         "at Om~0.3, expected Ode~0.69 for 13.8 Gyr, got {}",
         near_om03.y
+    );
+}
+
+#[test]
+fn redshift_histogram_bins_objects_and_matches_isotropic_volume_conservation() {
+    let flrw = FlrwModel::new_planck18();
+    let tl = TiredLightModel::new();
+    let zs = [0.2, 0.4, 0.7, 1.1, 1.4, 1.9, 2.2];
+
+    let hist = compute_redshift_histogram(&flrw, Some(&tl), &zs, 5).unwrap();
+    assert_eq!(hist.total_count, zs.len());
+    assert_eq!(hist.bins.len(), 5);
+    assert!((hist.z_min - 0.2).abs() < 1e-12);
+    assert!((hist.z_max - 2.2).abs() < 1e-12);
+
+    let obs_sum: usize = hist.bins.iter().map(|b| b.observed_count).sum();
+    assert_eq!(obs_sum, zs.len());
+
+    let exp_a_sum: f64 = hist.bins.iter().map(|b| b.expected_a.unwrap()).sum();
+    let exp_b_sum: f64 = hist.bins.iter().map(|b| b.expected_b.unwrap()).sum();
+    rel_close(exp_a_sum, zs.len() as f64);
+    rel_close(exp_b_sum, zs.len() as f64);
+
+    // Flat/curved models differ in expected redshift distribution shapes.
+    assert!((hist.bins[0].expected_a.unwrap() - hist.bins[0].expected_b.unwrap()).abs() > 1e-3);
+
+    // Empty input & invalid bin counts.
+    let empty = compute_redshift_histogram(&flrw, None, &[], 5).unwrap();
+    assert_eq!(empty.total_count, 0);
+    assert!(empty.bins.is_empty());
+
+    assert_eq!(
+        compute_redshift_histogram(&flrw, None, &zs, 1)
+            .unwrap_err()
+            .i18n_key(),
+        "error.diagnostics.invalid_samples"
     );
 }

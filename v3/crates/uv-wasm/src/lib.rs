@@ -11,9 +11,10 @@ use serde::Serialize;
 use uv_core::catalog::{Catalog, CatalogFormat, parse_catalog};
 use uv_core::config::{CustomModelConfig, NumericsConfig};
 use uv_core::diagnostics::{
-    ComparisonReport, Curve2D, OmegaPlaneCurves, compute_distance_curve, compute_integrand_curve,
-    compute_iso_age_curve, compute_lookback_curve, compute_omega_plane_curves,
-    compute_scale_factor_curve, summarize_distance_comparison,
+    ComparisonReport, Curve2D, OmegaPlaneCurves, RedshiftHistogram, compute_distance_curve,
+    compute_integrand_curve, compute_iso_age_curve, compute_lookback_curve,
+    compute_omega_plane_curves, compute_redshift_histogram, compute_scale_factor_curve,
+    summarize_distance_comparison,
 };
 use uv_core::geometry::{
     Hypercube4D, MetricSignature, ObserverFrame, Projection3D, ProjectionBasis, Vec4, ViewKind,
@@ -979,6 +980,34 @@ impl UniverseSession {
             angular_separation_deg,
         })
     }
+
+    /// Computes the observed $N(z)$ redshift histogram and isotropic volume predictions
+    /// for slot A (and optionally slot B), filtered by `mask` when non-empty.
+    pub fn compute_redshift_histogram_key(
+        &self,
+        mask: &[u8],
+        bins: usize,
+        include_b: bool,
+    ) -> Result<RedshiftHistogram, &'static str> {
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        let redshifts: Vec<f64> = if mask.is_empty() {
+            catalog.objects.iter().map(|o| o.redshift).collect()
+        } else {
+            catalog
+                .objects
+                .iter()
+                .zip(mask.iter())
+                .filter_map(|(o, &flag)| if flag == 1 { Some(o.redshift) } else { None })
+                .collect()
+        };
+        let model_a = self.slot_model(SLOT_A)?;
+        let model_b = if include_b {
+            Some(self.slot_model(SLOT_B)?)
+        } else {
+            None
+        };
+        compute_redshift_histogram(model_a, model_b, &redshifts, bins).map_err(|err| err.i18n_key())
+    }
 }
 
 #[wasm_bindgen]
@@ -1351,6 +1380,19 @@ impl UniverseSession {
             .measure_geodesic_key(index_a, index_b, include_b)
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Computes the $N(z)$ redshift histogram and normalized isotropic predictions.
+    pub fn compute_redshift_histogram(
+        &self,
+        mask: &[u8],
+        bins: usize,
+        include_b: bool,
+    ) -> Result<JsValue, JsValue> {
+        let hist = self
+            .compute_redshift_histogram_key(mask, bins, include_b)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&hist).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 }
 

@@ -103,7 +103,7 @@ v3/
 - [x] Panneau de contrôle auto-généré depuis `ParameterSpec` (sliders + saisie numérique exacte + synchronisation de fermeture + badge géométrie) + diagramme interactif $(\Omega_m, \Omega_\Lambda)$ cliquable + **fenêtre flottante Sandbox complète** (géométrie/$\Omega_k$, `E(z)`/`d(z)`, surcharges `d_L`/`d_A`/`t_L`/`V_C`, plongement 4D libre, paramètres libres auto-générés, import/export JSON et 4 exemples prêts à tester) + import fichier catalogue (ASCII / CSV / VOTable) + i18n `v3/config/i18n/fr.json`.
 
 ### Phase 4 — Catalogues modernes, effets relativistes & écosystème
-- [ ] Connecteur **IVOA TAP** depuis le navigateur : chargement à la demande de sous-ensembles **VizieR, SDSS, DESI, Milliquas, Gaia QSOs** (plus import local FITS/VOTable/CSV par glisser-déposer).
+- [x] Import avancé & connecteur en ligne sans compte : chargement direct depuis **SDSS DR17** (CORS) et **Gaia DR3** (proxy dev Vite / TAP IVOA), plus import local FITS (`TABLE`/`BINTABLE`), VOTable, CSV/TSV, JSON/TAP et archives `.gz` par glisser-déposer (VizieR/DESI activables ultérieurement selon disponibilité CORS).
 - [ ] Effets physiques avancés (évoqués dès le `README.md` d’origine) :
   - **Lentilles gravitationnelles** (simulation pédagogique de déflexion / cisaillement et correction).
   - **Distorsions dans l’espace des redshifts** (*Fingers of God*, effet Kaiser).

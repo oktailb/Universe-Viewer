@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { activeLocale, t } from "../../src/i18n.js";
 import { formatErrorMessage, inferCatalogFormat } from "../../src/main.js";
-import { buildOnlineQuerySpec, DEFAULT_ONLINE_QUERY_PARAMS } from "../../src/onlineCatalogs.js";
+import {
+  buildOnlineQueryPlan,
+  buildOnlineQuerySpec,
+  DEFAULT_ONLINE_QUERY_PARAMS,
+} from "../../src/onlineCatalogs.js";
 import {
   computeCrossfadeAlphas,
   hexToRgb01,
@@ -161,6 +165,32 @@ describe("Frontend contracts", () => {
     expect(gaia.requiresDevProxy).toBe(true);
     expect(gaia.url).toContain("/api/tap-proxy/gaia");
     expect(gaia.sql).toContain("gaiadr3.qso_candidates");
+
+    const gaiaPlan = buildOnlineQueryPlan({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "gaia_qso",
+      radiusDeg: 180,
+      limit: 120_000,
+      sliceSize: 30_000,
+      sliceMode: "auto",
+    });
+    expect(gaiaPlan).toHaveLength(4);
+    expect(gaiaPlan[0].sql).toContain("q.source_id >=");
+    expect(gaiaPlan[3].sql).toContain("q.source_id BETWEEN");
+
+    const zPlan = buildOnlineQueryPlan({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "sdss_qso",
+      radiusDeg: 25,
+      zMin: 0.2,
+      zMax: 2.2,
+      limit: 10_000,
+      sliceSize: 2_500,
+      sliceMode: "redshift",
+    });
+    expect(zPlan).toHaveLength(4);
+    expect(zPlan[0].sql).toContain("z >= 0.20000 AND z < 0.70000");
+    expect(zPlan[3].sql).toContain("z BETWEEN 1.70000 AND 2.20000");
     expect(
       formatErrorMessage({ key: "error.catalog.invalid_format", params: { detail: "votable_xml" } }),
     ).toBe("Format de catalogue invalide : votable_xml");

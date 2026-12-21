@@ -1,5 +1,5 @@
 /**
- * Account-free online astronomical catalog query builders and TAP/SkyServer fetchers.
+ * Account-free online astronomical catalog query planners and chunked asynchronous fetchers.
  *
  * - **SDSS DR17 SkyServer** (`skyserver.sdss.org`): direct browser CORS (`*`), no account required.
  * - **ESA Gaia DR3 Archive** (`gea.esac.esa.int`): anonymous IVOA TAP endpoint routed via Vite dev
@@ -7,17 +7,34 @@
  */
 
 export type OnlineSourceId = "sdss_qso" | "sdss_galaxy" | "gaia_qso";
+export type SliceStrategy = "auto" | "sky" | "redshift";
 
 export interface OnlineSourceMeta {
   id: OnlineSourceId;
   labelKey: string;
   requiresDevProxy: boolean;
+  serverMaxSlice: number;
 }
 
 export const ONLINE_CATALOG_SOURCES: readonly OnlineSourceMeta[] = [
-  { id: "sdss_qso", labelKey: "ui.online.source.sdss_qso", requiresDevProxy: false },
-  { id: "sdss_galaxy", labelKey: "ui.online.source.sdss_galaxy", requiresDevProxy: false },
-  { id: "gaia_qso", labelKey: "ui.online.source.gaia_qso", requiresDevProxy: true },
+  {
+    id: "sdss_qso",
+    labelKey: "ui.online.source.sdss_qso",
+    requiresDevProxy: false,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "sdss_galaxy",
+    labelKey: "ui.online.source.sdss_galaxy",
+    requiresDevProxy: false,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "gaia_qso",
+    labelKey: "ui.online.source.gaia_qso",
+    requiresDevProxy: true,
+    serverMaxSlice: 50000,
+  },
 ];
 
 export interface OnlineQueryParams {
@@ -28,16 +45,32 @@ export interface OnlineQueryParams {
   zMin: number;
   zMax: number;
   limit: number;
+  sliceSize?: number;
+  delayMs?: number;
+  timeoutSec?: number;
+  sliceMode?: SliceStrategy;
 }
 
-export const DEFAULT_ONLINE_QUERY_PARAMS: OnlineQueryParams = {
+export const DEFAULT_SLICE_SIZE = 5000;
+export const DEFAULT_SLICE_DELAY_MS = 350;
+export const DEFAULT_SLICE_TIMEOUT_SEC = 25;
+export const MAX_TOTAL_LIMIT = 1_000_000;
+export const MAX_SLICE_SIZE = 50_000;
+export const MIN_SLICE_SIZE = 50;
+export const MAX_SLICES = 200;
+
+export const DEFAULT_ONLINE_QUERY_PARAMS: Required<OnlineQueryParams> = {
   source: "sdss_qso",
   raDeg: 180,
   decDeg: 0,
   radiusDeg: 30,
   zMin: 0.1,
   zMax: 3.5,
-  limit: 2000,
+  limit: 20000,
+  sliceSize: DEFAULT_SLICE_SIZE,
+  delayMs: DEFAULT_SLICE_DELAY_MS,
+  timeoutSec: DEFAULT_SLICE_TIMEOUT_SEC,
+  sliceMode: "auto",
 };
 
 export interface OnlineQuerySpec {
@@ -45,6 +78,23 @@ export interface OnlineQuerySpec {
   sql: string;
   format: "csv";
   requiresDevProxy: boolean;
+  sliceIndex: number;
+  totalSlices: number;
+}
+
+export interface ChunkProgressEvent {
+  sliceIndex: number;
+  totalSlices: number;
+  loadedObjects: number;
+  targetObjects: number;
+  phase: "fetching" | "waiting" | "done" | "cancelled";
+}
+
+export interface ChunkFetchResult {
+  loadedObjects: number;
+  slicesCompleted: number;
+  totalSlices: number;
+  cancelled: boolean;
 }
 
 export class OnlineCatalogError extends Error {
@@ -61,76 +111,185 @@ export class OnlineCatalogError extends Error {
 
 const SDSS_ENDPOINT = "https://skyserver.sdss.org/dr17/SkyServerWS/SearchTools/SqlSearch";
 const GAIA_PROXY_ENDPOINT = "/api/tap-proxy/gaia";
-const MAX_LIMIT = 20000;
 const FULL_SKY_RADIUS_DEG = 180;
 const ARCMIN_PER_DEG = 60;
+const MS_PER_SEC = 1000;
+const MAX_DELAY_MS = 10_000;
+const MIN_TIMEOUT_SEC = 5;
+const MAX_TIMEOUT_SEC = 120;
+// Upper inclusive bound of Gaia DR3 HEALPix-encoded 64-bit `source_id` space (12 base faces * 2^59).
+const GAIA_MAX_SOURCE_ID = 6_917_529_027_641_081_856n;
 
-/** Validates user query parameters and generates a normalized SQL/ADQL query URL. */
-export function buildOnlineQuerySpec(raw: OnlineQueryParams): OnlineQuerySpec {
-  const { source, raDeg, decDeg, radiusDeg, zMin, zMax, limit } = raw;
+function normalizeParams(raw: OnlineQueryParams): Required<OnlineQueryParams> {
+  const normalized: Required<OnlineQueryParams> = {
+    source: raw.source,
+    raDeg: raw.raDeg,
+    decDeg: raw.decDeg,
+    radiusDeg: raw.radiusDeg,
+    zMin: raw.zMin,
+    zMax: raw.zMax,
+    limit: raw.limit,
+    sliceSize: raw.sliceSize ?? DEFAULT_SLICE_SIZE,
+    delayMs: raw.delayMs ?? DEFAULT_SLICE_DELAY_MS,
+    timeoutSec: raw.timeoutSec ?? DEFAULT_SLICE_TIMEOUT_SEC,
+    sliceMode: raw.sliceMode ?? "auto",
+  };
   if (
-    !Number.isFinite(raDeg) ||
-    !Number.isFinite(decDeg) ||
-    !Number.isFinite(radiusDeg) ||
-    !Number.isFinite(zMin) ||
-    !Number.isFinite(zMax) ||
-    !Number.isFinite(limit) ||
-    decDeg < -90 ||
-    decDeg > 90 ||
-    radiusDeg <= 0 ||
-    radiusDeg > FULL_SKY_RADIUS_DEG ||
-    zMin < 0 ||
-    zMax <= zMin ||
-    limit < 1
+    !Number.isFinite(normalized.raDeg) ||
+    !Number.isFinite(normalized.decDeg) ||
+    !Number.isFinite(normalized.radiusDeg) ||
+    !Number.isFinite(normalized.zMin) ||
+    !Number.isFinite(normalized.zMax) ||
+    !Number.isFinite(normalized.limit) ||
+    !Number.isFinite(normalized.sliceSize) ||
+    !Number.isFinite(normalized.delayMs) ||
+    !Number.isFinite(normalized.timeoutSec) ||
+    normalized.decDeg < -90 ||
+    normalized.decDeg > 90 ||
+    normalized.radiusDeg <= 0 ||
+    normalized.radiusDeg > FULL_SKY_RADIUS_DEG ||
+    normalized.zMin < 0 ||
+    normalized.zMax <= normalized.zMin ||
+    normalized.limit < 1 ||
+    normalized.sliceSize < MIN_SLICE_SIZE ||
+    normalized.delayMs < 0 ||
+    normalized.timeoutSec < MIN_TIMEOUT_SEC
   ) {
     throw new OnlineCatalogError("error.online.invalid_params");
   }
+  const sourceMeta = ONLINE_CATALOG_SOURCES.find((s) => s.id === normalized.source);
+  const serverCap = sourceMeta?.serverMaxSlice ?? MAX_SLICE_SIZE;
+  normalized.limit = Math.min(MAX_TOTAL_LIMIT, Math.max(1, Math.round(normalized.limit)));
+  normalized.sliceSize = Math.min(serverCap, MAX_SLICE_SIZE, Math.max(MIN_SLICE_SIZE, Math.round(normalized.sliceSize)));
+  normalized.delayMs = Math.min(MAX_DELAY_MS, Math.max(0, Math.round(normalized.delayMs)));
+  normalized.timeoutSec = Math.min(MAX_TIMEOUT_SEC, Math.max(MIN_TIMEOUT_SEC, Math.round(normalized.timeoutSec)));
+  return normalized;
+}
 
-  const normRa = ((raDeg % 360) + 360) % 360;
-  const clampedLimit = Math.min(MAX_LIMIT, Math.max(1, Math.round(limit)));
+function resolveStrategy(params: Required<OnlineQueryParams>): Exclude<SliceStrategy, "auto"> {
+  if (params.sliceMode === "sky") {
+    return params.radiusDeg >= FULL_SKY_RADIUS_DEG ? "sky" : "redshift";
+  }
+  if (params.sliceMode === "redshift") {
+    return "redshift";
+  }
+  return params.radiusDeg >= FULL_SKY_RADIUS_DEG ? "sky" : "redshift";
+}
+
+function buildSingleSliceSpec(
+  params: Required<OnlineQueryParams>,
+  sliceIndex: number,
+  totalSlices: number,
+  topLimit: number,
+  strategy: Exclude<SliceStrategy, "auto">,
+): OnlineQuerySpec {
+  const normRa = ((params.raDeg % 360) + 360) % 360;
   const raStr = normRa.toFixed(5);
-  const decStr = decDeg.toFixed(5);
-  const zMinStr = zMin.toFixed(4);
-  const zMaxStr = zMax.toFixed(4);
+  const decStr = params.decDeg.toFixed(5);
+  const isFinal = sliceIndex === totalSlices - 1;
 
-  if (source === "sdss_qso" || source === "sdss_galaxy") {
-    const objClass = source === "sdss_qso" ? "QSO" : "GALAXY";
-    const radiusArcmin = (radiusDeg * ARCMIN_PER_DEG).toFixed(3);
+  let zLo = params.zMin;
+  let zHi = params.zMax;
+  let extraSql = "";
+  let useHalfOpenZ = false;
+
+  if (totalSlices > 1 && strategy === "redshift") {
+    const dz = (params.zMax - params.zMin) / totalSlices;
+    zLo = params.zMin + dz * sliceIndex;
+    zHi = isFinal ? params.zMax : params.zMin + dz * (sliceIndex + 1);
+    useHalfOpenZ = !isFinal;
+  } else if (totalSlices > 1 && strategy === "sky") {
+    if (params.source === "gaia_qso") {
+      const step = GAIA_MAX_SOURCE_ID / BigInt(totalSlices);
+      const idStart = step * BigInt(sliceIndex);
+      const idEnd = isFinal ? GAIA_MAX_SOURCE_ID : step * BigInt(sliceIndex + 1);
+      extraSql = isFinal
+        ? ` AND q.source_id BETWEEN ${idStart} AND ${idEnd}`
+        : ` AND q.source_id >= ${idStart} AND q.source_id < ${idEnd}`;
+    } else {
+      const raStep = 360 / totalSlices;
+      const raStart = (raStep * sliceIndex).toFixed(5);
+      const raEnd = (isFinal ? 360 : raStep * (sliceIndex + 1)).toFixed(5);
+      extraSql = isFinal
+        ? ` AND ra >= ${raStart} AND ra <= ${raEnd}`
+        : ` AND ra >= ${raStart} AND ra < ${raEnd}`;
+    }
+  }
+
+  const zLoStr = zLo.toFixed(5);
+  const zHiStr = zHi.toFixed(5);
+
+  if (params.source === "sdss_qso" || params.source === "sdss_galaxy") {
+    const objClass = params.source === "sdss_qso" ? "QSO" : "GALAXY";
+    const radiusArcmin = (params.radiusDeg * ARCMIN_PER_DEG).toFixed(3);
     const coneClause =
-      radiusDeg < FULL_SKY_RADIUS_DEG
+      params.radiusDeg < FULL_SKY_RADIUS_DEG
         ? ` AND dbo.fDistanceArcMinEq(${raStr}, ${decStr}, ra, dec) <= ${radiusArcmin}`
         : "";
+    const zClause = useHalfOpenZ
+      ? `z >= ${zLoStr} AND z < ${zHiStr}`
+      : `z BETWEEN ${zLoStr} AND ${zHiStr}`;
     const sql =
-      `SELECT TOP ${clampedLimit} specObjID AS objid, ra, dec, z FROM SpecObj ` +
-      `WHERE class = '${objClass}' AND zWarning = 0 AND z BETWEEN ${zMinStr} AND ${zMaxStr}${coneClause}`;
+      `SELECT TOP ${topLimit} specObjID AS objid, ra, dec, z FROM SpecObj ` +
+      `WHERE class = '${objClass}' AND zWarning = 0 AND ${zClause}${coneClause}${extraSql}`;
     return {
       url: `${SDSS_ENDPOINT}?format=csv&cmd=${encodeURIComponent(sql)}`,
       sql,
       format: "csv",
       requiresDevProxy: false,
+      sliceIndex,
+      totalSlices,
     };
   }
 
-  const radiusStr = radiusDeg.toFixed(4);
+  const radiusStr = params.radiusDeg.toFixed(4);
   const coneClause =
-    radiusDeg < FULL_SKY_RADIUS_DEG
+    params.radiusDeg < FULL_SKY_RADIUS_DEG
       ? ` AND CONTAINS(POINT('ICRS', g.ra, g.dec), CIRCLE('ICRS', ${raStr}, ${decStr}, ${radiusStr})) = 1`
       : "";
+  const zClause = useHalfOpenZ
+    ? `q.redshift_qsoc >= ${zLoStr} AND q.redshift_qsoc < ${zHiStr}`
+    : `q.redshift_qsoc BETWEEN ${zLoStr} AND ${zHiStr}`;
   const sql =
-    `SELECT TOP ${clampedLimit} g.source_id, g.ra, g.dec, q.redshift_qsoc AS z, g.phot_g_mean_mag AS mag ` +
+    `SELECT TOP ${topLimit} g.source_id, g.ra, g.dec, q.redshift_qsoc AS z, g.phot_g_mean_mag AS mag ` +
     `FROM gaiadr3.qso_candidates AS q JOIN gaiadr3.gaia_source AS g ON q.source_id = g.source_id ` +
-    `WHERE q.redshift_qsoc BETWEEN ${zMinStr} AND ${zMaxStr}${coneClause}`;
+    `WHERE ${zClause}${coneClause}${extraSql}`;
   return {
     url: `${GAIA_PROXY_ENDPOINT}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(sql)}`,
     sql,
     format: "csv",
     requiresDevProxy: true,
+    sliceIndex,
+    totalSlices,
   };
 }
 
+/** Validates parameters and builds a single representative SQL/ADQL query specification. */
+export function buildOnlineQuerySpec(raw: OnlineQueryParams): OnlineQuerySpec {
+  const params = normalizeParams(raw);
+  const top = Math.min(params.limit, params.sliceSize);
+  const strategy = resolveStrategy(params);
+  return buildSingleSliceSpec(params, 0, 1, top, strategy);
+}
+
+/** Plans an ordered sequence of independent slice queries covering the requested catalog domain. */
+export function buildOnlineQueryPlan(raw: OnlineQueryParams): OnlineQuerySpec[] {
+  const params = normalizeParams(raw);
+  const strategy = resolveStrategy(params);
+  const totalSlices = Math.max(1, Math.min(MAX_SLICES, Math.ceil(params.limit / params.sliceSize)));
+  const plan: OnlineQuerySpec[] = [];
+  for (let i = 0; i < totalSlices; i += 1) {
+    const remainingNominal = params.limit - i * params.sliceSize;
+    const topLimit = Math.min(params.sliceSize, Math.max(1, remainingNominal));
+    plan.push(buildSingleSliceSpec(params, i, totalSlices, topLimit, strategy));
+  }
+  return plan;
+}
+
 /** Counts actual non-comment, non-header CSV data rows returned by an online endpoint. */
-function hasCsvDataRows(csv: string): boolean {
+function countCsvDataRows(csv: string): number {
   let seenHeader = false;
+  let count = 0;
   for (const rawLine of csv.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) {
@@ -140,21 +299,84 @@ function hasCsvDataRows(csv: string): boolean {
       seenHeader = true;
       continue;
     }
-    return true;
+    count += 1;
   }
-  return false;
+  return count;
 }
 
-/** Executes a live catalog query against the configured astronomical service and returns CSV text. */
-export async function fetchOnlineCatalogCsv(params: OnlineQueryParams): Promise<string> {
-  const spec = buildOnlineQuerySpec(params);
+function createSliceSignal(timeoutMs: number, userSignal?: AbortSignal): {
+  signal: AbortSignal;
+  isTimedOut: () => boolean;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onUserAbort = (): void => controller.abort();
+  if (userSignal) {
+    if (userSignal.aborted) {
+      controller.abort();
+    } else {
+      userSignal.addEventListener("abort", onUserAbort, { once: true });
+    }
+  }
+  return {
+    signal: controller.signal,
+    isTimedOut: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      userSignal?.removeEventListener("abort", onUserAbort);
+    },
+  };
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function fetchSliceCsv(
+  spec: OnlineQuerySpec,
+  timeoutMs: number,
+  userSignal?: AbortSignal,
+): Promise<string> {
+  const { signal, isTimedOut, cleanup } = createSliceSignal(timeoutMs, userSignal);
   let res: Response;
   try {
-    res = await fetch(spec.url);
-  } catch {
+    res = await fetch(spec.url, { signal });
+  } catch (err) {
+    if (userSignal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    if (isTimedOut()) {
+      throw new OnlineCatalogError("error.online.timeout");
+    }
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
     throw new OnlineCatalogError(
       spec.requiresDevProxy ? "error.online.proxy_unavailable" : "error.online.network",
     );
+  } finally {
+    cleanup();
   }
 
   if (!res.ok) {
@@ -174,8 +396,122 @@ export async function fetchOnlineCatalogCsv(params: OnlineQueryParams): Promise<
       { status: res.status },
     );
   }
-  if (!hasCsvDataRows(body)) {
+  return body;
+}
+
+/**
+ * Executes an asynchronous chunked catalog import with configurable slice limits,
+ * inter-slice breathing delay, timeout, live progress notifications, and abort support.
+ */
+export async function fetchOnlineCatalogChunked(
+  raw: OnlineQueryParams,
+  handlers: {
+    onSliceCsv: (csv: string, isFirstSlice: boolean) => number;
+    onProgress?: (event: ChunkProgressEvent) => void;
+  },
+  signal?: AbortSignal,
+): Promise<ChunkFetchResult> {
+  const params = normalizeParams(raw);
+  const strategy = resolveStrategy(params);
+  const totalSlices = Math.max(1, Math.min(MAX_SLICES, Math.ceil(params.limit / params.sliceSize)));
+  const timeoutMs = params.timeoutSec * MS_PER_SEC;
+
+  let loadedObjects = 0;
+  let slicesCompleted = 0;
+  let isFirstLoaded = true;
+
+  for (let i = 0; i < totalSlices; i += 1) {
+    if (signal?.aborted) {
+      handlers.onProgress?.({
+        sliceIndex: i,
+        totalSlices,
+        loadedObjects,
+        targetObjects: params.limit,
+        phase: "cancelled",
+      });
+      return { loadedObjects, slicesCompleted, totalSlices, cancelled: true };
+    }
+
+    const remaining = params.limit - loadedObjects;
+    if (remaining <= 0) {
+      break;
+    }
+
+    const sliceLimit = Math.min(params.sliceSize, remaining);
+    const spec = buildSingleSliceSpec(params, i, totalSlices, sliceLimit, strategy);
+
+    handlers.onProgress?.({
+      sliceIndex: i + 1,
+      totalSlices,
+      loadedObjects,
+      targetObjects: params.limit,
+      phase: "fetching",
+    });
+
+    try {
+      const csv = await fetchSliceCsv(spec, timeoutMs, signal);
+      const rowCount = countCsvDataRows(csv);
+      if (rowCount > 0) {
+        loadedObjects = handlers.onSliceCsv(csv, isFirstLoaded);
+        isFirstLoaded = false;
+      }
+      slicesCompleted += 1;
+    } catch (err) {
+      if (
+        signal?.aborted ||
+        (err instanceof DOMException && err.name === "AbortError")
+      ) {
+        handlers.onProgress?.({
+          sliceIndex: i + 1,
+          totalSlices,
+          loadedObjects,
+          targetObjects: params.limit,
+          phase: "cancelled",
+        });
+        return { loadedObjects, slicesCompleted, totalSlices, cancelled: true };
+      }
+      throw err;
+    }
+
+    if (i + 1 < totalSlices && loadedObjects < params.limit && params.delayMs > 0) {
+      handlers.onProgress?.({
+        sliceIndex: i + 1,
+        totalSlices,
+        loadedObjects,
+        targetObjects: params.limit,
+        phase: "waiting",
+      });
+      try {
+        await sleepAbortable(params.delayMs, signal);
+      } catch {
+        handlers.onProgress?.({
+          sliceIndex: i + 1,
+          totalSlices,
+          loadedObjects,
+          targetObjects: params.limit,
+          phase: "cancelled",
+        });
+        return { loadedObjects, slicesCompleted, totalSlices, cancelled: true };
+      }
+    }
+  }
+
+  if (loadedObjects === 0) {
     throw new OnlineCatalogError("error.online.empty_result");
   }
-  return body;
+
+  handlers.onProgress?.({
+    sliceIndex: totalSlices,
+    totalSlices,
+    loadedObjects,
+    targetObjects: params.limit,
+    phase: "done",
+  });
+
+  return {
+    loadedObjects,
+    slicesCompleted,
+    totalSlices,
+    cancelled: false,
+  };
 }

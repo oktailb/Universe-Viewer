@@ -44,10 +44,10 @@ const FORMAT_VOTABLE = "votable_xml";
 
 const DEFAULT_H0_GYR = 67.66;
 const DIAGNOSTIC_CURVE_SAMPLES = 96;
-const DIAGNOSTIC_INTEGRAND_A_MIN = 0.05;
-const DIAGNOSTIC_MIN_A_MAX = 1.0;
-const DIAGNOSTIC_MAX_A_MAX = 3.0;
-const DIAGNOSTIC_Z_TO_A_SLOPE = 0.25;
+const DIAGNOSTIC_A_MAX = 1.0;
+const DIAGNOSTIC_MIN_A_MIN = 0.01;
+const DIAGNOSTIC_MAX_A_MIN = 0.95;
+const INITIAL_OBSERVER_FRAME_DEG: ObserverFrameDeg = { raDeg: 35, decDeg: 20, betaDeg: 0 };
 const ISO_AGE_TEN_GYR = 10.0;
 const ISO_AGE_CURRENT_GYR = 13.8;
 
@@ -209,7 +209,7 @@ export async function bootstrap(): Promise<void> {
   let isoParams: IsotropicConeParams = { ...DEFAULT_ISOTROPIC_PARAMS };
   let isoEnabled = false;
   let activeViewMode: ViewMode = "morph";
-  let frameDeg: ObserverFrameDeg = { raDeg: 0, decDeg: 0, betaDeg: 0 };
+  let frameDeg: ObserverFrameDeg = { ...INITIAL_OBSERVER_FRAME_DEG };
   const paramSpecs: Record<ModelSlot, ParameterSpecDto[]> = { A: [], B: [] };
 
   // Dirty flags prevent redundant WASM recomputation when only one slot or the view mode changes.
@@ -302,10 +302,14 @@ export async function bootstrap(): Promise<void> {
     if (!session || !ui) {
       return;
     }
+    const geomA = session.get_slot_geometry("A");
+    const geomB = session.get_slot_geometry("B");
     if (abEnabled) {
-      ui.setCurvatureInfo(session.get_slot_geometry("A"), session.get_slot_geometry("B"));
+      ui.setCurvatureInfo(geomA, geomB);
+      ui.setProjection3dCurvedActive(geomA !== "flat" || geomB !== "flat");
     } else {
-      ui.setCurvatureInfo(session.get_slot_geometry("A"));
+      ui.setCurvatureInfo(geomA);
+      ui.setProjection3dCurvedActive(geomA !== "flat");
     }
   };
 
@@ -613,6 +617,11 @@ export async function bootstrap(): Promise<void> {
     },
     onFrameChange: (nextFrame: ObserverFrameDeg) => {
       frameDeg = nextFrame;
+      renderer.setObserverFrame(
+        nextFrame.raDeg * DEG_TO_RAD,
+        nextFrame.decDeg * DEG_TO_RAD,
+        nextFrame.betaDeg * DEG_TO_RAD,
+      );
       dirtySixA = true;
       dirtySixB = true;
       dirtyIsoSix = isoEnabled;
@@ -683,7 +692,16 @@ export async function bootstrap(): Promise<void> {
 
   if (controlsRoot) {
     ui.mount(controlsRoot);
+    ui.setFrameAngles(frameDeg);
   }
+  renderer.setObserverFrame(
+    frameDeg.raDeg * DEG_TO_RAD,
+    frameDeg.decDeg * DEG_TO_RAD,
+    frameDeg.betaDeg * DEG_TO_RAD,
+  );
+  renderer.setOnFrameDrag((dRaDeg, dDecDeg, dBetaDeg, rawDxDeg, rawDyDeg) => {
+    ui?.applyFrameDelta(dRaDeg, dDecDeg, dBetaDeg, rawDxDeg, rawDyDeg);
+  });
 
   if (omegaToggle && omegaWindow) {
     omegaToggle.textContent = t("ui.omega_plane.toggle");
@@ -823,9 +841,9 @@ export async function bootstrap(): Promise<void> {
       {
         fetchCurve: (slot: ModelSlot, kind: DiagnosticCurveKind, zMax: number): Curve2DDto | null => {
           if (!session) return null;
-          const aMax = Math.max(
-            DIAGNOSTIC_MIN_A_MAX,
-            Math.min(DIAGNOSTIC_MAX_A_MAX, 1 + DIAGNOSTIC_Z_TO_A_SLOPE * zMax),
+          const aMin = Math.max(
+            DIAGNOSTIC_MIN_A_MIN,
+            Math.min(DIAGNOSTIC_MAX_A_MIN, 1 / (1 + Math.max(0.05, zMax))),
           );
           try {
             switch (kind) {
@@ -834,12 +852,16 @@ export async function bootstrap(): Promise<void> {
               case "lookback":
                 return session.compute_lookback_curve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
               case "scale_factor":
-                return session.compute_scale_factor_curve(slot, aMax, DIAGNOSTIC_CURVE_SAMPLES);
+                return session.compute_scale_factor_curve(
+                  slot,
+                  DIAGNOSTIC_A_MAX,
+                  DIAGNOSTIC_CURVE_SAMPLES,
+                );
               case "integrand":
                 return session.compute_integrand_curve(
                   slot,
-                  DIAGNOSTIC_INTEGRAND_A_MIN,
-                  aMax,
+                  aMin,
+                  DIAGNOSTIC_A_MAX,
                   DIAGNOSTIC_CURVE_SAMPLES,
                 );
             }
@@ -885,6 +907,7 @@ export async function bootstrap(): Promise<void> {
     updateIsoAgeCurves();
     syncCurvatureBadge();
     diagnosticsWindow.refresh();
+    scheduleRefresh();
   } catch (err) {
     statusEl.textContent = t("ui.wasm.status.error", { detail: String(err) });
     statusEl.dataset.state = "error";

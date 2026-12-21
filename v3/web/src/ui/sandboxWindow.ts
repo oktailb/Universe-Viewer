@@ -570,7 +570,7 @@ export function mountSandboxWindow(
   const applyBtn = document.createElement("button");
   applyBtn.type = "button";
   applyBtn.className = "header-btn";
-  applyBtn.textContent = t("ui.sandbox.apply");
+  applyBtn.textContent = t("ui.sandbox.apply_slot");
   applyBtn.dataset.testid = "sandbox-apply";
   applyBtn.addEventListener("click", () => {
     tryApply(JSON.stringify(buildConfig()));

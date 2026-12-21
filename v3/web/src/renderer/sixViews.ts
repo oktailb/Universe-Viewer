@@ -39,7 +39,7 @@ const SELECTION_POINT_ALPHA = 0.96;
 const SELECTION_FILL_ALPHA = 0.16;
 const SELECTION_STROKE_ALPHA = 0.9;
 const MIN_VISIBLE_ALPHA = 0.005;
-const ISOTROPIC_POINT_COLOR = "rgba(64, 230, 140, 0.55)";
+const ISOTROPIC_POINT_COLOR = "rgba(74, 245, 155, 0.72)";
 
 export type HypercubeAxis = "x" | "y" | "z" | "t";
 

@@ -70,6 +70,7 @@ describe("Frontend contracts", () => {
       "ui.projection3d.orthogonal",
       "ui.projection3d.stereographic",
       "ui.projection3d.gnomonic",
+      "ui.projection3d.flat_hint",
       "ui.isotropic.count",
       "ui.isotropic.z_min",
       "ui.isotropic.z_max",

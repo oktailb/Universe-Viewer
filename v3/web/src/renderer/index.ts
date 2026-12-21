@@ -17,10 +17,13 @@ const NEAR_CLIP_MPC = 10;
 const FAR_CLIP_MPC = 200000;
 const POINT_SIZE_PX = 2.6;
 const BASE_POINT_ALPHA = 0.85;
+const ISOTROPIC_POINT_ALPHA = 0.78;
+const ISOTROPIC_POINT_SIZE_BONUS_PX = 0.6;
 const MIN_VISIBLE_ALPHA = 0.005;
 const MAX_DEVICE_PIXEL_RATIO = 3;
 const SELECTED_POINT_SIZE_BONUS_PX = 1.6;
 const SELECTION_POINT_ALPHA = 0.96;
+const RAD_TO_DEG = 180 / Math.PI;
 
 function extractSelectedPositions(src: Float32Array, mask: Uint8Array | null): Float32Array {
   if (!mask || src.length < POSITION_STRIDE) {
@@ -88,7 +91,7 @@ const COLOR_MODEL_A: readonly [number, number, number] = [0.35, 0.78, 1.0];
 /** Model B accent color (amber). */
 const COLOR_MODEL_B: readonly [number, number, number] = [1.0, 0.65, 0.25];
 /** Isotropic reference overlay color (translucent emerald). */
-const COLOR_ISOTROPIC: readonly [number, number, number] = [0.25, 0.9, 0.55];
+const COLOR_ISOTROPIC: readonly [number, number, number] = [0.28, 0.96, 0.6];
 
 export interface DisplayPalette {
   modelA: string;
@@ -126,6 +129,14 @@ export function hexToRgbaCss(hex: string, alpha: number): string {
 export type ViewMode = "morph" | "split" | "six";
 export type Projection3DMode = "orthogonal" | "stereographic" | "gnomonic";
 
+export type FrameDragCallback = (
+  dRaDeg: number,
+  dDecDeg: number,
+  dBetaDeg: number,
+  rawDxDeg: number,
+  rawDyDeg: number,
+) => void;
+
 export interface CosmographyRenderer {
   attach(canvas: HTMLCanvasElement): void;
   setPositionsA(positions: Float32Array): void;
@@ -133,6 +144,8 @@ export interface CosmographyRenderer {
   setIsotropicPositions(positions: Float32Array): void;
   setIsotropicVisible(visible: boolean): void;
   setSelectionMask(mask: Uint8Array | null): void;
+  setObserverFrame(raRad: number, decRad: number, betaRad: number): void;
+  setOnFrameDrag?(cb: FrameDragCallback | null): void;
   setViewMode(mode: ViewMode): void;
   setMorphFactor(alpha: number): void;
   setPalette(palette: DisplayPalette): void;
@@ -184,12 +197,22 @@ function compileShader(gl: WebGL2RenderingContext, type: number, src: string): W
   return shader;
 }
 
-function buildMvpMatrix(
-  yaw: number,
-  pitch: number,
-  distance: number,
-  aspect: number,
-): Float32Array {
+interface CameraBasis {
+  ex: number;
+  ey: number;
+  ez: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  ux: number;
+  uy: number;
+  uz: number;
+  fx: number;
+  fy: number;
+  fz: number;
+}
+
+function computeCameraBasis(yaw: number, pitch: number, roll: number, distance: number): CameraBasis {
   const cp = Math.cos(pitch);
   const sp = Math.sin(pitch);
   const cy = Math.cos(yaw);
@@ -206,17 +229,49 @@ function buildMvpMatrix(
   const fz = -ez / distance;
 
   // World up = (0, 0, 1).
-  let rx = fy * 1 - fz * 0;
-  let ry = fz * 0 - fx * 1;
-  let rz = 0;
-  const rLen = Math.hypot(rx, ry, rz) || 1;
-  rx /= rLen;
-  ry /= rLen;
-  rz /= rLen;
+  let rx0 = fy;
+  let ry0 = -fx;
+  let rz0 = 0;
+  const rLen = Math.hypot(rx0, ry0, rz0) || 1;
+  rx0 /= rLen;
+  ry0 /= rLen;
+  rz0 /= rLen;
 
-  const ux = ry * fz - rz * fy;
-  const uy = rz * fx - rx * fz;
-  const uz = rx * fy - ry * fx;
+  const ux0 = ry0 * fz - rz0 * fy;
+  const uy0 = rz0 * fx - rx0 * fz;
+  const uz0 = rx0 * fy - ry0 * fx;
+
+  const cr = Math.cos(roll);
+  const sr = Math.sin(roll);
+  return {
+    ex,
+    ey,
+    ez,
+    fx,
+    fy,
+    fz,
+    rx: rx0 * cr + ux0 * sr,
+    ry: ry0 * cr + uy0 * sr,
+    rz: rz0 * cr + uz0 * sr,
+    ux: -rx0 * sr + ux0 * cr,
+    uy: -ry0 * sr + uy0 * cr,
+    uz: -rz0 * sr + uz0 * cr,
+  };
+}
+
+function buildMvpMatrix(
+  yaw: number,
+  pitch: number,
+  roll: number,
+  distance: number,
+  aspect: number,
+): Float32Array {
+  const { ex, ey, ez, rx, ry, rz, ux, uy, uz, fx, fy, fz } = computeCameraBasis(
+    yaw,
+    pitch,
+    roll,
+    distance,
+  );
 
   // View matrix (column-major).
   const tx = -(rx * ex + ry * ey + rz * ez);
@@ -292,6 +347,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private bgHex = DEFAULT_DISPLAY_PALETTE.background;
   private yaw = 0.6;
   private pitch = 0.35;
+  private roll = 0;
+  private onFrameDrag: FrameDragCallback | null = null;
   private distance = DEFAULT_CAMERA_DISTANCE_MPC;
   private dragging = false;
   private lastX = 0;
@@ -314,11 +371,24 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const dy = e.clientY - this.lastY;
     this.lastX = e.clientX;
     this.lastY = e.clientY;
-    this.yaw -= dx * ORBIT_SENSITIVITY_RAD_PER_PX;
-    this.pitch = Math.max(
-      -MAX_PITCH_RAD,
-      Math.min(MAX_PITCH_RAD, this.pitch + dy * ORBIT_SENSITIVITY_RAD_PER_PX),
-    );
+    const dYawRad = -dx * ORBIT_SENSITIVITY_RAD_PER_PX;
+    const dPitchRad = dy * ORBIT_SENSITIVITY_RAD_PER_PX;
+    if (this.onFrameDrag) {
+      const rawDxDeg = dYawRad * RAD_TO_DEG;
+      const rawDyDeg = dPitchRad * RAD_TO_DEG;
+      if (e.shiftKey) {
+        this.onFrameDrag(0, 0, -rawDxDeg, rawDxDeg, rawDyDeg);
+      } else {
+        this.onFrameDrag(rawDxDeg, rawDyDeg, 0, rawDxDeg, rawDyDeg);
+      }
+      return;
+    }
+    if (e.shiftKey) {
+      this.roll -= dYawRad;
+    } else {
+      this.yaw += dYawRad;
+      this.pitch = Math.max(-MAX_PITCH_RAD, Math.min(MAX_PITCH_RAD, this.pitch + dPitchRad));
+    }
     this.render();
   };
 
@@ -458,6 +528,17 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.render();
   }
 
+  setObserverFrame(raRad: number, decRad: number, betaRad: number): void {
+    this.yaw = raRad;
+    this.pitch = Math.max(-MAX_PITCH_RAD, Math.min(MAX_PITCH_RAD, decRad));
+    this.roll = betaRad;
+    this.render();
+  }
+
+  setOnFrameDrag(cb: FrameDragCallback | null): void {
+    this.onFrameDrag = cb;
+  }
+
   setIsotropicVisible(visible: boolean): void {
     this.isoVisible = visible;
     this.render();
@@ -499,21 +580,26 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const aspect = width / Math.max(1, height);
-    const mvp = buildMvpMatrix(this.yaw, this.pitch, this.distance, aspect);
+    const mvp = buildMvpMatrix(this.yaw, this.pitch, this.roll, this.distance, aspect);
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(this.uMvp, false, mvp);
     gl.uniform1f(this.uPointSize, POINT_SIZE_PX * this.currentDpr);
 
     if (this.isoVisible && this.posIso.length >= POSITION_STRIDE && this.vaoIso) {
+      gl.uniform1f(
+        this.uPointSize,
+        (POINT_SIZE_PX + ISOTROPIC_POINT_SIZE_BONUS_PX) * this.currentDpr,
+      );
       gl.uniform4f(
         this.uColor,
         COLOR_ISOTROPIC[0],
         COLOR_ISOTROPIC[1],
         COLOR_ISOTROPIC[2],
-        BASE_POINT_ALPHA * 0.65,
+        ISOTROPIC_POINT_ALPHA,
       );
       gl.bindVertexArray(this.vaoIso);
       gl.drawArrays(gl.POINTS, 0, Math.floor(this.posIso.length / POSITION_STRIDE));
+      gl.uniform1f(this.uPointSize, POINT_SIZE_PX * this.currentDpr);
     }
 
     const countA = Math.floor(this.posA.length / POSITION_STRIDE);
@@ -583,8 +669,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const scale = Math.min(width, height) / (2 * this.distance);
     const cx = ox + width / 2;
     const cy = height / 2;
-    const cyaw = Math.cos(this.yaw);
-    const syaw = Math.sin(this.yaw);
+    const { rx, ry, rz, ux, uy, uz } = computeCameraBasis(
+      this.yaw,
+      this.pitch,
+      this.roll,
+      this.distance,
+    );
 
     const plot = (
       buf: Float32Array,
@@ -599,13 +689,14 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       const count = Math.floor(buf.length / POSITION_STRIDE);
       for (let i = 0; i < count; i += 1) {
         const idx = i * POSITION_STRIDE;
-        const rx = buf[idx] * cyaw - buf[idx + 1] * syaw;
-        ctx.fillRect(cx + rx * scale, cy - buf[idx + 2] * scale, sizePx, sizePx);
+        const px = buf[idx] * rx + buf[idx + 1] * ry + buf[idx + 2] * rz;
+        const py = buf[idx] * ux + buf[idx + 1] * uy + buf[idx + 2] * uz;
+        ctx.fillRect(cx + px * scale, cy - py * scale, sizePx, sizePx);
       }
     };
 
     if (this.isoVisible) {
-      plot(this.posIso, COLOR_ISOTROPIC, BASE_POINT_ALPHA * 0.65);
+      plot(this.posIso, COLOR_ISOTROPIC, ISOTROPIC_POINT_ALPHA, 2.5);
     }
     plot(this.posA, this.colorA, BASE_POINT_ALPHA * alphaA);
     plot(this.posB, this.colorB, BASE_POINT_ALPHA * alphaB);

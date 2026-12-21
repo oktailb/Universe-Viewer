@@ -84,6 +84,7 @@
     "ui.projection3d.orthogonal": "Orthogonale (x, y, z)",
     "ui.projection3d.stereographic": "Stéréographique 4D (S³ / H³)",
     "ui.projection3d.gnomonic": "Gnomonique / Beltrami (S³ / H³)",
+    "ui.projection3d.flat_hint": "Espace plat (Ω_k = 0) : identique aux 3 projections. Définissez Ω_k ≠ 0 pour S³/H³.",
     "ui.isotropic.toggle.label": "Superposer un cône isotrope (modèle A)",
     "ui.isotropic.count": "Objets",
     "ui.isotropic.z_min": "z min",

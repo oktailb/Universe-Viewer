@@ -2,6 +2,8 @@
  * Persistent browser catalog cache (IndexedDB + gzip compression) and local `.csv.gz` export.
  */
 
+import type { OnlineSyncState } from "./onlineCatalogs.js";
+
 export interface CachedCatalogEntry {
   key: string;
   filename: string;
@@ -9,6 +11,7 @@ export interface CachedCatalogEntry {
   bytes: Uint8Array;
   objectCount: number;
   savedAtIso: string;
+  syncState?: OnlineSyncState | null;
 }
 
 const DB_NAME = "uv_v3_catalog_cache";
@@ -80,6 +83,7 @@ export async function saveCachedCatalog(
       bytes: entry.bytes,
       objectCount: entry.objectCount,
       savedAtIso: entry.savedAtIso,
+      syncState: entry.syncState ?? null,
     });
     tx.oncomplete = () => {
       db.close();

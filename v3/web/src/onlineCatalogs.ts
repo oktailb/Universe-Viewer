@@ -99,6 +99,58 @@ export interface ChunkFetchResult {
   partialErrorParams?: Record<string, string | number>;
 }
 
+export interface OnlineSyncState {
+  version: 1;
+  params: Required<OnlineQueryParams>;
+  completedSlices: number;
+  totalSlices: number;
+  loadedObjects: number;
+  savedAtIso: string;
+}
+
+const SYNC_HEADER_PREFIX = "# uv-sync: ";
+
+/** Serializes online chunk sync metadata as a CSV `#` comment header preserved on re-import. */
+export function serializeSyncHeader(state: OnlineSyncState): string {
+  return `${SYNC_HEADER_PREFIX}${JSON.stringify(state)}\n`;
+}
+
+/** Extracts `# uv-sync:` metadata from the head of a downloaded CSV file, or `null` if absent. */
+export function extractSyncStateFromText(headText: string): OnlineSyncState | null {
+  const lines = headText.slice(0, 4096).split(/\r?\n/, 6);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith(SYNC_HEADER_PREFIX)) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(line.slice(SYNC_HEADER_PREFIX.length)) as Partial<OnlineSyncState>;
+      if (
+        parsed.version !== 1 ||
+        !parsed.params ||
+        typeof parsed.completedSlices !== "number" ||
+        typeof parsed.totalSlices !== "number"
+      ) {
+        return null;
+      }
+      const normParams = normalizeParams(parsed.params);
+      const totalSlices = Math.max(1, Math.min(MAX_SLICES, Math.round(parsed.totalSlices)));
+      const completedSlices = Math.max(0, Math.min(totalSlices, Math.round(parsed.completedSlices)));
+      return {
+        version: 1,
+        params: normParams,
+        completedSlices,
+        totalSlices,
+        loadedObjects: Math.max(0, Math.round(parsed.loadedObjects ?? 0)),
+        savedAtIso: typeof parsed.savedAtIso === "string" ? parsed.savedAtIso : "",
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export class OnlineCatalogError extends Error {
   readonly key: string;
   readonly params?: Record<string, string | number>;
@@ -441,21 +493,28 @@ async function fetchSliceCsvWithRetry(
 export async function fetchOnlineCatalogChunked(
   raw: OnlineQueryParams,
   handlers: {
-    onSliceCsv: (csv: string, isFirstSlice: boolean) => number;
+    onSliceCsv: (csv: string, isFirstSlice: boolean, dedup?: boolean) => number;
     onProgress?: (event: ChunkProgressEvent) => void;
   },
   signal?: AbortSignal,
+  options?: {
+    startSliceIndex?: number;
+    initialLoadedObjects?: number;
+    mergeExisting?: boolean;
+  },
 ): Promise<ChunkFetchResult> {
   const params = normalizeParams(raw);
   const strategy = resolveStrategy(params);
   const totalSlices = Math.max(1, Math.min(MAX_SLICES, Math.ceil(params.limit / params.sliceSize)));
   const timeoutMs = params.timeoutSec * MS_PER_SEC;
 
-  let loadedObjects = 0;
-  let slicesCompleted = 0;
-  let isFirstLoaded = true;
+  const startIndex = Math.max(0, Math.min(totalSlices, Math.round(options?.startSliceIndex ?? 0)));
+  const mergeMode = Boolean(options?.mergeExisting || startIndex > 0);
+  let loadedObjects = Math.max(0, Math.round(options?.initialLoadedObjects ?? 0));
+  let slicesCompleted = startIndex;
+  let isFirstLoaded = !mergeMode;
 
-  for (let i = 0; i < totalSlices; i += 1) {
+  for (let i = startIndex; i < totalSlices; i += 1) {
     if (signal?.aborted) {
       handlers.onProgress?.({
         sliceIndex: i,
@@ -469,6 +528,7 @@ export async function fetchOnlineCatalogChunked(
 
     const remaining = params.limit - loadedObjects;
     if (remaining <= 0) {
+      slicesCompleted = totalSlices;
       break;
     }
 
@@ -487,10 +547,10 @@ export async function fetchOnlineCatalogChunked(
       const csv = await fetchSliceCsvWithRetry(spec, timeoutMs, params.delayMs, signal);
       const rowCount = countCsvDataRows(csv);
       if (rowCount > 0) {
-        loadedObjects = handlers.onSliceCsv(csv, isFirstLoaded);
+        loadedObjects = handlers.onSliceCsv(csv, isFirstLoaded, mergeMode);
         isFirstLoaded = false;
       }
-      slicesCompleted += 1;
+      slicesCompleted = i + 1;
     } catch (err) {
       if (
         signal?.aborted ||

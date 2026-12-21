@@ -5,7 +5,9 @@ import {
   buildOnlineQueryPlan,
   buildOnlineQuerySpec,
   DEFAULT_ONLINE_QUERY_PARAMS,
+  extractSyncStateFromText,
   fetchOnlineCatalogChunked,
+  serializeSyncHeader,
 } from "../../src/onlineCatalogs.js";
 import { compressCatalogCsv } from "../../src/catalogStorage.js";
 import {
@@ -264,5 +266,19 @@ describe("Frontend contracts", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+
+    // Session sync header roundtrip & resume from startSliceIndex = 2.
+    const header = serializeSyncHeader({
+      version: 1,
+      params: DEFAULT_ONLINE_QUERY_PARAMS,
+      completedSlices: 2,
+      totalSlices: 4,
+      loadedObjects: 50,
+      savedAtIso: "2026-12-21T06:00:00.000Z",
+    });
+    const parsedSync = extractSyncStateFromText(`${header}id,ra_deg,dec_deg,z,mag\n1,10,20,0.5,\n`);
+    expect(parsedSync?.completedSlices).toBe(2);
+    expect(parsedSync?.totalSlices).toBe(4);
+    expect(extractSyncStateFromText("ra,dec,z\n10,20,0.5\n")).toBeNull();
   });
 });

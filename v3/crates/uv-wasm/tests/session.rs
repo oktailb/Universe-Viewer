@@ -629,6 +629,27 @@ fn session_loads_tsv_and_json_catalogs() {
     );
     assert!((session.object_info_key(0).unwrap().redshift - 0.95).abs() < 1e-9);
     assert!((session.object_info_key(1).unwrap().redshift - 1.45).abs() < 1e-9);
+
+    // Observer basis parity vs full compute_six_projections_xy_key across closed/open geometries.
+    for ok0 in [0.0, -0.35, 0.35] {
+        session.set_model_parameter_key("A", "Ok0", ok0).unwrap();
+        let xyzt = session.compute_positions_xyzt_key("A").unwrap();
+        let basis = session
+            .compute_observer_basis_key("A", 0.7, -0.3, 0.4)
+            .unwrap();
+        let six = session
+            .compute_six_projections_xy_key("A", 0.7, -0.3, 0.4)
+            .unwrap();
+        let px = xyzt[0] * basis[0] + xyzt[1] * basis[1] + xyzt[2] * basis[2];
+        let py = xyzt[0] * basis[3] + xyzt[1] * basis[4] + xyzt[2] * basis[5];
+        let pz = xyzt[0] * basis[6] + xyzt[1] * basis[7] + xyzt[2] * basis[8];
+        let pt = xyzt[3] * basis[9];
+        // Edge1 = (px, pt), Front3 = (py, pz).
+        assert!((six[0] - px).abs() < 1e-2);
+        assert!((six[1] - pt).abs() < 1e-2);
+        assert!((six[5 * 2 * 2] - py).abs() < 1e-2);
+        assert!((six[5 * 2 * 2 + 1] - pz).abs() < 1e-2);
+    }
 }
 
 #[test]

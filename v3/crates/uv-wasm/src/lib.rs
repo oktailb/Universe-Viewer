@@ -859,6 +859,43 @@ impl UniverseSession {
         })
     }
 
+    /// Computes the orthonormal observer basis `[Px, Py, Pz, Qx, Qy, Qz, Rx, Ry, Rz, tScale]`
+    /// for `slot`, matching `uv_core::geometry::ProjectionBasis` sign conventions.
+    pub fn compute_observer_basis_key(
+        &self,
+        slot: &str,
+        ra_rad: f64,
+        dec_rad: f64,
+        beta_rad: f64,
+    ) -> Result<[f32; 10], &'static str> {
+        let signature = self.slot_model(slot)?.metric_signature();
+        let basis = ProjectionBasis::from_observer(
+            ObserverFrame {
+                ra_rad,
+                dec_rad,
+                beta_rad,
+            },
+            signature,
+        );
+        let t_scale = match signature {
+            MetricSignature::Flat3D => 0.0,
+            MetricSignature::Euclidean4D => 1.0,
+            MetricSignature::Minkowski31 => -1.0,
+        };
+        Ok([
+            basis.p.x as f32,
+            basis.p.y as f32,
+            basis.p.z as f32,
+            basis.q.x as f32,
+            basis.q.y as f32,
+            basis.q.z as f32,
+            basis.r.x as f32,
+            basis.r.y as f32,
+            basis.r.z as f32,
+            t_scale,
+        ])
+    }
+
     /// Computes all six historical orthogonal 2D projections (`Edge1..3`, `Front1..3`)
     /// for `slot` under observer orientation `(ra_rad, dec_rad, beta_rad)`.
     ///
@@ -1307,6 +1344,20 @@ impl UniverseSession {
     /// Returns flat `[x, y, z, t, ...]` 4D embedding positions (Mpc) as a `Float32Array` buffer.
     pub fn compute_positions_4d_f32(&self, slot: &str) -> Result<Vec<f32>, JsValue> {
         self.compute_positions_xyzt_key(slot)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Returns `[Px, Py, Pz, Qx, Qy, Qz, Rx, Ry, Rz, tScale]` (`Float32Array`, 10 floats)
+    /// for fast client-side 6-view projection of cached `[x, y, z, t]` coordinates.
+    pub fn compute_observer_basis_f32(
+        &self,
+        slot: &str,
+        ra_rad: f64,
+        dec_rad: f64,
+        beta_rad: f64,
+    ) -> Result<Vec<f32>, JsValue> {
+        self.compute_observer_basis_key(slot, ra_rad, dec_rad, beta_rad)
+            .map(|b| b.to_vec())
             .map_err(JsValue::from_str)
     }
 

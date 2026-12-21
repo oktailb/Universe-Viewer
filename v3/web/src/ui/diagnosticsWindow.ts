@@ -4,7 +4,7 @@
 
 import { t } from "../i18n.js";
 import type { Curve2DDto } from "./omegaPlane.js";
-import { createFloatingTitleBar } from "./floatingWindow.js";
+import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
 
 export type DiagnosticCurveKind =
   | "distance"
@@ -96,6 +96,8 @@ export class DiagnosticsWindow {
   private selectionOnlyRow: HTMLElement | null = null;
   private selectionOnlyBox: HTMLInputElement | null = null;
   private statusEl: HTMLElement | null = null;
+  private rootEl: HTMLElement | null = null;
+  private readonly i18nUpdaters: (() => void)[] = [];
   private callbacks: DiagnosticsCallbacks | null = null;
   private abEnabled = false;
   private hasSelection = false;
@@ -108,9 +110,19 @@ export class DiagnosticsWindow {
 
   mount(root: HTMLElement, onClose: () => void, callbacks: DiagnosticsCallbacks): void {
     this.callbacks = callbacks;
+    this.rootEl = root;
+    this.i18nUpdaters.length = 0;
     root.replaceChildren();
 
+    const bindText = (el: HTMLElement, key: string): void => {
+      el.textContent = t(key);
+      this.i18nUpdaters.push(() => {
+        el.textContent = t(key);
+      });
+    };
+
     const titleBar = createFloatingTitleBar(root, t("ui.diagnostics.title"), onClose);
+    this.i18nUpdaters.push(() => updateFloatingTitleBar(root, t("ui.diagnostics.title")));
     const body = document.createElement("div");
     body.className = "floating-body";
 
@@ -129,7 +141,7 @@ export class DiagnosticsWindow {
     ] as const) {
       const opt = document.createElement("option");
       opt.value = val;
-      opt.textContent = t(key);
+      bindText(opt, key);
       kindSelect.append(opt);
     }
     kindSelect.addEventListener("change", () => this.refresh());
@@ -137,7 +149,7 @@ export class DiagnosticsWindow {
     const zMaxWrap = document.createElement("label");
     zMaxWrap.className = "diagnostics-zmax";
     const zMaxSpan = document.createElement("span");
-    zMaxSpan.textContent = t("ui.diagnostics.z_max");
+    bindText(zMaxSpan, "ui.diagnostics.z_max");
     const zMaxInput = document.createElement("input");
     zMaxInput.type = "number";
     zMaxInput.className = "param-number";
@@ -153,7 +165,7 @@ export class DiagnosticsWindow {
     rMaxWrap.className = "diagnostics-zmax";
     rMaxWrap.hidden = true;
     const rMaxSpan = document.createElement("span");
-    rMaxSpan.textContent = t("ui.diagnostics.r_max");
+    bindText(rMaxSpan, "ui.diagnostics.r_max");
     const rMaxInput = document.createElement("input");
     rMaxInput.type = "number";
     rMaxInput.className = "param-number";
@@ -169,7 +181,7 @@ export class DiagnosticsWindow {
     binsWrap.className = "diagnostics-zmax";
     binsWrap.hidden = true;
     const binsSpan = document.createElement("span");
-    binsSpan.textContent = t("ui.diagnostics.bins");
+    bindText(binsSpan, "ui.diagnostics.bins");
     const binsInput = document.createElement("input");
     binsInput.type = "number";
     binsInput.className = "param-number";
@@ -199,7 +211,7 @@ export class DiagnosticsWindow {
     selBox.dataset.testid = "diagnostics-selection-only";
     selBox.addEventListener("change", () => this.refresh());
     const selText = document.createElement("span");
-    selText.textContent = t("ui.diagnostics.selection_only");
+    bindText(selText, "ui.diagnostics.selection_only");
     selRow.append(selBox, selText);
     this.selectionOnlyRow = selRow;
     this.selectionOnlyBox = selBox;
@@ -221,7 +233,7 @@ export class DiagnosticsWindow {
     swatchObs.className = "omega-swatch";
     swatchObs.style.background = HIST_BAR_STROKE;
     const textObs = document.createElement("span");
-    textObs.textContent = t("ui.diagnostics.observed");
+    bindText(textObs, "ui.diagnostics.observed");
     itemObs.append(swatchObs, textObs);
 
     const itemA = document.createElement("span");
@@ -230,7 +242,7 @@ export class DiagnosticsWindow {
     swatchA.className = "omega-swatch";
     swatchA.style.background = this.colorA;
     const textA = document.createElement("span");
-    textA.textContent = t("ui.slot.a.label");
+    bindText(textA, "ui.slot.a.label");
     itemA.append(swatchA, textA);
 
     const itemB = document.createElement("span");
@@ -240,7 +252,7 @@ export class DiagnosticsWindow {
     swatchB.className = "omega-swatch";
     swatchB.style.background = this.colorB;
     const textB = document.createElement("span");
-    textB.textContent = t("ui.slot.b.label");
+    bindText(textB, "ui.slot.b.label");
     itemB.append(swatchB, textB);
     legend.append(itemObs, itemA, itemB);
     this.swatchA = swatchA;
@@ -262,6 +274,15 @@ export class DiagnosticsWindow {
       this.legendBItem.hidden = !enabled;
     }
     this.refresh();
+  }
+
+  refreshLocale(): void {
+    for (const fn of this.i18nUpdaters) {
+      fn();
+    }
+    if (this.rootEl) {
+      this.refresh();
+    }
   }
 
   setHasSelection(hasSelection: boolean): void {

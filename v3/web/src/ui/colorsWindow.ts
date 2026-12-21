@@ -16,7 +16,7 @@ import {
   type ScalarBounds,
 } from "../renderer/colormap.js";
 import { DEFAULT_DISPLAY_PALETTE, type DisplayPalette } from "../renderer/index.js";
-import { createFloatingTitleBar } from "./floatingWindow.js";
+import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
 
 const COLOR_BY_OPTIONS: readonly { value: ColorByMode; labelKey: string }[] = [
   { value: "solid", labelKey: "ui.colors.by.solid" },
@@ -93,6 +93,7 @@ export interface ColorsWindowCallbacks {
 
 export interface ColorsWindowController {
   updateLegend: (bounds: ScalarBounds | null, appearance: RenderAppearance) => void;
+  refreshLocale: () => void;
 }
 
 export function mountColorsWindow(
@@ -103,6 +104,16 @@ export function mountColorsWindow(
   container.innerHTML = "";
   const palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
   const appearance: RenderAppearance = { ...DEFAULT_RENDER_APPEARANCE };
+  let lastBounds: ScalarBounds | null = null;
+  const i18nUpdaters: (() => void)[] = [
+    () => updateFloatingTitleBar(container, t("ui.colors.title")),
+  ];
+  const bindText = (el: HTMLElement, key: string): void => {
+    el.textContent = t(key);
+    i18nUpdaters.push(() => {
+      el.textContent = t(key);
+    });
+  };
 
   const titleBar = createFloatingTitleBar(container, t("ui.colors.title"), onClose);
   const body = document.createElement("div");
@@ -114,7 +125,7 @@ export function mountColorsWindow(
     const row = document.createElement("label");
     row.className = "color-row";
     const text = document.createElement("span");
-    text.textContent = t(labelKey);
+    bindText(text, labelKey);
     const picker = document.createElement("input");
     picker.type = "color";
     picker.value = palette[key];
@@ -131,19 +142,19 @@ export function mountColorsWindow(
   // 2. Scientific color mapping & point-cloud appearance controls.
   const sectionTitle = document.createElement("div");
   sectionTitle.className = "colors-section-title";
-  sectionTitle.textContent = t("ui.colors.mapping.title");
+  bindText(sectionTitle, "ui.colors.mapping.title");
   body.append(sectionTitle);
 
   const colorByRow = document.createElement("label");
   colorByRow.className = "color-control-col";
   const colorByLbl = document.createElement("span");
-  colorByLbl.textContent = t("ui.colors.by.label");
+  bindText(colorByLbl, "ui.colors.by.label");
   const colorBySelect = document.createElement("select");
   colorBySelect.dataset.testid = "color-by-select";
   for (const opt of COLOR_BY_OPTIONS) {
     const option = document.createElement("option");
     option.value = opt.value;
-    option.textContent = t(opt.labelKey);
+    bindText(option, opt.labelKey);
     colorBySelect.append(option);
   }
   colorBySelect.value = appearance.colorBy;
@@ -156,13 +167,13 @@ export function mountColorsWindow(
   const colormapRow = document.createElement("label");
   colormapRow.className = "color-control-col";
   const colormapLbl = document.createElement("span");
-  colormapLbl.textContent = t("ui.colors.palette.label");
+  bindText(colormapLbl, "ui.colors.palette.label");
   const colormapSelect = document.createElement("select");
   colormapSelect.dataset.testid = "colormap-select";
   for (const opt of COLORMAP_OPTIONS) {
     const option = document.createElement("option");
     option.value = opt.value;
-    option.textContent = t(opt.labelKey);
+    bindText(option, opt.labelKey);
     colormapSelect.append(option);
   }
   colormapSelect.value = appearance.colormap;
@@ -171,13 +182,13 @@ export function mountColorsWindow(
   const scaleRow = document.createElement("label");
   scaleRow.className = "color-control-col";
   const scaleLbl = document.createElement("span");
-  scaleLbl.textContent = t("ui.colors.scale.label");
+  bindText(scaleLbl, "ui.colors.scale.label");
   const scaleSelect = document.createElement("select");
   scaleSelect.dataset.testid = "color-scale-select";
   for (const opt of SCALE_OPTIONS) {
     const option = document.createElement("option");
     option.value = opt.value;
-    option.textContent = t(opt.labelKey);
+    bindText(option, opt.labelKey);
     scaleSelect.append(option);
   }
   scaleSelect.value = appearance.scale;
@@ -192,7 +203,7 @@ export function mountColorsWindow(
   const sizeHeader = document.createElement("span");
   sizeHeader.className = "color-slider-head";
   const sizeText = document.createElement("span");
-  sizeText.textContent = t("ui.colors.point_size");
+  bindText(sizeText, "ui.colors.point_size");
   const sizeValEl = document.createElement("strong");
   sizeValEl.dataset.testid = "point-size-val";
   sizeHeader.append(sizeText, sizeValEl);
@@ -212,7 +223,7 @@ export function mountColorsWindow(
   const opacityHeader = document.createElement("span");
   opacityHeader.className = "color-slider-head";
   const opacityText = document.createElement("span");
-  opacityText.textContent = t("ui.colors.opacity");
+  bindText(opacityText, "ui.colors.opacity");
   const opacityValEl = document.createElement("strong");
   opacityValEl.dataset.testid = "point-opacity-val";
   opacityHeader.append(opacityText, opacityValEl);
@@ -234,7 +245,7 @@ export function mountColorsWindow(
   additiveBox.checked = appearance.additive;
   additiveBox.dataset.testid = "additive-blend-toggle";
   const additiveLbl = document.createElement("span");
-  additiveLbl.textContent = t("ui.colors.additive");
+  bindText(additiveLbl, "ui.colors.additive");
   additiveRow.append(additiveBox, additiveLbl);
   body.append(additiveRow);
 
@@ -300,7 +311,7 @@ export function mountColorsWindow(
   resetBtn.type = "button";
   resetBtn.className = "header-btn";
   resetBtn.dataset.testid = "color-reset-btn";
-  resetBtn.textContent = t("ui.colors.reset");
+  bindText(resetBtn, "ui.colors.reset");
   resetBtn.addEventListener("click", () => {
     Object.assign(palette, DEFAULT_DISPLAY_PALETTE);
     Object.assign(appearance, DEFAULT_RENDER_APPEARANCE);
@@ -324,34 +335,43 @@ export function mountColorsWindow(
   callbacks.onPaletteChange({ ...palette });
   callbacks.onAppearanceChange({ ...appearance });
 
-  return {
-    updateLegend: (bounds: ScalarBounds | null, nextAppearance: RenderAppearance) => {
-      legendBar.style.background = buildColormapGradientCss(nextAppearance.colormap);
-      if (nextAppearance.colorBy === "solid" || !bounds || bounds.totalCount === 0) {
-        legendBox.hidden = true;
-        return;
-      }
-      legendBox.hidden = false;
-      if (bounds.validCount === 0) {
-        legendLeft.textContent = "—";
-        legendUnit.textContent = unitForColorBy(nextAppearance.colorBy);
-        legendRight.textContent = "—";
-        legendNote.hidden = false;
-        legendNote.textContent = t("ui.colors.legend.none_available");
-        return;
-      }
-      const leftVal = bounds.invert ? bounds.max : bounds.min;
-      const rightVal = bounds.invert ? bounds.min : bounds.max;
-      legendLeft.textContent = formatBoundValue(leftVal, nextAppearance.colorBy);
+  const updateLegend = (bounds: ScalarBounds | null, nextAppearance: RenderAppearance): void => {
+    lastBounds = bounds;
+    legendBar.style.background = buildColormapGradientCss(nextAppearance.colormap);
+    if (nextAppearance.colorBy === "solid" || !bounds || bounds.totalCount === 0) {
+      legendBox.hidden = true;
+      return;
+    }
+    legendBox.hidden = false;
+    if (bounds.validCount === 0) {
+      legendLeft.textContent = "—";
       legendUnit.textContent = unitForColorBy(nextAppearance.colorBy);
-      legendRight.textContent = formatBoundValue(rightVal, nextAppearance.colorBy);
-      const missing = Math.max(0, bounds.totalCount - bounds.validCount);
-      if (missing > 0) {
-        legendNote.hidden = false;
-        legendNote.textContent = t("ui.colors.legend.missing", { missing });
-      } else {
-        legendNote.hidden = true;
+      legendRight.textContent = "—";
+      legendNote.hidden = false;
+      legendNote.textContent = t("ui.colors.legend.none_available");
+      return;
+    }
+    const leftVal = bounds.invert ? bounds.max : bounds.min;
+    const rightVal = bounds.invert ? bounds.min : bounds.max;
+    legendLeft.textContent = formatBoundValue(leftVal, nextAppearance.colorBy);
+    legendUnit.textContent = unitForColorBy(nextAppearance.colorBy);
+    legendRight.textContent = formatBoundValue(rightVal, nextAppearance.colorBy);
+    const missing = Math.max(0, bounds.totalCount - bounds.validCount);
+    if (missing > 0) {
+      legendNote.hidden = false;
+      legendNote.textContent = t("ui.colors.legend.missing", { missing });
+    } else {
+      legendNote.hidden = true;
+    }
+  };
+
+  return {
+    updateLegend,
+    refreshLocale: () => {
+      for (const fn of i18nUpdaters) {
+        fn();
       }
+      updateLegend(lastBounds, appearance);
     },
   };
 }

@@ -9,8 +9,12 @@
  */
 
 import { t } from "../i18n.js";
-import { createFloatingTitleBar } from "./floatingWindow.js";
+import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
 import type { ModelSlot } from "./index.js";
+
+export interface SandboxWindowController {
+  refreshLocale: () => void;
+}
 
 const DEFAULT_H0 = 67.66;
 const DEFAULT_H0_MIN = 10.0;
@@ -177,19 +181,28 @@ export function mountSandboxWindow(
   container: HTMLElement,
   onClose: () => void,
   callbacks: SandboxWindowCallbacks,
-): void {
+): SandboxWindowController {
   container.replaceChildren();
 
   let paramsList: CustomParameterDto[] = [defaultH0Spec(callbacks.getCurrentH0("A"))];
 
   const titleBar = createFloatingTitleBar(container, t("ui.sandbox.title"), onClose);
+  const i18nUpdaters: (() => void)[] = [
+    () => updateFloatingTitleBar(container, t("ui.sandbox.title")),
+  ];
+  const bindText = (el: HTMLElement, key: string): void => {
+    el.textContent = t(key);
+    i18nUpdaters.push(() => {
+      el.textContent = t(key);
+    });
+  };
 
   const body = document.createElement("div");
   body.className = "floating-body sandbox-body";
 
   // Geometry & curvature.
   const geomLabel = document.createElement("label");
-  geomLabel.textContent = t("ui.sandbox.geometry.title");
+  bindText(geomLabel, "ui.sandbox.geometry.title");
   const geomRow = document.createElement("div");
   geomRow.className = "sandbox-geom-row";
   const sigSelect = document.createElement("select");
@@ -201,13 +214,13 @@ export function mountSandboxWindow(
   ] as const) {
     const opt = document.createElement("option");
     opt.value = val;
-    opt.textContent = t(key);
+    bindText(opt, key);
     sigSelect.append(opt);
   }
   const ok0Wrap = document.createElement("label");
   ok0Wrap.className = "sandbox-ok0-wrap";
   const ok0Span = document.createElement("span");
-  ok0Span.textContent = t("ui.sandbox.ok0.label");
+  bindText(ok0Span, "ui.sandbox.ok0.label");
   const ok0Input = document.createElement("input");
   ok0Input.type = "number";
   ok0Input.step = "0.05";
@@ -234,23 +247,24 @@ export function mountSandboxWindow(
   modeSelect.dataset.testid = "sandbox-mode";
   const optHubble = document.createElement("option");
   optHubble.value = "hubble";
-  optHubble.textContent = t("ui.sandbox.mode.hubble");
+  bindText(optHubble, "ui.sandbox.mode.hubble");
   const optDistance = document.createElement("option");
   optDistance.value = "distance";
-  optDistance.textContent = t("ui.sandbox.mode.distance");
+  bindText(optDistance, "ui.sandbox.mode.distance");
   modeSelect.append(optHubble, optDistance);
 
   const exprLabel = document.createElement("label");
-  exprLabel.textContent = t("ui.sandbox.expr.label");
+  const exprLabelText = document.createElement("span");
+  bindText(exprLabelText, "ui.sandbox.expr.label");
   const exprInput = document.createElement("input");
   exprInput.type = "text";
   exprInput.className = "sandbox-expr";
   exprInput.value = "(1 + z)^1.5";
   exprInput.dataset.testid = "sandbox-expr";
-  exprLabel.append(exprInput);
+  exprLabel.append(exprLabelText, exprInput);
 
   const hint = document.createElement("p");
-  hint.textContent = t("ui.sandbox.hint");
+  bindText(hint, "ui.sandbox.hint");
   body.append(modeSelect, exprLabel, hint);
 
   // Helper to create an optional equation input inside a collapsible <details>.
@@ -258,7 +272,7 @@ export function mountSandboxWindow(
     const lbl = document.createElement("label");
     lbl.className = "sandbox-sub-field";
     const span = document.createElement("span");
-    span.textContent = t(labelKey);
+    bindText(span, labelKey);
     const inp = document.createElement("input");
     inp.type = "text";
     inp.className = "sandbox-expr";
@@ -271,7 +285,7 @@ export function mountSandboxWindow(
   const obsDetails = document.createElement("details");
   obsDetails.className = "sandbox-details";
   const obsSummary = document.createElement("summary");
-  obsSummary.textContent = t("ui.sandbox.observables.title");
+  bindText(obsSummary, "ui.sandbox.observables.title");
   const dlInput = makeExprField("ui.sandbox.obs.dl", "sandbox-dl");
   const daInput = makeExprField("ui.sandbox.obs.da", "sandbox-da");
   const tlInput = makeExprField("ui.sandbox.obs.tl", "sandbox-tl");
@@ -289,9 +303,9 @@ export function mountSandboxWindow(
   const embedDetails = document.createElement("details");
   embedDetails.className = "sandbox-details";
   const embedSummary = document.createElement("summary");
-  embedSummary.textContent = t("ui.sandbox.embed.title");
+  bindText(embedSummary, "ui.sandbox.embed.title");
   const embedHint = document.createElement("p");
-  embedHint.textContent = t("ui.sandbox.embed.hint");
+  bindText(embedHint, "ui.sandbox.embed.hint");
   const exInput = makeExprField("ui.sandbox.embed.x", "sandbox-embed-x");
   const eyInput = makeExprField("ui.sandbox.embed.y", "sandbox-embed-y");
   const ezInput = makeExprField("ui.sandbox.embed.z", "sandbox-embed-z");
@@ -310,7 +324,7 @@ export function mountSandboxWindow(
   const paramsDetails = document.createElement("details");
   paramsDetails.className = "sandbox-details";
   const paramsSummary = document.createElement("summary");
-  paramsSummary.textContent = t("ui.sandbox.params.title");
+  bindText(paramsSummary, "ui.sandbox.params.title");
   const paramsContainer = document.createElement("div");
   paramsContainer.className = "sandbox-params-list";
 
@@ -393,7 +407,7 @@ export function mountSandboxWindow(
   const addParamBtn = document.createElement("button");
   addParamBtn.type = "button";
   addParamBtn.className = "header-btn";
-  addParamBtn.textContent = t("ui.sandbox.params.add");
+  bindText(addParamBtn, "ui.sandbox.params.add");
   addParamBtn.addEventListener("click", () => {
     const idx = paramsList.length;
     paramsList.push({
@@ -469,15 +483,19 @@ export function mountSandboxWindow(
 
   const targetSlotSelect = document.createElement("select");
   targetSlotSelect.dataset.testid = "sandbox-target-slot";
-  targetSlotSelect.title = t("ui.sandbox.target_slot");
-  targetSlotSelect.setAttribute("aria-label", t("ui.sandbox.target_slot"));
+  const syncTargetSlotAttrs = (): void => {
+    targetSlotSelect.title = t("ui.sandbox.target_slot");
+    targetSlotSelect.setAttribute("aria-label", t("ui.sandbox.target_slot"));
+  };
+  syncTargetSlotAttrs();
+  i18nUpdaters.push(syncTargetSlotAttrs);
   for (const [val, key] of [
     ["A", "ui.slot.a.label"],
     ["B", "ui.slot.b.label"],
   ] as const) {
     const opt = document.createElement("option");
     opt.value = val;
-    opt.textContent = t(key);
+    bindText(opt, key);
     targetSlotSelect.append(opt);
   }
   const currentTargetSlot = (): ModelSlot => (targetSlotSelect.value === "B" ? "B" : "A");
@@ -497,7 +515,7 @@ export function mountSandboxWindow(
   const jsonDetails = document.createElement("details");
   jsonDetails.className = "sandbox-details";
   const jsonSummary = document.createElement("summary");
-  jsonSummary.textContent = t("ui.sandbox.json.title");
+  bindText(jsonSummary, "ui.sandbox.json.title");
 
   const presetRow = document.createElement("div");
   presetRow.className = "sandbox-btn-row";
@@ -505,7 +523,7 @@ export function mountSandboxWindow(
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "header-btn sandbox-mini-btn";
-    btn.textContent = t(preset.labelKey);
+    bindText(btn, preset.labelKey);
     btn.addEventListener("click", () => {
       loadConfigIntoForm(preset.config);
       tryApply(JSON.stringify(preset.config));
@@ -523,7 +541,7 @@ export function mountSandboxWindow(
   const exportBtn = document.createElement("button");
   exportBtn.type = "button";
   exportBtn.className = "header-btn sandbox-mini-btn";
-  exportBtn.textContent = t("ui.sandbox.json.export");
+  bindText(exportBtn, "ui.sandbox.json.export");
   exportBtn.addEventListener("click", () => {
     jsonArea.value =
       callbacks.onRequestExportJson(currentTargetSlot()) ?? JSON.stringify(buildConfig(), null, 2);
@@ -532,7 +550,7 @@ export function mountSandboxWindow(
   const importBtn = document.createElement("button");
   importBtn.type = "button";
   importBtn.className = "header-btn sandbox-mini-btn";
-  importBtn.textContent = t("ui.sandbox.json.import");
+  bindText(importBtn, "ui.sandbox.json.import");
   importBtn.addEventListener("click", () => {
     try {
       const parsed = JSON.parse(jsonArea.value) as CustomModelConfigDto;
@@ -547,7 +565,7 @@ export function mountSandboxWindow(
   const downloadBtn = document.createElement("button");
   downloadBtn.type = "button";
   downloadBtn.className = "header-btn sandbox-mini-btn";
-  downloadBtn.textContent = t("ui.sandbox.json.download");
+  bindText(downloadBtn, "ui.sandbox.json.download");
   downloadBtn.addEventListener("click", () => {
     const content =
       callbacks.onRequestExportJson(currentTargetSlot()) ?? JSON.stringify(buildConfig(), null, 2);
@@ -570,7 +588,7 @@ export function mountSandboxWindow(
   const applyBtn = document.createElement("button");
   applyBtn.type = "button";
   applyBtn.className = "header-btn";
-  applyBtn.textContent = t("ui.sandbox.apply_slot");
+  bindText(applyBtn, "ui.sandbox.apply_slot");
   applyBtn.dataset.testid = "sandbox-apply";
   applyBtn.addEventListener("click", () => {
     tryApply(JSON.stringify(buildConfig()));
@@ -579,4 +597,13 @@ export function mountSandboxWindow(
 
   body.append(errorEl, applyRow);
   container.append(titleBar, body);
+
+  return {
+    refreshLocale: () => {
+      for (const fn of i18nUpdaters) {
+        fn();
+      }
+      renderParamsEditor();
+    },
+  };
 }

@@ -7,7 +7,14 @@
  */
 
 import "./style.css";
-import { t } from "./i18n.js";
+import {
+  SUPPORTED_LOCALES,
+  activeLocale,
+  isLocaleCode,
+  onLocaleChange,
+  setLocale,
+  t,
+} from "./i18n.js";
 import {
   WebGl2CosmographyRenderer,
   type DisplayPalette,
@@ -55,7 +62,10 @@ import {
   mountOnlineCatalogWindow,
   type OnlineCatalogController,
 } from "./ui/onlineCatalogWindow.js";
-import { mountSandboxWindow } from "./ui/sandboxWindow.js";
+import {
+  mountSandboxWindow,
+  type SandboxWindowController,
+} from "./ui/sandboxWindow.js";
 import {
   compressCatalogCsv,
   loadCachedCatalog,
@@ -301,6 +311,10 @@ export async function bootstrap(): Promise<void> {
   const diagnosticsToggle = document.querySelector<HTMLButtonElement>(
     "[data-testid='diagnostics-toggle']",
   );
+  const localeSelect = document.querySelector<HTMLSelectElement>(
+    "[data-testid='locale-select']",
+  );
+  const appTitleEl = document.getElementById("app-title");
   const onlineWindowEl = document.querySelector<HTMLElement>(
     "[data-testid='online-catalog-window']",
   );
@@ -320,6 +334,7 @@ export async function bootstrap(): Promise<void> {
   let wasmVersion = "";
   let ui: DomUniverseUiController | null = null;
   let colorsController: ColorsWindowController | null = null;
+  let sandboxController: SandboxWindowController | null = null;
   let onlineController: OnlineCatalogController | null = null;
   let activeSyncState: OnlineSyncState | null = null;
   const updateSyncState = (syncState: OnlineSyncState | null): void => {
@@ -1164,7 +1179,7 @@ export async function bootstrap(): Promise<void> {
 
   if (sandboxToggle && sandboxWindow) {
     sandboxToggle.textContent = t("ui.sandbox.toggle");
-    mountSandboxWindow(
+    sandboxController = mountSandboxWindow(
       sandboxWindow,
       () => {
         sandboxWindow.hidden = true;
@@ -1321,6 +1336,63 @@ export async function bootstrap(): Promise<void> {
       },
     );
   }
+
+  if (localeSelect) {
+    for (const code of SUPPORTED_LOCALES) {
+      const opt = document.createElement("option");
+      opt.value = code;
+      opt.textContent = t(`ui.locale.${code}`);
+      localeSelect.append(opt);
+    }
+    localeSelect.value = activeLocale();
+    localeSelect.addEventListener("change", () => {
+      if (isLocaleCode(localeSelect.value)) {
+        setLocale(localeSelect.value);
+      }
+    });
+  }
+
+  const syncHeaderLocale = (): void => {
+    const loc = activeLocale();
+    document.documentElement.lang = loc;
+    document.title = t("ui.app.title");
+    if (appTitleEl) {
+      appTitleEl.textContent = t("ui.app.title");
+    }
+    if (appEl) {
+      appEl.dataset.dropLabel = t("ui.catalog.dropping");
+    }
+    if (localeSelect) {
+      localeSelect.value = loc;
+      localeSelect.title = t("ui.locale.label");
+      localeSelect.setAttribute("aria-label", t("ui.locale.label"));
+      for (const opt of Array.from(localeSelect.options)) {
+        opt.textContent = t(`ui.locale.${opt.value}`);
+      }
+    }
+    if (omegaToggle) omegaToggle.textContent = t("ui.omega_plane.toggle");
+    if (colorsToggle) colorsToggle.textContent = t("ui.colors.toggle");
+    if (sandboxToggle) sandboxToggle.textContent = t("ui.sandbox.toggle");
+    if (diagnosticsToggle) diagnosticsToggle.textContent = t("ui.diagnostics.toggle");
+    if (statusEl.dataset.state === "ready" && wasmVersion) {
+      statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
+    } else if (statusEl.dataset.state === "missing-wasm") {
+      statusEl.textContent = t("ui.wasm.status.missing");
+    } else if (!statusEl.dataset.state) {
+      statusEl.textContent = t("ui.wasm.status.loading");
+    }
+  };
+  syncHeaderLocale();
+
+  onLocaleChange(() => {
+    syncHeaderLocale();
+    ui?.refreshLocale();
+    sixViews.refreshLocale();
+    colorsController?.refreshLocale();
+    diagnosticsWindow.refreshLocale();
+    onlineController?.refreshLocale();
+    sandboxController?.refreshLocale();
+  });
 
   try {
     const mod = await tryLoadWasm();

@@ -137,6 +137,7 @@ export interface UniverseUiController {
   setCatalogCount(count: number): void;
   setCachedCatalogInfo(count: number | null): void;
   setComparisonReport(report: ComparisonReportDto | null): void;
+  refreshLocale(): void;
   applyFrameDelta(
     dRaDeg: number,
     dDecDeg: number,
@@ -199,6 +200,16 @@ export class DomUniverseUiController implements UniverseUiController {
   private rulerClearBtn: HTMLButtonElement | null = null;
   private readonly tabButtons = new Map<ControlsTabId, HTMLButtonElement>();
   private readonly tabPanels = new Map<ControlsTabId, HTMLElement>();
+  private readonly i18nUpdaters: (() => void)[] = [];
+  private readonly paramTitleUpdaters: Record<ModelSlot, (() => void)[]> = { A: [], B: [] };
+  private abEnabledState = false;
+  private lastCurvature: [string, string | undefined] | null = null;
+  private lastCatalogCount = 0;
+  private lastCachedCount: number | null = null;
+  private lastComparisonReport: ComparisonReportDto | null = null;
+  private lastSelectionSummary: SelectionSummaryDto | null = null;
+  private lastRulerFirst: CatalogObjectInfoDto | null = null;
+  private lastRulerMeasurement: GeodesicMeasurementDto | null = null;
   private readonly omegaPlane = new OmegaPlaneWidget();
   private readonly paramControls: Record<
     ModelSlot,
@@ -221,13 +232,21 @@ export class DomUniverseUiController implements UniverseUiController {
     this.callbacks = callbacks;
   }
 
+  private bindText(el: HTMLElement, key: string): void {
+    el.textContent = t(key);
+    this.i18nUpdaters.push(() => {
+      el.textContent = t(key);
+    });
+  }
+
   mount(root: HTMLElement): void {
     root.innerHTML = "";
+    this.i18nUpdaters.length = 0;
 
     const fileGroup = document.createElement("section");
     fileGroup.className = "panel-group";
     const fileLabel = document.createElement("label");
-    fileLabel.textContent = t("ui.catalog.import.label");
+    this.bindText(fileLabel, "ui.catalog.import.label");
     const fileInput = document.createElement("input");
     fileInput.type = "file";
     fileInput.accept = ".txt,.csv,.tsv,.tab,.json,.xml,.vot,.votable,.html,.htm,.fits,.fit,.gz";
@@ -241,12 +260,12 @@ export class DomUniverseUiController implements UniverseUiController {
     const dropHint = document.createElement("p");
     dropHint.className = "drop-hint";
     dropHint.dataset.testid = "catalog-drop-hint";
-    dropHint.textContent = t("ui.catalog.drop_hint");
+    this.bindText(dropHint, "ui.catalog.drop_hint");
     const sampleBtn = document.createElement("button");
     sampleBtn.type = "button";
     sampleBtn.className = "header-btn online-toggle-btn";
     sampleBtn.dataset.testid = "catalog-sample-btn";
-    sampleBtn.textContent = t("ui.catalog.sample");
+    this.bindText(sampleBtn, "ui.catalog.sample");
     sampleBtn.addEventListener("click", () => {
       this.callbacks.onLoadSampleCatalog();
     });
@@ -254,7 +273,7 @@ export class DomUniverseUiController implements UniverseUiController {
     onlineBtn.type = "button";
     onlineBtn.className = "header-btn online-toggle-btn";
     onlineBtn.dataset.testid = "online-catalog-toggle";
-    onlineBtn.textContent = t("ui.online.toggle");
+    this.bindText(onlineBtn, "ui.online.toggle");
     onlineBtn.addEventListener("click", () => {
       this.callbacks.onOpenOnlineCatalog();
     });
@@ -264,7 +283,7 @@ export class DomUniverseUiController implements UniverseUiController {
     exportBtn.type = "button";
     exportBtn.className = "header-btn";
     exportBtn.dataset.testid = "catalog-export-btn";
-    exportBtn.textContent = t("ui.catalog.export");
+    this.bindText(exportBtn, "ui.catalog.export");
     exportBtn.disabled = true;
     exportBtn.addEventListener("click", () => {
       this.callbacks.onExportCatalog();
@@ -300,7 +319,7 @@ export class DomUniverseUiController implements UniverseUiController {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "controls-tab-btn";
-      btn.textContent = t(labelKey);
+      this.bindText(btn, labelKey);
       btn.setAttribute("role", "tab");
       btn.dataset.testid = `tab-${id}`;
       btn.addEventListener("click", () => this.setActiveTab(id));
@@ -322,7 +341,7 @@ export class DomUniverseUiController implements UniverseUiController {
     const viewGroup = document.createElement("section");
     viewGroup.className = "panel-group";
     const viewModeLabel = document.createElement("label");
-    viewModeLabel.textContent = t("ui.view.mode.label");
+    this.bindText(viewModeLabel, "ui.view.mode.label");
     const viewModeSelect = document.createElement("select");
     viewModeSelect.dataset.testid = "view-mode-select";
     const morphOpt = document.createElement("option");
@@ -330,11 +349,11 @@ export class DomUniverseUiController implements UniverseUiController {
     morphOpt.textContent = t("ui.view.mode.simple");
     const splitOpt = document.createElement("option");
     splitOpt.value = "split";
-    splitOpt.textContent = t("ui.view.mode.split");
+    this.bindText(splitOpt, "ui.view.mode.split");
     splitOpt.hidden = true;
     const sixOpt = document.createElement("option");
     sixOpt.value = "six";
-    sixOpt.textContent = t("ui.view.mode.six");
+    this.bindText(sixOpt, "ui.view.mode.six");
     viewModeSelect.append(morphOpt, splitOpt, sixOpt);
     viewModeSelect.addEventListener("change", () => {
       this.callbacks.onViewModeChange(viewModeSelect.value as ViewMode);
@@ -345,7 +364,7 @@ export class DomUniverseUiController implements UniverseUiController {
 
     const proj3dWrap = document.createElement("div");
     const proj3dLabel = document.createElement("label");
-    proj3dLabel.textContent = t("ui.projection3d.label");
+    this.bindText(proj3dLabel, "ui.projection3d.label");
     const proj3dSelect = document.createElement("select");
     proj3dSelect.dataset.testid = "projection-3d-select";
     for (const [val, key] of [
@@ -355,14 +374,14 @@ export class DomUniverseUiController implements UniverseUiController {
     ] as const) {
       const opt = document.createElement("option");
       opt.value = val;
-      opt.textContent = t(key);
+      this.bindText(opt, key);
       proj3dSelect.append(opt);
     }
     proj3dSelect.addEventListener("change", () => {
       this.callbacks.onProjection3dChange(proj3dSelect.value as Projection3DMode);
     });
     const proj3dFlatHint = document.createElement("p");
-    proj3dFlatHint.textContent = t("ui.projection3d.flat_hint");
+    this.bindText(proj3dFlatHint, "ui.projection3d.flat_hint");
     proj3dFlatHint.dataset.testid = "projection-3d-flat-hint";
     proj3dWrap.append(proj3dLabel, proj3dSelect, proj3dFlatHint);
     this.projection3dRowEl = proj3dWrap;
@@ -383,14 +402,14 @@ export class DomUniverseUiController implements UniverseUiController {
     });
     this.abCheckboxEl = abCheckbox;
     const abText = document.createElement("span");
-    abText.textContent = t("ui.ab.enable.label");
+    this.bindText(abText, "ui.ab.enable.label");
     abRow.append(abCheckbox, abText);
 
     const abControls = document.createElement("div");
     abControls.className = "ab-controls";
     abControls.hidden = true;
     const morphLabel = document.createElement("label");
-    morphLabel.textContent = t("ui.morph.label");
+    this.bindText(morphLabel, "ui.morph.label");
     const morphInput = document.createElement("input");
     morphInput.type = "range";
     morphInput.min = String(MORPH_SLIDER_MIN);
@@ -427,7 +446,7 @@ export class DomUniverseUiController implements UniverseUiController {
       const wrap = document.createElement("label");
       wrap.className = "iso-field";
       const span = document.createElement("span");
-      span.textContent = t(labelKey);
+      this.bindText(span, labelKey);
       const input = document.createElement("input");
       input.type = "number";
       input.min = String(min);
@@ -481,7 +500,7 @@ export class DomUniverseUiController implements UniverseUiController {
       this.callbacks.onIsotropicChange({ ...this.isoParams });
     });
     const isoText = document.createElement("span");
-    isoText.textContent = t("ui.isotropic.toggle.label");
+    this.bindText(isoText, "ui.isotropic.toggle.label");
     isoRow.append(isoCheckbox, isoText);
 
     viewGroup.append(viewModeLabel, viewModeSelect, proj3dWrap, isoRow, isoParamsEl);
@@ -489,8 +508,8 @@ export class DomUniverseUiController implements UniverseUiController {
     const frameGroup = this.createFrameSection();
     const selectionGroup = this.createSelectionSection();
     const rulerGroup = this.createRulerSection();
-    const slotAGroup = this.createSlotSection("A", t("ui.slot.a.label"));
-    const slotBGroup = this.createSlotSection("B", t("ui.slot.b.label"));
+    const slotAGroup = this.createSlotSection("A", "ui.slot.a.label");
+    const slotBGroup = this.createSlotSection("B", "ui.slot.b.label");
     slotBGroup.section.hidden = true;
     this.slotASelect = slotAGroup.select;
     this.slotAParams = slotAGroup.params;
@@ -523,7 +542,7 @@ export class DomUniverseUiController implements UniverseUiController {
     section.dataset.testid = "selection-controls";
 
     const title = document.createElement("label");
-    title.textContent = t("ui.selection.title");
+    this.bindText(title, "ui.selection.title");
 
     const modeRow = document.createElement("label");
     modeRow.className = "checkbox-row";
@@ -539,7 +558,7 @@ export class DomUniverseUiController implements UniverseUiController {
     });
     this.selectionModeBox = modeBox;
     const modeText = document.createElement("span");
-    modeText.textContent = t("ui.selection.mode");
+    this.bindText(modeText, "ui.selection.mode");
     modeRow.append(modeBox, modeText);
 
     const isolateRow = document.createElement("label");
@@ -552,7 +571,7 @@ export class DomUniverseUiController implements UniverseUiController {
       this.callbacks.onSelectionIsolateChange(isolateBox.checked);
     });
     const isolateText = document.createElement("span");
-    isolateText.textContent = t("ui.selection.isolate");
+    this.bindText(isolateText, "ui.selection.isolate");
     isolateRow.append(isolateBox, isolateText);
     this.selectionIsolateBox = isolateBox;
 
@@ -566,14 +585,14 @@ export class DomUniverseUiController implements UniverseUiController {
     const centerBtn = document.createElement("button");
     centerBtn.type = "button";
     centerBtn.className = "header-btn";
-    centerBtn.textContent = t("ui.selection.center");
+    this.bindText(centerBtn, "ui.selection.center");
     centerBtn.dataset.testid = "selection-center-btn";
     centerBtn.disabled = true;
     centerBtn.addEventListener("click", () => this.callbacks.onSelectionCenter());
     const clearBtn = document.createElement("button");
     clearBtn.type = "button";
     clearBtn.className = "header-btn";
-    clearBtn.textContent = t("ui.selection.clear");
+    this.bindText(clearBtn, "ui.selection.clear");
     clearBtn.dataset.testid = "selection-clear-btn";
     clearBtn.disabled = true;
     clearBtn.addEventListener("click", () => this.callbacks.onSelectionClear());
@@ -582,7 +601,7 @@ export class DomUniverseUiController implements UniverseUiController {
     this.selectionClearBtn = clearBtn;
 
     const hint = document.createElement("p");
-    hint.textContent = t("ui.selection.hint");
+    this.bindText(hint, "ui.selection.hint");
 
     this.setSelectionSummary(null);
     section.append(title, modeRow, isolateRow, this.selectionCountEl, this.selectionZEl, btnRow, hint);
@@ -595,7 +614,7 @@ export class DomUniverseUiController implements UniverseUiController {
     section.dataset.testid = "ruler-controls";
 
     const title = document.createElement("label");
-    title.textContent = t("ui.ruler.title");
+    this.bindText(title, "ui.ruler.title");
 
     const modeRow = document.createElement("label");
     modeRow.className = "checkbox-row";
@@ -611,7 +630,7 @@ export class DomUniverseUiController implements UniverseUiController {
     });
     this.rulerModeBox = modeBox;
     const modeText = document.createElement("span");
-    modeText.textContent = t("ui.ruler.mode");
+    this.bindText(modeText, "ui.ruler.mode");
     modeRow.append(modeBox, modeText);
 
     const readout = document.createElement("div");
@@ -622,7 +641,7 @@ export class DomUniverseUiController implements UniverseUiController {
     const clearBtn = document.createElement("button");
     clearBtn.type = "button";
     clearBtn.className = "header-btn";
-    clearBtn.textContent = t("ui.ruler.clear");
+    this.bindText(clearBtn, "ui.ruler.clear");
     clearBtn.dataset.testid = "ruler-clear-btn";
     clearBtn.disabled = true;
     clearBtn.addEventListener("click", () => this.callbacks.onRulerClear());
@@ -637,6 +656,8 @@ export class DomUniverseUiController implements UniverseUiController {
     first: CatalogObjectInfoDto | null,
     measurement: GeodesicMeasurementDto | null,
   ): void {
+    this.lastRulerFirst = first;
+    this.lastRulerMeasurement = measurement;
     const el = this.rulerReadoutEl;
     if (!el) {
       return;
@@ -705,6 +726,7 @@ export class DomUniverseUiController implements UniverseUiController {
   }
 
   setSelectionSummary(summary: SelectionSummaryDto | null): void {
+    this.lastSelectionSummary = summary;
     if (!this.selectionCountEl || !this.selectionZEl) {
       return;
     }
@@ -786,6 +808,7 @@ export class DomUniverseUiController implements UniverseUiController {
   }
 
   private applyAbVisibility(enabled: boolean): void {
+    this.abEnabledState = enabled;
     if (this.abControlsEl) {
       this.abControlsEl.hidden = !enabled;
     }
@@ -817,7 +840,7 @@ export class DomUniverseUiController implements UniverseUiController {
     section.dataset.testid = "frame-controls";
 
     const title = document.createElement("label");
-    title.textContent = t("ui.frame.title");
+    this.bindText(title, "ui.frame.title");
     section.append(title);
 
     const buildAxis = (
@@ -833,7 +856,7 @@ export class DomUniverseUiController implements UniverseUiController {
       const header = document.createElement("div");
       header.className = "param-header";
       const name = document.createElement("span");
-      name.textContent = t(labelKey);
+      this.bindText(name, labelKey);
       const valEl = document.createElement("span");
       valEl.className = "param-value";
       valEl.textContent = initial.toFixed(ANGLE_DECIMALS);
@@ -852,6 +875,9 @@ export class DomUniverseUiController implements UniverseUiController {
       const lockLabel = document.createElement("label");
       lockLabel.className = "lock-toggle";
       lockLabel.title = t("ui.frame.lock");
+      this.i18nUpdaters.push(() => {
+        lockLabel.title = t("ui.frame.lock");
+      });
       const lockBox = document.createElement("input");
       lockBox.type = "checkbox";
       lockBox.dataset.testid = `frame-lock-${axis}`;
@@ -892,7 +918,7 @@ export class DomUniverseUiController implements UniverseUiController {
     this.betaValEl = beta.valEl;
 
     const hint = document.createElement("p");
-    hint.textContent = t("ui.frame.drag_hint");
+    this.bindText(hint, "ui.frame.drag_hint");
     section.append(hint);
     return section;
   }
@@ -946,12 +972,12 @@ export class DomUniverseUiController implements UniverseUiController {
 
   private createSlotSection(
     slot: ModelSlot,
-    labelText: string,
+    labelKey: string,
   ): { section: HTMLElement; select: HTMLSelectElement; params: HTMLElement } {
     const section = document.createElement("section");
     section.className = "panel-group";
     const label = document.createElement("label");
-    label.textContent = labelText;
+    this.bindText(label, labelKey);
     const select = document.createElement("select");
     select.dataset.testid = `model-select-${slot}`;
     select.addEventListener("change", () => {
@@ -989,14 +1015,19 @@ export class DomUniverseUiController implements UniverseUiController {
     }
     container.innerHTML = "";
     this.paramControls[slot].clear();
+    this.paramTitleUpdaters[slot] = [];
     for (const spec of specs) {
       const row = document.createElement("div");
       row.className = "param-row";
       const header = document.createElement("div");
       header.className = "param-header";
-      const unitSuffix = spec.unit ? ` (${t(spec.unit)})` : "";
       const title = document.createElement("span");
-      title.textContent = `${spec.symbol} — ${t(spec.label)}${unitSuffix}`;
+      const updateParamTitle = (): void => {
+        const unitSuffix = spec.unit ? ` (${t(spec.unit)})` : "";
+        title.textContent = `${spec.symbol} — ${t(spec.label)}${unitSuffix}`;
+      };
+      updateParamTitle();
+      this.paramTitleUpdaters[slot].push(updateParamTitle);
       header.append(title);
 
       const inputRow = document.createElement("div");
@@ -1076,6 +1107,7 @@ export class DomUniverseUiController implements UniverseUiController {
   }
 
   setCurvatureInfo(geomA: string, geomB?: string): void {
+    this.lastCurvature = [geomA, geomB];
     if (!this.curvatureEl) {
       return;
     }
@@ -1088,6 +1120,7 @@ export class DomUniverseUiController implements UniverseUiController {
   }
 
   setCatalogCount(count: number): void {
+    this.lastCatalogCount = count;
     if (this.exportCatalogBtn) {
       this.exportCatalogBtn.disabled = count === 0;
     }
@@ -1099,6 +1132,7 @@ export class DomUniverseUiController implements UniverseUiController {
   }
 
   setCachedCatalogInfo(count: number | null): void {
+    this.lastCachedCount = count;
     if (!this.restoreCacheBtn) {
       return;
     }
@@ -1111,6 +1145,7 @@ export class DomUniverseUiController implements UniverseUiController {
   }
 
   setComparisonReport(report: ComparisonReportDto | null): void {
+    this.lastComparisonReport = report;
     const formatPct = (val: number | null | undefined): string =>
       val === null || val === undefined
         ? t("ui.ab.na")
@@ -1125,5 +1160,27 @@ export class DomUniverseUiController implements UniverseUiController {
         value: formatPct(report?.max_relative_distance_diff),
       });
     }
+  }
+
+  refreshLocale(): void {
+    for (const fn of this.i18nUpdaters) {
+      fn();
+    }
+    for (const fn of this.paramTitleUpdaters.A) {
+      fn();
+    }
+    for (const fn of this.paramTitleUpdaters.B) {
+      fn();
+    }
+    this.applyAbVisibility(this.abEnabledState);
+    if (this.lastCurvature) {
+      this.setCurvatureInfo(this.lastCurvature[0], this.lastCurvature[1]);
+    }
+    this.setCatalogCount(this.lastCatalogCount);
+    this.setCachedCatalogInfo(this.lastCachedCount);
+    this.setComparisonReport(this.lastComparisonReport);
+    this.setSelectionSummary(this.lastSelectionSummary);
+    this.setRulerState(this.lastRulerFirst, this.lastRulerMeasurement);
+    this.omegaPlane.refreshLocale();
   }
 }

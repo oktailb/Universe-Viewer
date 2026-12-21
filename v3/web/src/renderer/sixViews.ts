@@ -295,6 +295,7 @@ function createEmptyBounds4D(): GlobalBounds4D {
  */
 export class SixViewsGridRenderer {
   private readonly canvases: HTMLCanvasElement[] = [];
+  private readonly captions: HTMLElement[] = [];
   private readonly contexts: (CanvasRenderingContext2D | null)[] = [];
   private readonly viewTransforms: (ViewTransform | null)[] = [];
   private readonly cachedImages: (ImageData | null)[] = [];
@@ -359,6 +360,7 @@ export class SixViewsGridRenderer {
     this.onObjectPicked = onObjectPicked ?? null;
     root.innerHTML = "";
     this.canvases.length = 0;
+    this.captions.length = 0;
     this.contexts.length = 0;
     this.viewTransforms.length = 0;
     this.cachedImages.length = 0;
@@ -370,6 +372,7 @@ export class SixViewsGridRenderer {
 
       const caption = document.createElement("figcaption");
       caption.textContent = t(SIX_VIEW_KEYS[i]);
+      this.captions.push(caption);
 
       const canvas = document.createElement("canvas");
       canvas.width = CANVAS_WIDTH_PX;
@@ -501,6 +504,15 @@ export class SixViewsGridRenderer {
 
     this.sceneDirty = true;
     this.render();
+  }
+
+  refreshLocale(): void {
+    for (let i = 0; i < this.captions.length; i += 1) {
+      const cap = this.captions[i];
+      if (cap && SIX_VIEW_KEYS[i]) {
+        cap.textContent = t(SIX_VIEW_KEYS[i]);
+      }
+    }
   }
 
   private syncCursor(): void {

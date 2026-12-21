@@ -9,12 +9,13 @@
   <body>
     <main id="app" data-testid="uv-app">
       <header>
-        <h1>Universe Viewer V3</h1>
+        <h1 id="app-title">Universe Viewer V3</h1>
         <div class="header-actions">
           <button id="sandbox-toggle" type="button" class="header-btn" data-testid="sandbox-toggle"></button>
           <button id="diagnostics-toggle" type="button" class="header-btn" data-testid="diagnostics-toggle"></button>
           <button id="colors-toggle" type="button" class="header-btn" data-testid="colors-toggle"></button>
           <button id="omega-toggle" type="button" class="header-btn" data-testid="omega-plane-toggle"></button>
+          <select id="locale-select" class="locale-select" data-testid="locale-select"></select>
           <p id="wasm-status" data-testid="wasm-status"></p>
         </div>
       </header>

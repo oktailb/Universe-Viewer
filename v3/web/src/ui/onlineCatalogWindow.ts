@@ -17,7 +17,7 @@ import {
   type OnlineSyncState,
   type SliceStrategy,
 } from "../onlineCatalogs.js";
-import { createFloatingTitleBar } from "./floatingWindow.js";
+import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
 
 export interface OnlineCatalogCallbacks {
   getLoadedCount: () => number;
@@ -27,6 +27,7 @@ export interface OnlineCatalogCallbacks {
 
 export interface OnlineCatalogController {
   setSyncState: (state: OnlineSyncState | null) => void;
+  refreshLocale: () => void;
 }
 
 /** Mounts interactive chunked query controls, server tuning settings, resume, and progress bar. */
@@ -37,6 +38,15 @@ export function mountOnlineCatalogWindow(
 ): OnlineCatalogController {
   container.replaceChildren();
   const titleBar = createFloatingTitleBar(container, t("ui.online.title"), onClose);
+  const i18nUpdaters: (() => void)[] = [
+    () => updateFloatingTitleBar(container, t("ui.online.title")),
+  ];
+  const bindText = (el: HTMLElement, key: string): void => {
+    el.textContent = t(key);
+    i18nUpdaters.push(() => {
+      el.textContent = t(key);
+    });
+  };
 
   const body = document.createElement("div");
   body.className = "floating-body online-body";
@@ -47,25 +57,23 @@ export function mountOnlineCatalogWindow(
 
   const note = document.createElement("p");
   note.className = "drop-hint";
-  note.textContent = t("ui.online.note");
+  bindText(note, "ui.online.note");
 
   const staticGaiaNote = document.createElement("p");
   staticGaiaNote.className = "drop-hint";
   staticGaiaNote.dataset.testid = "online-static-gaia-note";
-  staticGaiaNote.textContent = t("ui.online.static_gaia_note");
+  bindText(staticGaiaNote, "ui.online.static_gaia_note");
   staticGaiaNote.hidden = true;
 
   const sourceLabel = document.createElement("label");
-  sourceLabel.textContent = t("ui.online.source");
+  bindText(sourceLabel, "ui.online.source");
   const sourceSelect = document.createElement("select");
   sourceSelect.dataset.testid = "online-source-select";
   for (const src of ONLINE_CATALOG_SOURCES) {
     const opt = document.createElement("option");
     opt.value = src.id;
-    opt.textContent =
-      src.id === "gaia_qso" && !isDevServer
-        ? t("ui.online.source.gaia_qso_static")
-        : t(src.labelKey);
+    const key = src.id === "gaia_qso" && !isDevServer ? "ui.online.source.gaia_qso_static" : src.labelKey;
+    bindText(opt, key);
     sourceSelect.append(opt);
   }
   sourceSelect.value = DEFAULT_ONLINE_QUERY_PARAMS.source;
@@ -87,7 +95,7 @@ export function mountOnlineCatalogWindow(
     const wrap = document.createElement("label");
     wrap.className = "online-field";
     const cap = document.createElement("span");
-    cap.textContent = t(labelKey);
+    bindText(cap, labelKey);
     const input = document.createElement("input");
     input.type = "number";
     input.step = step;
@@ -122,7 +130,7 @@ export function mountOnlineCatalogWindow(
   settingsDetails.className = "online-settings";
   settingsDetails.dataset.testid = "online-settings";
   const settingsSummary = document.createElement("summary");
-  settingsSummary.textContent = t("ui.online.settings.title");
+  bindText(settingsSummary, "ui.online.settings.title");
   const settingsGrid = document.createElement("div");
   settingsGrid.className = "online-grid";
 
@@ -157,7 +165,7 @@ export function mountOnlineCatalogWindow(
   const modeWrap = document.createElement("label");
   modeWrap.className = "online-field";
   const modeCap = document.createElement("span");
-  modeCap.textContent = t("ui.online.slice_mode");
+  bindText(modeCap, "ui.online.slice_mode");
   const sliceModeSelect = document.createElement("select");
   sliceModeSelect.dataset.testid = "online-slice-mode-select";
   for (const [val, key] of [
@@ -167,7 +175,7 @@ export function mountOnlineCatalogWindow(
   ] as const) {
     const opt = document.createElement("option");
     opt.value = val;
-    opt.textContent = t(key);
+    bindText(opt, key);
     sliceModeSelect.append(opt);
   }
   sliceModeSelect.value = DEFAULT_ONLINE_QUERY_PARAMS.sliceMode;
@@ -181,7 +189,7 @@ export function mountOnlineCatalogWindow(
   mergeBox.type = "checkbox";
   mergeBox.dataset.testid = "online-merge-toggle";
   const mergeText = document.createElement("span");
-  mergeText.textContent = t("ui.online.merge_existing");
+  bindText(mergeText, "ui.online.merge_existing");
   mergeRow.append(mergeBox, mergeText);
 
   const actionsRow = document.createElement("div");
@@ -190,7 +198,7 @@ export function mountOnlineCatalogWindow(
   fetchBtn.type = "button";
   fetchBtn.className = "header-btn";
   fetchBtn.dataset.testid = "online-fetch-btn";
-  fetchBtn.textContent = t("ui.online.fetch");
+  bindText(fetchBtn, "ui.online.fetch");
 
   const resumeBtn = document.createElement("button");
   resumeBtn.type = "button";
@@ -202,7 +210,7 @@ export function mountOnlineCatalogWindow(
   cancelBtn.type = "button";
   cancelBtn.className = "header-btn";
   cancelBtn.dataset.testid = "online-cancel-btn";
-  cancelBtn.textContent = t("ui.online.cancel");
+  bindText(cancelBtn, "ui.online.cancel");
   cancelBtn.disabled = true;
   actionsRow.append(fetchBtn, cancelBtn);
 
@@ -410,5 +418,11 @@ export function mountOnlineCatalogWindow(
 
   return {
     setSyncState: applySyncState,
+    refreshLocale: () => {
+      for (const fn of i18nUpdaters) {
+        fn();
+      }
+      applySyncState(pendingSync);
+    },
   };
 }

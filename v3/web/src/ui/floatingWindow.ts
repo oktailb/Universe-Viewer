@@ -8,6 +8,22 @@ const BASE_FLOATING_Z_INDEX = 20;
 let topFloatingZIndex = BASE_FLOATING_Z_INDEX;
 const focusBoundContainers = new WeakSet<HTMLElement>();
 
+export function updateFloatingTitleBar(container: HTMLElement, titleText: string): void {
+  const bar = container.querySelector(".floating-titlebar");
+  if (!bar) {
+    return;
+  }
+  const titleSpan = bar.querySelector("span");
+  if (titleSpan) {
+    titleSpan.textContent = titleText;
+  }
+  const closeBtn = bar.querySelector(".floating-close") as HTMLButtonElement | null;
+  if (closeBtn) {
+    closeBtn.title = t("ui.omega_plane.close");
+    closeBtn.setAttribute("aria-label", t("ui.omega_plane.close"));
+  }
+}
+
 /**
  * Raises a floating window above sibling `.floating-window` panels.
  */

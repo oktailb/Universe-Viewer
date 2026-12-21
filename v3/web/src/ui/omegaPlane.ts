@@ -7,7 +7,7 @@
  */
 
 import { t } from "../i18n.js";
-import { createFloatingTitleBar } from "./floatingWindow.js";
+import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
 
 export interface Point2DDto {
   x: number;
@@ -53,6 +53,9 @@ const MARKER_COLOR = "#6ef2a8";
 export class OmegaPlaneWidget {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
+  private rootEl: HTMLElement | null = null;
+  private legendSpans: { span: HTMLElement; key: string }[] = [];
+  private hintEl: HTMLElement | null = null;
   private curves: OmegaPlaneCurvesDto | null = null;
   private isoAge10: Curve2DDto | null = null;
   private isoAge13_8: Curve2DDto | null = null;
@@ -63,6 +66,8 @@ export class OmegaPlaneWidget {
 
   mount(root: HTMLElement, onPick: (om0: number, ode0: number) => void, onClose?: () => void): void {
     this.onPick = onPick;
+    this.rootEl = root;
+    this.legendSpans = [];
     root.innerHTML = "";
 
     const titleBar = createFloatingTitleBar(root, t("ui.omega_plane.title"), () => {
@@ -134,12 +139,14 @@ export class OmegaPlaneWidget {
       swatch.style.background = color;
       const text = document.createElement("span");
       text.textContent = t(key);
+      this.legendSpans.push({ span: text, key });
       li.append(swatch, text);
       legend.append(li);
     }
 
     const hint = document.createElement("p");
     hint.textContent = t("ui.omega_plane.hint");
+    this.hintEl = hint;
 
     body.append(canvas, legend, hint);
     root.append(titleBar, body);
@@ -163,6 +170,18 @@ export class OmegaPlaneWidget {
     this.currentOm = om0;
     this.currentOl = ode0;
     this.render();
+  }
+
+  refreshLocale(): void {
+    if (this.rootEl) {
+      updateFloatingTitleBar(this.rootEl, t("ui.omega_plane.title"));
+    }
+    for (const item of this.legendSpans) {
+      item.span.textContent = t(item.key);
+    }
+    if (this.hintEl) {
+      this.hintEl.textContent = t("ui.omega_plane.hint");
+    }
   }
 
   private toCanvas(om: number, ol: number): [number, number] {

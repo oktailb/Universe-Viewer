@@ -25,6 +25,7 @@ const FORMAT_NAME_ASCII: &str = "ascii_legacy";
 const FORMAT_NAME_CSV: &str = "csv";
 const FORMAT_NAME_VOTABLE: &str = "votable_xml";
 const FORMAT_NAME_JSON: &str = "json";
+const FORMAT_NAME_HTML: &str = "html";
 const FORMAT_NAME_FITS: &str = "fits";
 /// FITS logical record block and header card byte widths (FITS Standard 4.0).
 const FITS_BLOCK_SIZE: usize = 2880;
@@ -69,11 +70,14 @@ const ID_NAMES: &[&str] = &[
     "main_id",
     "qname",
 ];
-/// XML tag names used by the lightweight VOTable parser.
+/// XML/HTML tag names used by the lightweight VOTable/HTML parsers.
 const XML_TAG_FIELD: &str = "FIELD";
+const XML_TAG_VOTABLE: &str = "VOTABLE";
+const XML_TAG_TABLE: &str = "TABLE";
 const XML_TAG_TABLEDATA: &str = "TABLEDATA";
 const XML_TAG_TR: &str = "TR";
 const XML_TAG_TD: &str = "TD";
+const XML_TAG_TH: &str = "TH";
 
 /// Structured catalog parsing errors exposing stable English i18n keys.
 #[derive(Debug, Error)]
@@ -124,6 +128,8 @@ pub enum CatalogFormat {
     VoTableXml,
     /// JSON array of object records or IVOA TAP JSON (`{ metadata, data }`).
     Json,
+    /// HTML document embedding a VOTable (`5.html`, `1000.html`) or HTML `<table>`.
+    Html,
 }
 
 /// Minimal astronomical object in ICRS/J2000 equatorial coordinates plus redshift.
@@ -157,6 +163,7 @@ pub fn parse_catalog(input: &str, format: CatalogFormat) -> Result<Catalog, Cata
         CatalogFormat::Csv => parse_csv(input),
         CatalogFormat::VoTableXml => parse_votable_xml(input),
         CatalogFormat::Json => parse_json(input),
+        CatalogFormat::Html => parse_html(input),
     }
 }
 
@@ -829,23 +836,177 @@ fn parse_votable_xml(input: &str) -> Result<Catalog, CatalogError> {
     })
 }
 
-fn extract_td_cells(row: &str) -> Vec<&str> {
+fn extract_tag_cells<'a>(row: &'a str, tag_name: &str) -> Vec<&'a str> {
     let mut cells = Vec::new();
     let mut cursor = row;
-    while let Some((_, content_start, self_closing)) = find_tag_open(cursor, XML_TAG_TD) {
+    while let Some((_, content_start, self_closing)) = find_tag_open(cursor, tag_name) {
         if self_closing {
             cells.push("");
             cursor = &cursor[content_start..];
             continue;
         }
         let after_open = &cursor[content_start..];
-        let Some((end, after_close)) = find_tag_close(after_open, XML_TAG_TD) else {
+        let Some((end, after_close)) = find_tag_close(after_open, tag_name) else {
             break;
         };
         cells.push(&after_open[..end]);
         cursor = &after_open[after_close..];
     }
     cells
+}
+
+fn extract_td_cells(row: &str) -> Vec<&str> {
+    extract_tag_cells(row, XML_TAG_TD)
+}
+
+fn strip_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .trim()
+        .to_string()
+}
+
+fn parse_html_table_body(body: &str) -> Result<Option<Catalog>, CatalogError> {
+    let mut cursor = body;
+    let mut mapping: Option<HeaderMapping> = None;
+    let mut objects = Vec::new();
+    let mut data_row_no = 0usize;
+
+    while let Some((_, tr_start, tr_self_closing)) = find_tag_open(cursor, XML_TAG_TR) {
+        let (row_slice, next_cursor) = if tr_self_closing {
+            ("", &cursor[tr_start..])
+        } else {
+            let after_tr = &cursor[tr_start..];
+            let Some((tr_end, after_close)) = find_tag_close(after_tr, XML_TAG_TR) else {
+                break;
+            };
+            (&after_tr[..tr_end], &after_tr[after_close..])
+        };
+        cursor = next_cursor;
+
+        if mapping.is_none() {
+            let th_cells = extract_tag_cells(row_slice, XML_TAG_TH);
+            let candidate_raw = if !th_cells.is_empty() {
+                th_cells
+            } else {
+                extract_tag_cells(row_slice, XML_TAG_TD)
+            };
+            if candidate_raw.is_empty() {
+                continue;
+            }
+            let headers: Vec<String> = candidate_raw
+                .into_iter()
+                .map(|c| strip_html_tags(c).to_ascii_lowercase())
+                .collect();
+            if let Ok(resolved) = resolve_header_mapping(&headers) {
+                mapping = Some(resolved);
+            }
+            continue;
+        }
+
+        let Some(ref map) = mapping else {
+            continue;
+        };
+        let td_raw = extract_tag_cells(row_slice, XML_TAG_TD);
+        if td_raw.is_empty() {
+            continue;
+        }
+        let cells: Vec<String> = td_raw.into_iter().map(strip_html_tags).collect();
+        if cells.iter().all(|c| c.is_empty() || is_ascii_rule_line(c)) {
+            continue;
+        }
+
+        data_row_no += 1;
+        let ra_raw = cells
+            .get(map.ra_idx)
+            .and_then(|s| parse_numeric_prefix(s))
+            .ok_or_else(|| CatalogError::ParseLine {
+                line: data_row_no,
+                message: COL_RA.to_string(),
+            })?;
+        let dec_raw = cells
+            .get(map.dec_idx)
+            .and_then(|s| parse_numeric_prefix(s))
+            .ok_or_else(|| CatalogError::ParseLine {
+                line: data_row_no,
+                message: COL_DEC.to_string(),
+            })?;
+        let redshift = cells
+            .get(map.z_idx)
+            .and_then(|s| parse_numeric_prefix(s))
+            .ok_or_else(|| CatalogError::ParseLine {
+                line: data_row_no,
+                message: COL_REDSHIFT.to_string(),
+            })?;
+        let magnitude =
+            match map.mag_idx.and_then(|idx| cells.get(idx)) {
+                Some(tok) if !tok.is_empty() => Some(parse_numeric_prefix(tok).ok_or_else(
+                    || CatalogError::ParseLine {
+                        line: data_row_no,
+                        message: "mag".to_string(),
+                    },
+                )?),
+                _ => None,
+            };
+        let id = map
+            .id_idx
+            .and_then(|idx| cells.get(idx))
+            .filter(|s| !s.is_empty())
+            .cloned();
+
+        objects.push(CatalogObject {
+            id,
+            ra_rad: normalize_ra_rad(map.ra_unit.to_radians(ra_raw)),
+            dec_rad: map.dec_unit.to_radians(dec_raw),
+            redshift,
+            magnitude,
+        });
+    }
+
+    Ok(mapping.map(|_| Catalog {
+        name: FORMAT_NAME_HTML.to_string(),
+        objects,
+    }))
+}
+
+/// Parses either a VOTable XML document saved with `.html`/`.htm` extension (such as
+/// VizieR `XML-VOTable(XSL)` exports `5.html`, `50.html`, `1000.html`) or a standard HTML `<table>`.
+fn parse_html(input: &str) -> Result<Catalog, CatalogError> {
+    if find_tag_open(input, XML_TAG_VOTABLE).is_some() {
+        return parse_votable_xml(input);
+    }
+
+    let mut cursor = input;
+    while let Some((_, tbl_start, tbl_self_closing)) = find_tag_open(cursor, XML_TAG_TABLE) {
+        if tbl_self_closing {
+            cursor = &cursor[tbl_start..];
+            continue;
+        }
+        let after_tbl = &cursor[tbl_start..];
+        let Some((tbl_end, after_close)) = find_tag_close(after_tbl, XML_TAG_TABLE) else {
+            return Err(CatalogError::InvalidFormat(FORMAT_NAME_HTML.to_string()));
+        };
+        if let Some(catalog) = parse_html_table_body(&after_tbl[..tbl_end])? {
+            return Ok(catalog);
+        }
+        cursor = &after_tbl[after_close..];
+    }
+
+    Err(CatalogError::InvalidFormat(FORMAT_NAME_HTML.to_string()))
 }
 
 fn json_value_to_f64(val: &serde_json::Value) -> Option<f64> {

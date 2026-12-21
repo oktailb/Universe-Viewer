@@ -618,6 +618,10 @@ fn session_loads_tsv_and_json_catalogs() {
         1
     );
     assert!((session.object_info_key(0).unwrap().redshift - 2.11).abs() < 1e-9);
+
+    let html_tbl = "<table><tr><th>id</th><th>ra</th><th>dec</th><th>z</th></tr><tr><td>H1</td><td>15.0</td><td>-2.0</td><td>0.95</td></tr></table>";
+    assert_eq!(session.load_catalog_key(html_tbl, "html").unwrap(), 1);
+    assert!((session.object_info_key(0).unwrap().redshift - 0.95).abs() < 1e-9);
 }
 
 #[test]

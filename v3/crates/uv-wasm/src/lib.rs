@@ -49,6 +49,8 @@ const FORMAT_CSV: &str = "csv";
 const FORMAT_TSV: &str = "tsv";
 const FORMAT_VOTABLE: &str = "votable_xml";
 const FORMAT_JSON: &str = "json";
+const FORMAT_HTML: &str = "html";
+const FORMAT_HTM: &str = "htm";
 const FORMAT_FITS: &str = "fits";
 
 /// Flat float32 components per embedded 3D point `(x, y, z)`.
@@ -149,6 +151,7 @@ fn parse_format_key(format: &str) -> Result<CatalogFormat, &'static str> {
         FORMAT_CSV | FORMAT_TSV => Ok(CatalogFormat::Csv),
         FORMAT_VOTABLE => Ok(CatalogFormat::VoTableXml),
         FORMAT_JSON => Ok(CatalogFormat::Json),
+        FORMAT_HTML | FORMAT_HTM => Ok(CatalogFormat::Html),
         _ => Err(ERR_UNKNOWN_FORMAT),
     }
 }

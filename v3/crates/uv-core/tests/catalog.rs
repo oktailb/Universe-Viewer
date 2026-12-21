@@ -527,3 +527,43 @@ fn parse_fits_bintable_and_ascii_table_formats() {
         "error.catalog.invalid_format"
     );
 }
+
+#[test]
+fn parse_html_table_and_votable_html_formats() {
+    // 1) VOTable-XSL file saved with .html extension (matching v3/data/5.html, 50.html, 1000.html).
+    let votable_html = include_str!("../../../data/5.html");
+    let cat_vot = parse_catalog(votable_html, CatalogFormat::Html).unwrap();
+    assert_eq!(cat_vot.objects.len(), 5);
+    assert_eq!(cat_vot.objects[0].id.as_deref(), Some("1"));
+    assert!((cat_vot.objects[0].redshift - 1.356).abs() < ANGLE_CONV_EPS);
+
+    // 2) Standard HTML <table> with wrapper layout table and inline <a> link cells.
+    let html_table = r##"<!doctype html><html><body>
+      <table><tr><td>Navigation</td></tr></table>
+      <table class="catalog">
+        <thead><tr><th>id</th><th>RA</th><th>Dec</th><th>zspec</th><th>rmag</th></tr></thead>
+        <tbody>
+          <tr><td><a href="#">QSO-A</a></td><td>180.0</td><td>-45.0</td><td>1.25</td><td>19.4</td></tr>
+          <tr><td>QSO-B</td><td>90.0</td><td>30.0</td><td>0.75</td><td></td></tr>
+        </tbody>
+      </table>
+    </body></html>"##;
+    let cat_tbl = parse_catalog(html_table, CatalogFormat::Html).unwrap();
+    assert_eq!(cat_tbl.objects.len(), 2);
+    assert_eq!(cat_tbl.objects[0].id.as_deref(), Some("QSO-A"));
+    assert!((cat_tbl.objects[0].ra_rad - CSV_TEST_RA_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((cat_tbl.objects[0].dec_rad - CSV_TEST_DEC_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((cat_tbl.objects[0].redshift - CSV_TEST_Z).abs() < ANGLE_CONV_EPS);
+    assert!((cat_tbl.objects[0].magnitude.unwrap() - CSV_TEST_MAG).abs() < ANGLE_CONV_EPS);
+    assert!(cat_tbl.objects[1].magnitude.is_none());
+
+    assert_eq!(
+        parse_catalog(
+            "<html><body><p>Pas de tableau</p></body></html>",
+            CatalogFormat::Html
+        )
+        .unwrap_err()
+        .i18n_key(),
+        "error.catalog.invalid_format"
+    );
+}

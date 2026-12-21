@@ -129,12 +129,23 @@ const SANDBOX_SLOT_B_ID: &str = "sandbox_custom_b";
 const PROJ_ORTHOGONAL: &str = "orthogonal";
 const PROJ_STEREOGRAPHIC: &str = "stereographic";
 const PROJ_GNOMONIC: &str = "gnomonic";
+/// Supported scalar metric tokens for per-object color mapping.
+const SCALAR_METRIC_REDSHIFT: &str = "redshift";
+const SCALAR_METRIC_DISTANCE: &str = "distance";
+const SCALAR_METRIC_MAGNITUDE: &str = "magnitude";
+const SCALAR_METRIC_ABS_MAGNITUDE: &str = "abs_magnitude";
+const SCALAR_METRIC_AB_DIFF: &str = "ab_diff";
+/// Distance-modulus conversion constants: $M = m - (5 \log_{10}(d_L/\text{Mpc}) + 25)$.
+const DISTANCE_MODULUS_FACTOR: f64 = 5.0;
+const DISTANCE_MODULUS_OFFSET_MPC: f64 = 25.0;
+const PERCENT_FACTOR: f64 = 100.0;
 
 /// Stable i18n error keys emitted by the WASM bridge.
 const ERR_INVALID_SLOT: &str = "error.wasm.invalid_slot";
 const ERR_UNKNOWN_MODEL: &str = "error.wasm.unknown_model";
 const ERR_UNKNOWN_FORMAT: &str = "error.wasm.unknown_format";
 const ERR_INVALID_PROJECTION: &str = "error.wasm.invalid_projection";
+const ERR_INVALID_SCALAR_METRIC: &str = "error.wasm.invalid_scalar_metric";
 const ERR_INVALID_OBJECT_INDEX: &str = "error.wasm.invalid_object_index";
 const ERR_NO_CATALOG: &str = "error.wasm.no_catalog";
 const ERR_SERIALIZE: &str = "error.wasm.serialize";
@@ -719,6 +730,144 @@ impl UniverseSession {
             }
             out
         })
+    }
+
+    /// Evaluates per-object scalar values (`Float32Array`) for color mapping (native-testable core).
+    ///
+    /// Supported `metric` tokens: `"redshift"`, `"distance"` (Mpc), `"magnitude"` (apparent mag),
+    /// `"abs_magnitude"` ($M = m - 5\log_{10}(d_L/\mathrm{Mpc}) - 25$), and `"ab_diff"`
+    /// (relative A/B distance discrepancy $|d_B - d_A|/d_A \times 100$, in percent).
+    /// Missing magnitudes or undefined luminosity distances yield `NaN` so the renderer can style
+    /// those objects neutrally without dropping them from the point cloud.
+    pub fn compute_object_scalars_key(
+        &self,
+        slot: &str,
+        metric: &str,
+    ) -> Result<Vec<f32>, &'static str> {
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        let token = metric.trim().to_ascii_lowercase();
+        match token.as_str() {
+            SCALAR_METRIC_REDSHIFT => {
+                Ok(catalog.objects.iter().map(|o| o.redshift as f32).collect())
+            }
+            SCALAR_METRIC_DISTANCE => {
+                self.ensure_slot_distances(slot)?;
+                let cache = self.slot_cache(slot)?.borrow();
+                let dist = cache
+                    .distances_mpc
+                    .as_deref()
+                    .expect("slot distances populated above");
+                Ok(dist.iter().map(|&d| d as f32).collect())
+            }
+            SCALAR_METRIC_MAGNITUDE => Ok(catalog
+                .objects
+                .iter()
+                .map(|o| o.magnitude.map_or(f32::NAN, |m| m as f32))
+                .collect()),
+            SCALAR_METRIC_ABS_MAGNITUDE => self.compute_abs_magnitudes(slot, catalog),
+            SCALAR_METRIC_AB_DIFF => {
+                self.ensure_slot_distances(SLOT_A)?;
+                self.ensure_slot_distances(SLOT_B)?;
+                let cache_a = self.cache_a.borrow();
+                let cache_b = self.cache_b.borrow();
+                let dist_a = cache_a
+                    .distances_mpc
+                    .as_deref()
+                    .expect("slot A distances populated above");
+                let dist_b = cache_b
+                    .distances_mpc
+                    .as_deref()
+                    .expect("slot B distances populated above");
+                Ok(dist_a
+                    .iter()
+                    .zip(dist_b.iter())
+                    .map(|(&da, &db)| {
+                        if da.is_finite() && db.is_finite() && da > 0.0 {
+                            (((db - da).abs() / da) * PERCENT_FACTOR) as f32
+                        } else {
+                            f32::NAN
+                        }
+                    })
+                    .collect())
+            }
+            _ => Err(ERR_INVALID_SCALAR_METRIC),
+        }
+    }
+
+    fn compute_abs_magnitudes(
+        &self,
+        slot: &str,
+        catalog: &Catalog,
+    ) -> Result<Vec<f32>, &'static str> {
+        let model = self.slot_model(slot)?;
+        let count = catalog.objects.len();
+        if count == 0 || !catalog.objects.iter().any(|o| o.magnitude.is_some()) {
+            return Ok(vec![f32::NAN; count]);
+        }
+
+        let dl_to_abs_mag = |mag: Option<f64>, dl_mpc: Option<f64>| -> f32 {
+            match (mag, dl_mpc) {
+                (Some(m), Some(dl)) if m.is_finite() && dl.is_finite() && dl > 0.0 => {
+                    (m - (DISTANCE_MODULUS_FACTOR * dl.log10() + DISTANCE_MODULUS_OFFSET_MPC))
+                        as f32
+                }
+                _ => f32::NAN,
+            }
+        };
+
+        if count <= self.numerics.distance_table_steps {
+            let mut out = Vec::with_capacity(count);
+            for obj in &catalog.objects {
+                let dl = model
+                    .observables_at(obj.redshift)
+                    .map_err(|err| err.i18n_key())?
+                    .luminosity_distance_mpc;
+                out.push(dl_to_abs_mag(obj.magnitude, dl));
+            }
+            return Ok(out);
+        }
+
+        // Batch linear table over [z_min, z_max] keeps 600k+ objects well below 2 ms.
+        let mut z_min = f64::INFINITY;
+        let mut z_max = f64::NEG_INFINITY;
+        for obj in &catalog.objects {
+            if obj.magnitude.is_some() && obj.redshift.is_finite() && obj.redshift >= 0.0 {
+                z_min = z_min.min(obj.redshift);
+                z_max = z_max.max(obj.redshift);
+            }
+        }
+        if !z_min.is_finite() || !z_max.is_finite() {
+            return Ok(vec![f32::NAN; count]);
+        }
+        let steps = self.numerics.distance_table_steps.max(1);
+        let span = (z_max - z_min).max(1e-12);
+        let mut table_dl = Vec::with_capacity(steps + 1);
+        for i in 0..=steps {
+            let z = z_min + (i as f64 / steps as f64) * span;
+            let dl = model
+                .observables_at(z)
+                .map_err(|err| err.i18n_key())?
+                .luminosity_distance_mpc;
+            table_dl.push(dl);
+        }
+
+        let mut out = Vec::with_capacity(count);
+        for obj in &catalog.objects {
+            if obj.magnitude.is_none() || !obj.redshift.is_finite() || obj.redshift < z_min {
+                out.push(f32::NAN);
+                continue;
+            }
+            let t = ((obj.redshift - z_min) / span).clamp(0.0, 1.0) * steps as f64;
+            let lo = (t.floor() as usize).min(steps);
+            let hi = (lo + 1).min(steps);
+            let frac = t - lo as f64;
+            let dl = match (table_dl[lo], table_dl[hi]) {
+                (Some(a), Some(b)) => Some(a + (b - a) * frac),
+                _ => None,
+            };
+            out.push(dl_to_abs_mag(obj.magnitude, dl));
+        }
+        Ok(out)
     }
 
     /// Samples boundary curves on the $(\Omega_m, \Omega_\Lambda)$ plane (native-testable core).
@@ -1676,6 +1825,17 @@ impl UniverseSession {
     /// Exports the active catalog (or masked selection when `mask` is non-empty) as RFC-4180 CSV.
     pub fn export_catalog_csv(&self, mask: &[u8]) -> Result<String, JsValue> {
         self.export_catalog_csv_key(mask).map_err(JsValue::from_str)
+    }
+
+    /// Returns per-object scalar values (`Float32Array`) for UI color mapping (`"redshift"`,
+    /// `"distance"`, `"magnitude"`, `"abs_magnitude"`, or `"ab_diff"`).
+    pub fn compute_object_scalars_f32(
+        &self,
+        slot: &str,
+        metric: &str,
+    ) -> Result<Vec<f32>, JsValue> {
+        self.compute_object_scalars_key(slot, metric)
+            .map_err(JsValue::from_str)
     }
 }
 

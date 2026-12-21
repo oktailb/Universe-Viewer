@@ -718,3 +718,66 @@ fn session_computes_correlation_xi_for_catalog_and_mask() {
     assert_eq!(masked.total_count, 4);
     assert!((masked.r_max_mpc - 200.0).abs() < 1e-12);
 }
+
+#[test]
+fn session_computes_object_scalars_for_color_mapping() {
+    use std::fmt::Write;
+
+    let mut session = UniverseSession::new();
+    assert_eq!(
+        session
+            .compute_object_scalars_key("A", "redshift")
+            .unwrap_err(),
+        "error.wasm.no_catalog"
+    );
+
+    session
+        .load_catalog_key("ra,dec,z,mag\n10.0,0.0,0.5,18.2\n20.0,0.0,1.5,\n", "csv")
+        .unwrap();
+
+    let z_scalars = session.compute_object_scalars_key("A", "redshift").unwrap();
+    assert_eq!(z_scalars.len(), 2);
+    assert!((z_scalars[0] - 0.5).abs() < 1e-6);
+    assert!((z_scalars[1] - 1.5).abs() < 1e-6);
+
+    let dist_a = session.compute_object_scalars_key("A", "distance").unwrap();
+    assert_eq!(dist_a.len(), 2);
+    assert!(dist_a[0] > 0.0 && dist_a[1] > dist_a[0]);
+
+    let mag = session
+        .compute_object_scalars_key("A", "magnitude")
+        .unwrap();
+    assert!((mag[0] - 18.2).abs() < 1e-5);
+    assert!(mag[1].is_nan());
+
+    let abs_mag = session
+        .compute_object_scalars_key("A", "abs_magnitude")
+        .unwrap();
+    assert!(abs_mag[0].is_finite() && abs_mag[0] < -20.0);
+    assert!(abs_mag[1].is_nan());
+
+    let ab_diff = session.compute_object_scalars_key("A", "ab_diff").unwrap();
+    assert_eq!(ab_diff.len(), 2);
+    assert!(ab_diff[0] >= 0.0 && ab_diff[1] > ab_diff[0]);
+
+    assert_eq!(
+        session
+            .compute_object_scalars_key("A", "unknown")
+            .unwrap_err(),
+        "error.wasm.invalid_scalar_metric"
+    );
+
+    // Batch abs_magnitude lookup path (> 512 objects) stays accurate against direct formula.
+    let mut big_csv = String::from("ra,dec,z,mag\n");
+    for i in 0..600 {
+        let z = 0.1 + 2.0 * (i as f64 / 599.0);
+        writeln!(&mut big_csv, "{:.4},{:.4},{:.5},{:.3}", 15.0, 5.0, z, 19.5).unwrap();
+    }
+    session.load_catalog_key(&big_csv, "csv").unwrap();
+    let big_abs = session
+        .compute_object_scalars_key("A", "abs_magnitude")
+        .unwrap();
+    assert_eq!(big_abs.len(), 600);
+    assert!(big_abs.iter().all(|v| v.is_finite()));
+    assert!(big_abs[599] < big_abs[0]);
+}

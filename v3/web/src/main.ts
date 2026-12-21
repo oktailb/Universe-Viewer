@@ -51,6 +51,7 @@ const FORMAT_CSV = "csv";
 const FORMAT_TSV = "tsv";
 const FORMAT_JSON = "json";
 const FORMAT_VOTABLE = "votable_xml";
+const FORMAT_HTML = "html";
 const FORMAT_FITS = "fits";
 
 const DEFAULT_H0_GYR = 67.66;
@@ -194,6 +195,9 @@ export function inferCatalogFormat(filename: string): string {
     uncompressed.endsWith(".votable")
   ) {
     return FORMAT_VOTABLE;
+  }
+  if (uncompressed.endsWith(".html") || uncompressed.endsWith(".htm")) {
+    return FORMAT_HTML;
   }
   if (uncompressed.endsWith(".fits") || uncompressed.endsWith(".fit")) {
     return FORMAT_FITS;

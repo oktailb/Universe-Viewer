@@ -224,7 +224,7 @@ export class DomUniverseUiController implements UniverseUiController {
     fileLabel.textContent = t("ui.catalog.import.label");
     const fileInput = document.createElement("input");
     fileInput.type = "file";
-    fileInput.accept = ".txt,.csv,.tsv,.tab,.json,.xml,.vot,.votable,.fits,.fit,.gz";
+    fileInput.accept = ".txt,.csv,.tsv,.tab,.json,.xml,.vot,.votable,.html,.htm,.fits,.fit,.gz";
     fileInput.dataset.testid = "catalog-file-input";
     fileInput.addEventListener("change", () => {
       const file = fileInput.files?.[0];

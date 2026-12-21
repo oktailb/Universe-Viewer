@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 const BURBRIDGE_PATH = path.resolve(process.cwd(), "../data/Burbridge-p.txt");
 const BURBRIDGE_XML_PATH = path.resolve(process.cwd(), "../data/Burbridge.xml");
+const CATALOG_HTML_PATH = path.resolve(process.cwd(), "../data/1000.html");
 
 test.describe("Universe Viewer V3 — tests fonctionnels", () => {
   test("l'application démarre sans erreur console et monte le viewport", async ({ page }) => {
@@ -286,6 +287,9 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     await page.getByTestId("catalog-file-input").setInputFiles(BURBRIDGE_XML_PATH);
     await expect(page.getByTestId("catalog-status")).toContainText("7237");
+
+    await page.getByTestId("catalog-file-input").setInputFiles(CATALOG_HTML_PATH);
+    await expect(page.getByTestId("catalog-status")).toContainText("1000");
 
     await page.getByTestId("catalog-file-input").setInputFiles({
       name: "broken.xml",

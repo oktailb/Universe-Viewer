@@ -67,7 +67,7 @@
     "ui.wasm.status.ready": "Moteur uv-wasm v{version} prêt.",
     "ui.wasm.status.missing": "Module WASM non compilé (lancez `npm run build:wasm`).",
     "ui.wasm.status.error": "Erreur d'initialisation WASM : {detail}",
-    "ui.catalog.import.label": "Charger un catalogue (ASCII / CSV / TSV / JSON / VOTable / FITS / .gz)",
+    "ui.catalog.import.label": "Charger un catalogue (ASCII / CSV / TSV / JSON / VOTable / HTML / FITS / .gz)",
     "ui.catalog.drop_hint": "Glissez-déposez un catalogue directement sur la fenêtre.",
     "ui.catalog.dropping": "Déposez le fichier pour charger le catalogue",
     "ui.catalog.loaded": "{count} objets chargés.",

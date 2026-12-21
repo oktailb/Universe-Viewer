@@ -47,6 +47,8 @@ describe("Frontend contracts", () => {
     expect(inferCatalogFormat("desi_zcat.fits")).toBe("fits");
     expect(inferCatalogFormat("sdss.FIT")).toBe("fits");
     expect(inferCatalogFormat("catalog.fits.gz")).toBe("fits");
+    expect(inferCatalogFormat("1000.html")).toBe("html");
+    expect(inferCatalogFormat("export.htm.gz")).toBe("html");
   });
 
   it("computes conservative A/B opacity crossfade without geometric distortion", () => {

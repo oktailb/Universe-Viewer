@@ -306,3 +306,47 @@ fn parse_votable_handles_single_quotes_tag_attributes_and_self_closing_cells() {
     assert!(catalog.objects[1].id.is_none());
     assert!((catalog.objects[1].magnitude.unwrap() - 21.0).abs() < ANGLE_CONV_EPS);
 }
+
+#[test]
+fn parse_tsv_and_survey_column_aliases() {
+    let tsv = "# SDSS/DESI/Gaia export\ntargetid\tra\tdec\tzbest\tphot_g_mean_mag\n---\t---\t---\t---\t---\nDESI-1\t180.0\t-45.0\t1.25\t19.4\n";
+    let catalog = parse_catalog(tsv, CatalogFormat::Csv).unwrap();
+    assert_eq!(catalog.objects.len(), 1);
+    let obj = &catalog.objects[0];
+    assert_eq!(obj.id.as_deref(), Some("DESI-1"));
+    assert!((obj.ra_rad - CSV_TEST_RA_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((obj.dec_rad - CSV_TEST_DEC_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((obj.redshift - CSV_TEST_Z).abs() < ANGLE_CONV_EPS);
+    assert!((obj.magnitude.unwrap() - CSV_TEST_MAG).abs() < ANGLE_CONV_EPS);
+}
+
+#[test]
+fn parse_json_array_and_tap_json_formats() {
+    let array_json = r#"[
+      { "source_id": 42, "RA": 180.0, "Dec": -45.0, "zspec": 1.25, "rmag": 19.4 },
+      { "RA_rad": 1.0, "Dec_rad": 0.2, "z": 0.8 }
+    ]"#;
+    let cat_arr = parse_catalog(array_json, CatalogFormat::Json).unwrap();
+    assert_eq!(cat_arr.objects.len(), 2);
+    assert_eq!(cat_arr.objects[0].id.as_deref(), Some("42"));
+    assert!((cat_arr.objects[0].ra_rad - CSV_TEST_RA_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((cat_arr.objects[0].magnitude.unwrap() - CSV_TEST_MAG).abs() < ANGLE_CONV_EPS);
+    assert!((cat_arr.objects[1].ra_rad - 1.0).abs() < ANGLE_CONV_EPS);
+    assert!(cat_arr.objects[1].magnitude.is_none());
+
+    let tap_json = r#"{
+      "metadata": [{"name": "objid"}, {"name": "ra"}, {"name": "dec"}, {"name": "redshift_qsoc"}, {"name": "psfmag_r"}],
+      "data": [["Q-99", 180.0, -45.0, 1.25, 19.4]]
+    }"#;
+    let cat_tap = parse_catalog(tap_json, CatalogFormat::Json).unwrap();
+    assert_eq!(cat_tap.objects.len(), 1);
+    assert_eq!(cat_tap.objects[0].id.as_deref(), Some("Q-99"));
+    assert!((cat_tap.objects[0].redshift - CSV_TEST_Z).abs() < ANGLE_CONV_EPS);
+
+    assert_eq!(
+        parse_catalog("{not json", CatalogFormat::Json)
+            .unwrap_err()
+            .i18n_key(),
+        "error.catalog.invalid_format"
+    );
+}

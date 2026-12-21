@@ -23,6 +23,46 @@ const COL_REDSHIFT: &str = "z";
 const FORMAT_NAME_ASCII: &str = "ascii_legacy";
 const FORMAT_NAME_CSV: &str = "csv";
 const FORMAT_NAME_VOTABLE: &str = "votable_xml";
+const FORMAT_NAME_JSON: &str = "json";
+/// Canonical lowercase column aliases shared across CSV/TSV, JSON, and VOTable parsers.
+const RA_RAD_NAMES: &[&str] = &["ra_rad"];
+const RA_DEG_NAMES: &[&str] = &["ra_deg", "ra", "_raj2000", "raj2000"];
+const DEC_RAD_NAMES: &[&str] = &["dec_rad", "de_rad"];
+const DEC_DEG_NAMES: &[&str] = &["dec_deg", "dec", "de", "_dej2000", "dej2000"];
+const Z_NAMES: &[&str] = &[
+    "z",
+    "redshift",
+    "zspec",
+    "z_spec",
+    "specz",
+    "zbest",
+    "z_vi",
+    "redshift_qsoc",
+    "rvz_redshift",
+    "zph",
+];
+const MAG_NAMES: &[&str] = &[
+    "mag",
+    "magnitude",
+    "vmag",
+    "rmag",
+    "gmag",
+    "imag",
+    "zmag",
+    "phot_g_mean_mag",
+    "psfmag_r",
+];
+const ID_NAMES: &[&str] = &[
+    "id",
+    "name",
+    "recno",
+    "source_id",
+    "targetid",
+    "objid",
+    "specobjid",
+    "main_id",
+    "qname",
+];
 /// XML tag names used by the lightweight VOTable parser.
 const XML_TAG_FIELD: &str = "FIELD";
 const XML_TAG_TABLEDATA: &str = "TABLEDATA";
@@ -72,10 +112,12 @@ impl CatalogError {
 pub enum CatalogFormat {
     /// Legacy ASCII table (`RA Dec z [mag]`, coordinates in radians, dot or comma decimal separator).
     AsciiLegacy,
-    /// Headered CSV (comma or semicolon separated; `RA`, `Dec`, `z`, optional `mag`, `id`).
+    /// Headered CSV/TSV (`,` / `;` / `\t` separated; `RA`, `Dec`, `z`, optional `mag`, `id`).
     Csv,
     /// IVOA VOTable XML standard (VizieR, SDSS, DESI, Gaia).
     VoTableXml,
+    /// JSON array of object records or IVOA TAP JSON (`{ metadata, data }`).
+    Json,
 }
 
 /// Minimal astronomical object in ICRS/J2000 equatorial coordinates plus redshift.
@@ -108,6 +150,7 @@ pub fn parse_catalog(input: &str, format: CatalogFormat) -> Result<Catalog, Cata
         CatalogFormat::AsciiLegacy => parse_ascii_legacy(input),
         CatalogFormat::Csv => parse_csv(input),
         CatalogFormat::VoTableXml => parse_votable_xml(input),
+        CatalogFormat::Json => parse_json(input),
     }
 }
 
@@ -257,9 +300,10 @@ impl AngleUnit {
     }
 }
 
-/// Detects `,` vs `;` outside quoted strings on a CSV header line.
+/// Detects `\t`, `;` vs `,` outside quoted strings on a CSV/TSV header line.
 fn detect_csv_delimiter(header: &str) -> char {
     let mut in_quotes = false;
+    let mut seen_tab = false;
     let mut seen_comma = false;
     let mut seen_semi = false;
     let mut chars = header.chars().peekable();
@@ -271,14 +315,22 @@ fn detect_csv_delimiter(header: &str) -> char {
                 in_quotes = !in_quotes;
             }
         } else if !in_quotes {
-            if c == ',' {
+            if c == '\t' {
+                seen_tab = true;
+            } else if c == ',' {
                 seen_comma = true;
             } else if c == ';' {
                 seen_semi = true;
             }
         }
     }
-    if seen_semi && !seen_comma { ';' } else { ',' }
+    if seen_tab {
+        '\t'
+    } else if seen_semi && !seen_comma {
+        ';'
+    } else {
+        ','
+    }
 }
 
 /// Splits a CSV line according to RFC 4180 (handles quoted fields and `""` escapes).
@@ -321,15 +373,50 @@ fn split_csv_row(line: &str, delimiter: char) -> Result<Vec<String>, &'static st
     Ok(fields)
 }
 
-/// Parses a headered CSV catalog (`,` or `;` delimiter auto-detected from the header line,
-/// supporting RFC 4180 quoted fields and optional UTF-8 BOM).
-///
-/// Recognized column names (case-insensitive):
-/// - RA: `ra_rad` (radians), `ra_deg` or `ra` (degrees)
-/// - Dec: `dec_rad` (radians), `dec_deg`, `dec`, or `de` (degrees)
-/// - Redshift: `z`, `redshift`
-/// - Optional magnitude: `mag`, `magnitude`, `vmag`
-/// - Optional identifier: `id`, `name`, `recno`
+fn is_ascii_rule_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty() && trimmed.chars().all(|c| c == '-' || c == '\t' || c == ' ')
+}
+
+struct HeaderMapping {
+    ra_idx: usize,
+    ra_unit: AngleUnit,
+    dec_idx: usize,
+    dec_unit: AngleUnit,
+    z_idx: usize,
+    mag_idx: Option<usize>,
+    id_idx: Option<usize>,
+}
+
+fn resolve_header_mapping(headers: &[String]) -> Result<HeaderMapping, CatalogError> {
+    let (ra_idx, ra_unit) = find_angle_column(headers, RA_RAD_NAMES, RA_DEG_NAMES)
+        .ok_or_else(|| CatalogError::MissingColumn(COL_RA.to_string()))?;
+    let (dec_idx, dec_unit) = find_angle_column(headers, DEC_RAD_NAMES, DEC_DEG_NAMES)
+        .ok_or_else(|| CatalogError::MissingColumn(COL_DEC.to_string()))?;
+    let z_idx = headers
+        .iter()
+        .position(|h| Z_NAMES.iter().any(|alias| h == alias))
+        .ok_or_else(|| CatalogError::MissingColumn(COL_REDSHIFT.to_string()))?;
+    let mag_idx = headers
+        .iter()
+        .position(|h| MAG_NAMES.iter().any(|alias| h == alias));
+    let id_idx = headers
+        .iter()
+        .position(|h| ID_NAMES.iter().any(|alias| h == alias));
+    Ok(HeaderMapping {
+        ra_idx,
+        ra_unit,
+        dec_idx,
+        dec_unit,
+        z_idx,
+        mag_idx,
+        id_idx,
+    })
+}
+
+/// Parses a headered CSV/TSV catalog (`,` / `;` / `\t` delimiter auto-detected from the header line,
+/// supporting RFC 4180 quoted fields, comment lines starting with `#`, VizieR `----` rules,
+/// and optional UTF-8 BOM).
 fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
     let mut lines = input
         .lines()
@@ -350,31 +437,21 @@ fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
         .map(|h| h.to_ascii_lowercase())
         .collect();
 
-    let (ra_idx, ra_unit) = find_angle_column(
-        &headers,
-        &["ra_rad"],
-        &["ra_deg", "ra", "_raj2000", "raj2000"],
-    )
-    .ok_or_else(|| CatalogError::MissingColumn(COL_RA.to_string()))?;
-    let (dec_idx, dec_unit) = find_angle_column(
-        &headers,
-        &["dec_rad", "de_rad"],
-        &["dec_deg", "dec", "de", "_dej2000", "dej2000"],
-    )
-    .ok_or_else(|| CatalogError::MissingColumn(COL_DEC.to_string()))?;
-    let z_idx = headers
-        .iter()
-        .position(|h| h == "z" || h == "redshift")
-        .ok_or_else(|| CatalogError::MissingColumn(COL_REDSHIFT.to_string()))?;
-    let mag_idx = headers
-        .iter()
-        .position(|h| h == "mag" || h == "magnitude" || h == "vmag");
-    let id_idx = headers
-        .iter()
-        .position(|h| h == "id" || h == "name" || h == "recno");
+    let HeaderMapping {
+        ra_idx,
+        ra_unit,
+        dec_idx,
+        dec_unit,
+        z_idx,
+        mag_idx,
+        id_idx,
+    } = resolve_header_mapping(&headers)?;
 
     let mut objects = Vec::new();
     for (zero_idx, raw_line) in lines {
+        if is_ascii_rule_line(raw_line) {
+            continue;
+        }
         let line_no = zero_idx + 1;
         let fields = split_csv_row(raw_line, delimiter).map_err(|msg| CatalogError::ParseLine {
             line: line_no,
@@ -629,10 +706,8 @@ fn parse_votable_xml(input: &str) -> Result<Catalog, CatalogError> {
             f.is_numeric()
                 && (f.ucd.contains("pos_eq_ra")
                     || f.ucd.contains("pos.eq.ra")
-                    || f.name == "_raj2000"
-                    || f.name == "ra"
-                    || f.name == "ra_deg"
-                    || f.name == "ra_rad")
+                    || RA_RAD_NAMES.contains(&f.name.as_str())
+                    || RA_DEG_NAMES.contains(&f.name.as_str()))
         })
         .ok_or_else(|| CatalogError::MissingColumn(COL_RA.to_string()))?;
     let dec_idx = fields
@@ -641,28 +716,24 @@ fn parse_votable_xml(input: &str) -> Result<Catalog, CatalogError> {
             f.is_numeric()
                 && (f.ucd.contains("pos_eq_dec")
                     || f.ucd.contains("pos.eq.dec")
-                    || f.name == "_dej2000"
-                    || f.name == "dec"
-                    || f.name == "de"
-                    || f.name == "dec_deg"
-                    || f.name == "dec_rad")
+                    || DEC_RAD_NAMES.contains(&f.name.as_str())
+                    || DEC_DEG_NAMES.contains(&f.name.as_str()))
         })
         .ok_or_else(|| CatalogError::MissingColumn(COL_DEC.to_string()))?;
     let z_idx = fields
         .iter()
         .position(|f| {
-            f.is_numeric() && (f.ucd.contains("redshift") || f.name == "z" || f.name == "redshift")
+            f.is_numeric() && (f.ucd.contains("redshift") || Z_NAMES.contains(&f.name.as_str()))
         })
         .ok_or_else(|| CatalogError::MissingColumn(COL_REDSHIFT.to_string()))?;
     let mag_idx = fields.iter().position(|f| {
         f.is_numeric()
             && (f.ucd.contains("phot_jhn")
                 || f.ucd.contains("phot.mag")
-                || f.name == "vmag"
-                || f.name == "mag")
+                || MAG_NAMES.contains(&f.name.as_str()))
     });
     let id_idx = fields.iter().position(|f| {
-        f.ucd == "record" || f.ucd.contains("meta.id") || f.name == "recno" || f.name == "id"
+        f.ucd == "record" || f.ucd.contains("meta.id") || ID_NAMES.contains(&f.name.as_str())
     });
 
     let ra_unit = fields[ra_idx].angle_unit();
@@ -769,4 +840,203 @@ fn extract_td_cells(row: &str) -> Vec<&str> {
         cursor = &after_open[after_close..];
     }
     cells
+}
+
+fn json_value_to_f64(val: &serde_json::Value) -> Option<f64> {
+    if let Some(n) = val.as_f64() {
+        return n.is_finite().then_some(n);
+    }
+    val.as_str().and_then(parse_locale_f64)
+}
+
+fn json_value_to_id(val: &serde_json::Value) -> Option<String> {
+    match val {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn lookup_json_field<'a>(
+    map: &'a serde_json::Map<String, serde_json::Value>,
+    names: &[&str],
+) -> Option<&'a serde_json::Value> {
+    for &alias in names {
+        if let Some((_, val)) = map.iter().find(|(k, _)| k.eq_ignore_ascii_case(alias)) {
+            return Some(val);
+        }
+    }
+    None
+}
+
+fn parse_json_object_rows(rows: &[serde_json::Value]) -> Result<Vec<CatalogObject>, CatalogError> {
+    let mut objects = Vec::with_capacity(rows.len());
+    for (idx, row) in rows.iter().enumerate() {
+        let row_no = idx + 1;
+        let map = row.as_object().ok_or_else(|| CatalogError::ParseLine {
+            line: row_no,
+            message: FORMAT_NAME_JSON.to_string(),
+        })?;
+        let (ra_val, ra_unit) = match lookup_json_field(map, RA_RAD_NAMES) {
+            Some(v) => (v, AngleUnit::Radians),
+            None => (
+                lookup_json_field(map, RA_DEG_NAMES)
+                    .ok_or_else(|| CatalogError::MissingColumn(COL_RA.to_string()))?,
+                AngleUnit::Degrees,
+            ),
+        };
+        let (dec_val, dec_unit) = match lookup_json_field(map, DEC_RAD_NAMES) {
+            Some(v) => (v, AngleUnit::Radians),
+            None => (
+                lookup_json_field(map, DEC_DEG_NAMES)
+                    .ok_or_else(|| CatalogError::MissingColumn(COL_DEC.to_string()))?,
+                AngleUnit::Degrees,
+            ),
+        };
+        let z_val = lookup_json_field(map, Z_NAMES)
+            .ok_or_else(|| CatalogError::MissingColumn(COL_REDSHIFT.to_string()))?;
+
+        let ra_raw = json_value_to_f64(ra_val).ok_or_else(|| CatalogError::ParseLine {
+            line: row_no,
+            message: COL_RA.to_string(),
+        })?;
+        let dec_raw = json_value_to_f64(dec_val).ok_or_else(|| CatalogError::ParseLine {
+            line: row_no,
+            message: COL_DEC.to_string(),
+        })?;
+        let redshift = json_value_to_f64(z_val).ok_or_else(|| CatalogError::ParseLine {
+            line: row_no,
+            message: COL_REDSHIFT.to_string(),
+        })?;
+        let magnitude = match lookup_json_field(map, MAG_NAMES) {
+            Some(v) if !v.is_null() => {
+                Some(json_value_to_f64(v).ok_or_else(|| CatalogError::ParseLine {
+                    line: row_no,
+                    message: "mag".to_string(),
+                })?)
+            }
+            _ => None,
+        };
+        let id = lookup_json_field(map, ID_NAMES).and_then(json_value_to_id);
+
+        objects.push(CatalogObject {
+            id,
+            ra_rad: normalize_ra_rad(ra_unit.to_radians(ra_raw)),
+            dec_rad: dec_unit.to_radians(dec_raw),
+            redshift,
+            magnitude,
+        });
+    }
+    Ok(objects)
+}
+
+fn parse_tap_json(
+    meta: &[serde_json::Value],
+    data: &[serde_json::Value],
+) -> Result<Vec<CatalogObject>, CatalogError> {
+    let headers: Vec<String> = meta
+        .iter()
+        .map(|entry| {
+            entry
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .collect();
+    let HeaderMapping {
+        ra_idx,
+        ra_unit,
+        dec_idx,
+        dec_unit,
+        z_idx,
+        mag_idx,
+        id_idx,
+    } = resolve_header_mapping(&headers)?;
+
+    let mut objects = Vec::with_capacity(data.len());
+    for (idx, row) in data.iter().enumerate() {
+        let row_no = idx + 1;
+        let arr = row.as_array().ok_or_else(|| CatalogError::ParseLine {
+            line: row_no,
+            message: FORMAT_NAME_JSON.to_string(),
+        })?;
+        let ra_raw =
+            arr.get(ra_idx)
+                .and_then(json_value_to_f64)
+                .ok_or_else(|| CatalogError::ParseLine {
+                    line: row_no,
+                    message: COL_RA.to_string(),
+                })?;
+        let dec_raw = arr
+            .get(dec_idx)
+            .and_then(json_value_to_f64)
+            .ok_or_else(|| CatalogError::ParseLine {
+                line: row_no,
+                message: COL_DEC.to_string(),
+            })?;
+        let redshift =
+            arr.get(z_idx)
+                .and_then(json_value_to_f64)
+                .ok_or_else(|| CatalogError::ParseLine {
+                    line: row_no,
+                    message: COL_REDSHIFT.to_string(),
+                })?;
+        let magnitude = match mag_idx.and_then(|i| arr.get(i)) {
+            Some(v) if !v.is_null() => {
+                Some(json_value_to_f64(v).ok_or_else(|| CatalogError::ParseLine {
+                    line: row_no,
+                    message: "mag".to_string(),
+                })?)
+            }
+            _ => None,
+        };
+        let id = id_idx.and_then(|i| arr.get(i)).and_then(json_value_to_id);
+        objects.push(CatalogObject {
+            id,
+            ra_rad: normalize_ra_rad(ra_unit.to_radians(ra_raw)),
+            dec_rad: dec_unit.to_radians(dec_raw),
+            redshift,
+            magnitude,
+        });
+    }
+    Ok(objects)
+}
+
+/// Parses a JSON catalog from either an array of object records (`[{ ra, dec, z, ... }]`),
+/// a `{ "objects": [...] }` wrapper, or an IVOA TAP JSON response (`{ "metadata": [...], "data": [[...]] }`).
+fn parse_json(input: &str) -> Result<Catalog, CatalogError> {
+    let trimmed = input.trim_start_matches('\u{feff}').trim();
+    let root: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|_| CatalogError::InvalidFormat(FORMAT_NAME_JSON.to_string()))?;
+
+    let objects = match root {
+        serde_json::Value::Array(rows) => parse_json_object_rows(&rows)?,
+        serde_json::Value::Object(ref obj) => {
+            if let (Some(meta), Some(data)) = (
+                obj.get("metadata").and_then(|v| v.as_array()),
+                obj.get("data").and_then(|v| v.as_array()),
+            ) {
+                parse_tap_json(meta, data)?
+            } else if let Some(rows) = obj
+                .get("objects")
+                .or_else(|| obj.get("data"))
+                .and_then(|v| v.as_array())
+            {
+                parse_json_object_rows(rows)?
+            } else {
+                return Err(CatalogError::InvalidFormat(FORMAT_NAME_JSON.to_string()));
+            }
+        }
+        _ => return Err(CatalogError::InvalidFormat(FORMAT_NAME_JSON.to_string())),
+    };
+
+    Ok(Catalog {
+        name: FORMAT_NAME_JSON.to_string(),
+        objects,
+    })
 }

@@ -43,7 +43,9 @@ const SANDBOX_H0_STEP: f64 = 0.1;
 /// Accepted format string aliases for `load_catalog`.
 const FORMAT_ASCII: &str = "ascii_legacy";
 const FORMAT_CSV: &str = "csv";
+const FORMAT_TSV: &str = "tsv";
 const FORMAT_VOTABLE: &str = "votable_xml";
+const FORMAT_JSON: &str = "json";
 
 /// Flat float32 components per embedded 3D point `(x, y, z)`.
 const STRIDE_XYZ: usize = 3;
@@ -140,8 +142,9 @@ pub fn crate_version() -> String {
 fn parse_format_key(format: &str) -> Result<CatalogFormat, &'static str> {
     match format.trim().to_ascii_lowercase().as_str() {
         FORMAT_ASCII => Ok(CatalogFormat::AsciiLegacy),
-        FORMAT_CSV => Ok(CatalogFormat::Csv),
+        FORMAT_CSV | FORMAT_TSV => Ok(CatalogFormat::Csv),
         FORMAT_VOTABLE => Ok(CatalogFormat::VoTableXml),
+        FORMAT_JSON => Ok(CatalogFormat::Json),
         _ => Err(ERR_UNKNOWN_FORMAT),
     }
 }

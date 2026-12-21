@@ -532,3 +532,21 @@ fn session_computes_redshift_histogram_for_catalog_and_mask() {
     assert!((masked.z_max - 1.2).abs() < 1e-12);
     assert!(masked.bins[0].expected_b.is_none());
 }
+
+#[test]
+fn session_loads_tsv_and_json_catalogs() {
+    let mut session = UniverseSession::new();
+    let count_tsv = session
+        .load_catalog_key("targetid\tra\tdec\tzbest\nD1\t10.0\t-5.0\t0.9\n", "tsv")
+        .unwrap();
+    assert_eq!(count_tsv, 1);
+
+    let count_json = session
+        .load_catalog_key(
+            r#"[{"id":"J1","ra":20.0,"dec":10.0,"z":1.1},{"id":"J2","ra":30.0,"dec":15.0,"z":1.7}]"#,
+            "json",
+        )
+        .unwrap();
+    assert_eq!(count_json, 2);
+    assert!((session.object_info_key(1).unwrap().redshift - 1.7).abs() < 1e-12);
+}

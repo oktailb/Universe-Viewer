@@ -43,6 +43,9 @@ describe("Frontend contracts", () => {
     expect(inferCatalogFormat("Burbridge.xml")).toBe("votable_xml");
     expect(inferCatalogFormat("gaia.vot")).toBe("votable_xml");
     expect(inferCatalogFormat("gaia.vot.gz")).toBe("votable_xml");
+    expect(inferCatalogFormat("desi_zcat.fits")).toBe("fits");
+    expect(inferCatalogFormat("sdss.FIT")).toBe("fits");
+    expect(inferCatalogFormat("catalog.fits.gz")).toBe("fits");
   });
 
   it("computes conservative A/B opacity crossfade without geometric distortion", () => {

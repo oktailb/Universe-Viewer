@@ -49,6 +49,7 @@ const FORMAT_CSV = "csv";
 const FORMAT_TSV = "tsv";
 const FORMAT_JSON = "json";
 const FORMAT_VOTABLE = "votable_xml";
+const FORMAT_FITS = "fits";
 
 const DEFAULT_H0_GYR = 67.66;
 const DIAGNOSTIC_CURVE_SAMPLES = 96;
@@ -68,6 +69,7 @@ interface WasmSessionHandle {
   get_model_parameter(slot: string, paramId: string): number;
   set_model_parameter(slot: string, paramId: string, value: number): void;
   load_catalog(raw: string, format: string): number;
+  load_catalog_bytes(bytes: Uint8Array, format: string): number;
   set_sandbox_model(
     slot: string,
     hubbleExpr: string | undefined,
@@ -185,6 +187,9 @@ export function inferCatalogFormat(filename: string): string {
   ) {
     return FORMAT_VOTABLE;
   }
+  if (uncompressed.endsWith(".fits") || uncompressed.endsWith(".fit")) {
+    return FORMAT_FITS;
+  }
   return FORMAT_ASCII;
 }
 
@@ -193,16 +198,16 @@ function formatErrorMessage(err: unknown): string {
   return t(err instanceof Error ? err.message : String(err));
 }
 
-/** Reads a catalog `File` as UTF-8 text, transparently decompressing `.gz` files in-browser. */
-export async function readCatalogFileText(file: File): Promise<string> {
+/** Reads a catalog `File` into raw bytes, transparently decompressing `.gz` files in-browser. */
+export async function readCatalogFileBytes(file: File): Promise<Uint8Array> {
   if (!file.name.trim().toLowerCase().endsWith(".gz")) {
-    return file.text();
+    return new Uint8Array(await file.arrayBuffer());
   }
   if (typeof DecompressionStream !== "function") {
     throw new Error("error.catalog.gzip_unsupported");
   }
   const stream = file.stream().pipeThrough(new DecompressionStream("gzip"));
-  return new Response(stream).text();
+  return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
 async function tryLoadWasm(): Promise<WasmModule | null> {
@@ -597,12 +602,12 @@ export async function bootstrap(): Promise<void> {
     if (!session) {
       return;
     }
-    void readCatalogFileText(file)
-      .then((raw) => {
+    void readCatalogFileBytes(file)
+      .then((bytes) => {
         if (!session) {
           return;
         }
-        session.load_catalog(raw, inferCatalogFormat(file.name));
+        session.load_catalog_bytes(bytes, inferCatalogFormat(file.name));
         clearSelectionState();
         clearRulerState();
         dirtyA = true;

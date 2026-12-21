@@ -202,6 +202,45 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("uv-app").dispatchEvent("drop", { dataTransfer });
     await expect(page.getByTestId("catalog-status")).toContainText("3");
 
+    // Table binaire FITS compressée (.fits.gz).
+    const padFitsHeader = (cards: string[]): Buffer => {
+      const blocks = Math.ceil((cards.length + 1) / 36) * 2880;
+      const out = Buffer.alloc(blocks, 0x20);
+      cards.forEach((c, i) => out.write(c.slice(0, 80), i * 80, "ascii"));
+      out.write("END", cards.length * 80, "ascii");
+      return out;
+    };
+    const rowData = Buffer.alloc(2880, 0);
+    rowData.writeDoubleBE(120.0, 0);
+    rowData.writeFloatBE(-15.0, 8);
+    rowData.writeFloatBE(1.42, 12);
+    const fitsBuffer = Buffer.concat([
+      padFitsHeader(["SIMPLE  =                    T", "BITPIX  =                    8", "NAXIS   =                    0"]),
+      padFitsHeader([
+        "XTENSION= 'BINTABLE'",
+        "BITPIX  =                    8",
+        "NAXIS   =                    2",
+        "NAXIS1  =                   16",
+        "NAXIS2  =                    1",
+        "PCOUNT  =                    0",
+        "GCOUNT  =                    1",
+        "TFIELDS =                    3",
+        "TTYPE1  = 'RA      '",
+        "TFORM1  = '1D      '",
+        "TTYPE2  = 'DEC     '",
+        "TFORM2  = '1E      '",
+        "TTYPE3  = 'Z       '",
+        "TFORM3  = '1E      '",
+      ]),
+      rowData,
+    ]);
+    await page.getByTestId("catalog-file-input").setInputFiles({
+      name: "survey_sample.fits.gz",
+      mimeType: "application/gzip",
+      buffer: gzipSync(fitsBuffer),
+    });
+    await expect(page.getByTestId("catalog-status")).toContainText("1");
+
     expect(pageErrors).toEqual([]);
   });
 });

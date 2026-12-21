@@ -149,6 +149,22 @@ export const DEFAULT_DISPLAY_PALETTE: DisplayPalette = {
   hypercube: "#ff5ca8",
 };
 
+/** Validates an untrusted palette payload, falling back per key to `DEFAULT_DISPLAY_PALETTE`. */
+export function sanitizeDisplayPalette(raw: unknown): DisplayPalette {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_DISPLAY_PALETTE };
+  }
+  const obj = raw as Record<string, unknown>;
+  const pickHex = (val: unknown, fallback: string): string =>
+    typeof val === "string" && /^#[0-9a-fA-F]{6}$/.test(val) ? val.toLowerCase() : fallback;
+  return {
+    modelA: pickHex(obj.modelA, DEFAULT_DISPLAY_PALETTE.modelA),
+    modelB: pickHex(obj.modelB, DEFAULT_DISPLAY_PALETTE.modelB),
+    background: pickHex(obj.background, DEFAULT_DISPLAY_PALETTE.background),
+    hypercube: pickHex(obj.hypercube, DEFAULT_DISPLAY_PALETTE.hypercube),
+  };
+}
+
 /** Parses a `#rrggbb` hex string into `[r, g, b]` floats in `[0, 1]`. */
 export function hexToRgb01(hex: string): [number, number, number] {
   const clean = hex.replace("#", "");

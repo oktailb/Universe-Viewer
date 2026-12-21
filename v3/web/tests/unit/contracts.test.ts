@@ -21,6 +21,7 @@ import {
   computeCrossfadeAlphas,
   hexToRgb01,
   hexToRgbaCss,
+  sanitizeDisplayPalette,
   type Projection3DMode,
 } from "../../src/renderer/index.js";
 import {
@@ -30,6 +31,7 @@ import {
   computeScalarBounds,
   normalizeScalarToT,
   sampleLutRgbBytes,
+  sanitizeRenderAppearance,
 } from "../../src/renderer/colormap.js";
 import { DEFAULT_ISOTROPIC_PARAMS, type ModelSlot, type ParameterSpecDto } from "../../src/ui/index.js";
 import { SixViewsGridRenderer, projectXyztToBasis } from "../../src/renderer/sixViews.js";
@@ -128,6 +130,21 @@ describe("Frontend contracts", () => {
     const magBounds = computeScalarBounds(new Float32Array([16, 22]), "log", "magnitude");
     expect(magBounds.invert).toBe(true);
     expect(normalizeScalarToT(16, magBounds)).toBeCloseTo(1, 5);
+
+    expect(sanitizeDisplayPalette({ modelA: "#AABBCC", background: "nope" })).toEqual({
+      modelA: "#aabbcc",
+      modelB: "#ffa640",
+      background: "#080a12",
+      hypercube: "#ff5ca8",
+    });
+    expect(sanitizeRenderAppearance({ colorBy: "redshift", pointSizePx: 99, opacity: -1, additive: true })).toEqual({
+      colorBy: "redshift",
+      colormap: "spectrum",
+      scale: "linear",
+      pointSizePx: 6.0,
+      opacity: 0.05,
+      additive: true,
+    });
   });
 
   it("exposes valid Axis 3 defaults and resolves all diagnostic/UI i18n keys", () => {

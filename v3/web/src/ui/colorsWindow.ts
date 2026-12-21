@@ -9,13 +9,18 @@ import { t } from "../i18n.js";
 import {
   DEFAULT_RENDER_APPEARANCE,
   buildColormapGradientCss,
+  sanitizeRenderAppearance,
   type ColorByMode,
   type ColorScaleMode,
   type ColormapPreset,
   type RenderAppearance,
   type ScalarBounds,
 } from "../renderer/colormap.js";
-import { DEFAULT_DISPLAY_PALETTE, type DisplayPalette } from "../renderer/index.js";
+import {
+  DEFAULT_DISPLAY_PALETTE,
+  sanitizeDisplayPalette,
+  type DisplayPalette,
+} from "../renderer/index.js";
 import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
 
 const COLOR_BY_OPTIONS: readonly { value: ColorByMode; labelKey: string }[] = [
@@ -93,7 +98,36 @@ export interface ColorsWindowCallbacks {
 
 export interface ColorsWindowController {
   updateLegend: (bounds: ScalarBounds | null, appearance: RenderAppearance) => void;
+  setPalette: (next: DisplayPalette) => void;
+  setAppearance: (next: RenderAppearance) => void;
   refreshLocale: () => void;
+}
+
+const PALETTE_STORAGE_KEY = "uv3.palette";
+const APPEARANCE_STORAGE_KEY = "uv3.appearance";
+
+function loadStoredJson<T>(key: string, sanitize: (raw: unknown) => T, fallback: T): T {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const raw = window.localStorage.getItem(key);
+      if (raw) {
+        return sanitize(JSON.parse(raw));
+      }
+    }
+  } catch {
+    // Ignore storage/parse failures in restricted contexts.
+  }
+  return { ...fallback };
+}
+
+function saveStoredJson(key: string, value: unknown): void {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(key, JSON.stringify(value));
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
 }
 
 export function mountColorsWindow(
@@ -102,8 +136,16 @@ export function mountColorsWindow(
   callbacks: ColorsWindowCallbacks,
 ): ColorsWindowController {
   container.innerHTML = "";
-  const palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
-  const appearance: RenderAppearance = { ...DEFAULT_RENDER_APPEARANCE };
+  const palette: DisplayPalette = loadStoredJson(
+    PALETTE_STORAGE_KEY,
+    sanitizeDisplayPalette,
+    DEFAULT_DISPLAY_PALETTE,
+  );
+  const appearance: RenderAppearance = loadStoredJson(
+    APPEARANCE_STORAGE_KEY,
+    sanitizeRenderAppearance,
+    DEFAULT_RENDER_APPEARANCE,
+  );
   let lastBounds: ScalarBounds | null = null;
   const i18nUpdaters: (() => void)[] = [
     () => updateFloatingTitleBar(container, t("ui.colors.title")),
@@ -132,6 +174,7 @@ export function mountColorsWindow(
     picker.dataset.testid = `color-picker-${key}`;
     picker.addEventListener("input", () => {
       palette[key] = picker.value;
+      saveStoredJson(PALETTE_STORAGE_KEY, palette);
       callbacks.onPaletteChange({ ...palette });
     });
     pickerInputs[key] = picker;
@@ -277,8 +320,23 @@ export function mountColorsWindow(
     legendBar.style.background = buildColormapGradientCss(appearance.colormap);
   };
 
+  const syncFormControls = (): void => {
+    for (const k of Object.keys(DEFAULT_DISPLAY_PALETTE) as (keyof DisplayPalette)[]) {
+      const inp = pickerInputs[k];
+      if (inp) inp.value = palette[k];
+    }
+    colorBySelect.value = appearance.colorBy;
+    colormapSelect.value = appearance.colormap;
+    scaleSelect.value = appearance.scale;
+    sizeInput.value = String(appearance.pointSizePx);
+    opacityInput.value = String(appearance.opacity);
+    additiveBox.checked = appearance.additive;
+    syncControlReadouts();
+  };
+
   const emitAppearance = (): void => {
     syncControlReadouts();
+    saveStoredJson(APPEARANCE_STORAGE_KEY, appearance);
     callbacks.onAppearanceChange({ ...appearance });
   };
 
@@ -315,16 +373,8 @@ export function mountColorsWindow(
   resetBtn.addEventListener("click", () => {
     Object.assign(palette, DEFAULT_DISPLAY_PALETTE);
     Object.assign(appearance, DEFAULT_RENDER_APPEARANCE);
-    for (const k of Object.keys(DEFAULT_DISPLAY_PALETTE) as (keyof DisplayPalette)[]) {
-      const inp = pickerInputs[k];
-      if (inp) inp.value = palette[k];
-    }
-    colorBySelect.value = appearance.colorBy;
-    colormapSelect.value = appearance.colormap;
-    scaleSelect.value = appearance.scale;
-    sizeInput.value = String(appearance.pointSizePx);
-    opacityInput.value = String(appearance.opacity);
-    additiveBox.checked = appearance.additive;
+    syncFormControls();
+    saveStoredJson(PALETTE_STORAGE_KEY, palette);
     callbacks.onPaletteChange({ ...palette });
     emitAppearance();
   });
@@ -367,6 +417,17 @@ export function mountColorsWindow(
 
   return {
     updateLegend,
+    setPalette: (next: DisplayPalette) => {
+      Object.assign(palette, sanitizeDisplayPalette(next));
+      syncFormControls();
+      saveStoredJson(PALETTE_STORAGE_KEY, palette);
+      callbacks.onPaletteChange({ ...palette });
+    },
+    setAppearance: (next: RenderAppearance) => {
+      Object.assign(appearance, sanitizeRenderAppearance(next));
+      syncFormControls();
+      emitAppearance();
+    },
     refreshLocale: () => {
       for (const fn of i18nUpdaters) {
         fn();

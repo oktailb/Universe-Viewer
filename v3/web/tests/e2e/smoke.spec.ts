@@ -441,6 +441,14 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("view-mode-select").selectOption("six");
     await expect(page.getByTestId("six-views")).toBeVisible();
 
+    // Persistance des réglages Couleurs après rechargement, puis réinitialisation.
+    await page.reload();
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+    await page.getByTestId("colors-toggle").click();
+    await expect(page.getByTestId("color-by-select")).toHaveValue("redshift");
+    await expect(page.getByTestId("colormap-select")).toHaveValue("viridis");
+    await expect(page.getByTestId("additive-blend-toggle")).toBeChecked();
+
     await page.getByTestId("color-reset-btn").click();
     await expect(page.getByTestId("color-by-select")).toHaveValue("solid");
     await expect(legend).toBeHidden();

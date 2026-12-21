@@ -32,6 +32,55 @@ export const DEFAULT_RENDER_APPEARANCE: RenderAppearance = {
   additive: false,
 };
 
+const VALID_COLOR_BY: ReadonlySet<string> = new Set([
+  "solid",
+  "redshift",
+  "distance",
+  "magnitude",
+  "abs_magnitude",
+  "ab_diff",
+]);
+const VALID_COLORMAPS: ReadonlySet<string> = new Set(["spectrum", "viridis", "plasma", "thermal"]);
+const VALID_SCALES: ReadonlySet<string> = new Set(["linear", "log"]);
+
+/** Validates and clamps arbitrary deserialized appearance data against safe UI bounds. */
+export function sanitizeRenderAppearance(raw: unknown): RenderAppearance {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_RENDER_APPEARANCE };
+  }
+  const obj = raw as Record<string, unknown>;
+  const colorBy =
+    typeof obj.colorBy === "string" && VALID_COLOR_BY.has(obj.colorBy)
+      ? (obj.colorBy as ColorByMode)
+      : DEFAULT_RENDER_APPEARANCE.colorBy;
+  const colormap =
+    typeof obj.colormap === "string" && VALID_COLORMAPS.has(obj.colormap)
+      ? (obj.colormap as ColormapPreset)
+      : DEFAULT_RENDER_APPEARANCE.colormap;
+  const scale =
+    typeof obj.scale === "string" && VALID_SCALES.has(obj.scale)
+      ? (obj.scale as ColorScaleMode)
+      : DEFAULT_RENDER_APPEARANCE.scale;
+  const pt =
+    typeof obj.pointSizePx === "number" && Number.isFinite(obj.pointSizePx)
+      ? Math.max(0.8, Math.min(6.0, obj.pointSizePx))
+      : DEFAULT_RENDER_APPEARANCE.pointSizePx;
+  const op =
+    typeof obj.opacity === "number" && Number.isFinite(obj.opacity)
+      ? Math.max(0.05, Math.min(1.0, obj.opacity))
+      : DEFAULT_RENDER_APPEARANCE.opacity;
+  const additive =
+    typeof obj.additive === "boolean" ? obj.additive : DEFAULT_RENDER_APPEARANCE.additive;
+  return {
+    colorBy,
+    colormap,
+    scale,
+    pointSizePx: pt,
+    opacity: op,
+    additive,
+  };
+}
+
 export interface ScalarBounds {
   min: number;
   max: number;

@@ -475,3 +475,33 @@ fn session_supports_projected_3d_diagnostic_curves_iso_six_views_and_sandbox_b()
             .is_some()
     );
 }
+
+#[test]
+fn session_measures_geodesic_distance_and_object_info() {
+    let mut session = UniverseSession::new();
+    session
+        .load_catalog_key("ra_deg,dec_deg,z\n0.0,0.0,1.0\n90.0,0.0,1.0\n", "csv")
+        .unwrap();
+
+    let info0 = session.object_info_key(0).unwrap();
+    assert_eq!(info0.index, 0);
+    assert!((info0.redshift - 1.0).abs() < 1e-12);
+    assert_eq!(
+        session.object_info_key(2).unwrap_err(),
+        "error.wasm.invalid_object_index"
+    );
+
+    let flat_ab = session.measure_geodesic_key(0, 1, true).unwrap();
+    assert!((flat_ab.angular_separation_deg - 90.0).abs() < 1e-9);
+    // Perpendicular points at equal comoving distance d satisfy d_geodesic = sqrt(2) * d in flat space.
+    let pos_a = session.compute_positions_xyz_key("A").unwrap();
+    let d_a = f64::from(pos_a[0]);
+    assert!((flat_ab.distance_a_mpc - std::f64::consts::SQRT_2 * d_a).abs() < 1e-2);
+    assert!(flat_ab.distance_b_mpc.is_some());
+
+    // In closed geometry (S³), chord/geodesic arcs differ from Euclidean distance.
+    session.set_model_parameter_key("A", "Ok0", -0.4).unwrap();
+    let closed_a = session.measure_geodesic_key(0, 1, false).unwrap();
+    assert!(closed_a.distance_b_mpc.is_none());
+    assert!(closed_a.distance_a_mpc > 0.0);
+}

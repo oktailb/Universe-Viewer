@@ -81,6 +81,38 @@ pub struct SelectionSummary {
     pub centroid_dec_deg: Option<f64>,
 }
 
+/// Public summary metadata of a catalog object identified by index.
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogObjectInfo {
+    /// Zero-based object index in the loaded catalog.
+    pub index: usize,
+    /// Optional identifier from the source catalog.
+    pub id: Option<String>,
+    /// Right ascension $\alpha$ in degrees $[0, 360)$.
+    pub ra_deg: f64,
+    /// Declination $\delta$ in degrees $[-90, 90]$.
+    pub dec_deg: f64,
+    /// Observed spectroscopic/photometric redshift $z$.
+    pub redshift: f64,
+    /// Optional apparent magnitude.
+    pub magnitude: Option<f64>,
+}
+
+/// Comoving geodesic measurement between two catalog objects.
+#[derive(Debug, Clone, Serialize)]
+pub struct GeodesicMeasurement {
+    /// First selected catalog object.
+    pub first: CatalogObjectInfo,
+    /// Second selected catalog object.
+    pub second: CatalogObjectInfo,
+    /// Exact geodesic comoving distance under model A, in Mpc.
+    pub distance_a_mpc: f64,
+    /// Optional exact geodesic comoving distance under model B, in Mpc.
+    pub distance_b_mpc: Option<f64>,
+    /// Sky angular separation between the two lines of sight, in degrees.
+    pub angular_separation_deg: f64,
+}
+
 /// Suffix appended to default Sandbox ID when targeting slot B.
 const SANDBOX_SLOT_B_ID: &str = "sandbox_custom_b";
 /// Projection mode string tokens for 4D -> 3D viewport rendering.
@@ -93,6 +125,7 @@ const ERR_INVALID_SLOT: &str = "error.wasm.invalid_slot";
 const ERR_UNKNOWN_MODEL: &str = "error.wasm.unknown_model";
 const ERR_UNKNOWN_FORMAT: &str = "error.wasm.unknown_format";
 const ERR_INVALID_PROJECTION: &str = "error.wasm.invalid_projection";
+const ERR_INVALID_OBJECT_INDEX: &str = "error.wasm.invalid_object_index";
 const ERR_NO_CATALOG: &str = "error.wasm.no_catalog";
 const ERR_SERIALIZE: &str = "error.wasm.serialize";
 
@@ -885,6 +918,67 @@ impl UniverseSession {
             }
         })
     }
+
+    /// Returns object metadata `(RA, Dec, z, mag, id)` at `index` in the loaded catalog.
+    pub fn object_info_key(&self, index: usize) -> Result<CatalogObjectInfo, &'static str> {
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        let obj = catalog.objects.get(index).ok_or(ERR_INVALID_OBJECT_INDEX)?;
+        Ok(CatalogObjectInfo {
+            index,
+            id: obj.id.clone(),
+            ra_deg: obj.ra_rad.to_degrees().rem_euclid(360.0),
+            dec_deg: obj.dec_rad.to_degrees(),
+            redshift: obj.redshift,
+            magnitude: obj.magnitude,
+        })
+    }
+
+    /// Measures the exact comoving geodesic distance (Mpc) and angular separation (deg)
+    /// between catalog objects `index_a` and `index_b` under slot A (and optionally slot B).
+    pub fn measure_geodesic_key(
+        &self,
+        index_a: usize,
+        index_b: usize,
+        include_b: bool,
+    ) -> Result<GeodesicMeasurement, &'static str> {
+        let first = self.object_info_key(index_a)?;
+        let second = self.object_info_key(index_b)?;
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        let obj_a = &catalog.objects[index_a];
+        let obj_b = &catalog.objects[index_b];
+
+        let (sin_d1, cos_d1) = obj_a.dec_rad.sin_cos();
+        let (sin_d2, cos_d2) = obj_b.dec_rad.sin_cos();
+        let cos_sep = (sin_d1 * sin_d2 + cos_d1 * cos_d2 * (obj_a.ra_rad - obj_b.ra_rad).cos())
+            .clamp(-1.0, 1.0);
+        let angular_separation_deg = cos_sep.acos().to_degrees();
+
+        let model_a = self.slot_model(SLOT_A)?;
+        let distance_a_mpc = self.with_slot_embedded(SLOT_A, |embedded| {
+            model_a
+                .geodesic_distance(embedded[index_a], embedded[index_b])
+                .map_err(|err| err.i18n_key())
+        })??;
+
+        let distance_b_mpc = if include_b {
+            let model_b = self.slot_model(SLOT_B)?;
+            Some(self.with_slot_embedded(SLOT_B, |embedded| {
+                model_b
+                    .geodesic_distance(embedded[index_a], embedded[index_b])
+                    .map_err(|err| err.i18n_key())
+            })??)
+        } else {
+            None
+        };
+
+        Ok(GeodesicMeasurement {
+            first,
+            second,
+            distance_a_mpc,
+            distance_b_mpc,
+            angular_separation_deg,
+        })
+    }
 }
 
 #[wasm_bindgen]
@@ -1238,6 +1332,25 @@ impl UniverseSession {
             obs_beta_rad,
         )
         .map_err(JsValue::from_str)
+    }
+
+    /// Returns metadata `{ index, id, ra_deg, dec_deg, redshift, magnitude }` for a catalog object.
+    pub fn get_object_info(&self, index: usize) -> Result<JsValue, JsValue> {
+        let info = self.object_info_key(index).map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&info).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Measures exact comoving geodesic distance (Mpc) and angular separation between two objects.
+    pub fn measure_geodesic(
+        &self,
+        index_a: usize,
+        index_b: usize,
+        include_b: bool,
+    ) -> Result<JsValue, JsValue> {
+        let report = self
+            .measure_geodesic_key(index_a, index_b, include_b)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 }
 

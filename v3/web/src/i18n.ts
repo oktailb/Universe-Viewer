@@ -33,7 +33,42 @@ export function isLocaleCode(value: string): value is LocaleCode {
   return (SUPPORTED_LOCALES as readonly string[]).includes(value);
 }
 
+/**
+ * Detects the best locale from an explicit `?lang=` query parameter or browser language list,
+ * keeping automated test browsers deterministic (`DEFAULT_LOCALE`) when no override is given.
+ */
+export function detectPreferredLocale(
+  languages?: readonly string[],
+  urlSearch = "",
+  isAutomatedBrowser = false,
+): LocaleCode {
+  if (urlSearch) {
+    const queryLang = new URLSearchParams(urlSearch).get("lang")?.trim().toLowerCase();
+    if (queryLang && isLocaleCode(queryLang)) {
+      return queryLang;
+    }
+  }
+  if (isAutomatedBrowser) {
+    return DEFAULT_LOCALE;
+  }
+  const candidates = languages ?? [];
+  for (const rawTag of candidates) {
+    const base = rawTag.trim().toLowerCase().split(/[-_]/)[0];
+    if (base && isLocaleCode(base)) {
+      return base;
+    }
+  }
+  return DEFAULT_LOCALE;
+}
+
 function loadSavedLocale(): LocaleCode {
+  const search = typeof window !== "undefined" ? window.location.search : "";
+  if (search) {
+    const queryLang = new URLSearchParams(search).get("lang")?.trim().toLowerCase();
+    if (queryLang && isLocaleCode(queryLang)) {
+      return queryLang;
+    }
+  }
   try {
     if (typeof window !== "undefined" && window.localStorage) {
       const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
@@ -44,7 +79,16 @@ function loadSavedLocale(): LocaleCode {
   } catch {
     // Ignore storage access errors in private/restricted browser contexts.
   }
-  return DEFAULT_LOCALE;
+  if (typeof window === "undefined" || typeof navigator === "undefined") {
+    return DEFAULT_LOCALE;
+  }
+  const navLangs =
+    Array.isArray(navigator.languages) && navigator.languages.length > 0
+      ? navigator.languages
+      : navigator.language
+        ? [navigator.language]
+        : [];
+  return detectPreferredLocale(navLangs, search, Boolean(navigator.webdriver));
 }
 
 let activeCode: LocaleCode = loadSavedLocale();

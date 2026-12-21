@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   SUPPORTED_LOCALES,
   activeLocale,
+  detectPreferredLocale,
   onLocaleChange,
   setLocale,
   t,
@@ -75,6 +76,11 @@ describe("Frontend contracts", () => {
         expect(t("error.renderer.shader_compile", { detail: "err" })).toContain("err");
       }
       expect(notifications).toBe(SUPPORTED_LOCALES.length - 1);
+      expect(detectPreferredLocale(["en-US", "fr"], "", false)).toBe("en");
+      expect(detectPreferredLocale(["es-419"], "", false)).toBe("es");
+      expect(detectPreferredLocale(["ja-JP", "de-DE"], "", false)).toBe("de");
+      expect(detectPreferredLocale(["en-US"], "", true)).toBe("fr");
+      expect(detectPreferredLocale(["en-US"], "?lang=es", true)).toBe("es");
     } finally {
       unsubscribe();
       setLocale("fr");

@@ -1,10 +1,11 @@
-<#
+﻿<#
 .SYNOPSIS
     Lanceur de tâches unifié pour Universe Viewer V3 (Windows PowerShell).
 .EXAMPLE
     .\scripts\uv.ps1 check
     .\scripts\uv.ps1 test
     .\scripts\uv.ps1 test -Ignored
+    .\scripts\uv.ps1 mutants
     .\scripts\uv.ps1 dev
     .\scripts\uv.ps1 e2e
     .\scripts\uv.ps1 astropy
@@ -12,10 +13,11 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("help", "check", "test", "wasm", "dev", "e2e", "astropy", "release")]
+    [ValidateSet("help", "check", "test", "mutants", "wasm", "dev", "e2e", "astropy", "release")]
     [string]$Task = "help",
     [switch]$Ignored,
-    [switch]$Release
+    [switch]$Release,
+    [int]$MutantsJobs = $(if ($env:MUTANTS_JOBS) { [int]$env:MUTANTS_JOBS } else { 4 })
 )
 
 $ErrorActionPreference = "Stop"
@@ -60,8 +62,9 @@ switch ($Task) {
     "help" {
         Write-Host @"
 Universe Viewer V3 — Commandes disponibles (depuis v3/) :
-  .\scripts\uv.ps1 check            Formatage, Clippy (-D warnings) et tests Rust
+  .\scripts\uv.ps1 check            Formatage, Clippy (-D warnings), tests Rust et check wasm32
   .\scripts\uv.ps1 test [-Ignored]  Tests Rust (-Ignored pour exécuter les tests TDD en attente)
+  .\scripts\uv.ps1 mutants          Lance cargo-mutants sur uv-core (.cargo/mutants.toml)
   .\scripts\uv.ps1 wasm [-Release]  Compile uv-wasm vers web/src/wasm
   .\scripts\uv.ps1 dev              Compile WASM (si wasm-pack dispo) et lance le serveur Vite
   .\scripts\uv.ps1 e2e              Typecheck + tests unitaires Vitest + tests fonctionnels Playwright
@@ -79,6 +82,8 @@ Universe Viewer V3 — Commandes disponibles (depuis v3/) :
             Invoke-Checked { cargo clippy --workspace --all-targets -- -D warnings }
             Write-Host ">> cargo test" -ForegroundColor Cyan
             Invoke-Checked { cargo test --workspace }
+            Write-Host ">> cargo check (wasm32)" -ForegroundColor Cyan
+            Invoke-Checked { cargo check -p uv-wasm --target wasm32-unknown-unknown }
         } finally { Pop-Location }
     }
 
@@ -90,6 +95,17 @@ Universe Viewer V3 — Commandes disponibles (depuis v3/) :
             } else {
                 Invoke-Checked { cargo test --workspace }
             }
+        } finally { Pop-Location }
+    }
+
+    "mutants" {
+        if (-not (Get-Command cargo-mutants -ErrorAction SilentlyContinue)) {
+            throw "cargo-mutants introuvable. Installez-le via : cargo install --locked cargo-mutants"
+        }
+        Push-Location $V3Root
+        try {
+            Write-Host ">> cargo mutants -p uv-core -j $MutantsJobs" -ForegroundColor Cyan
+            Invoke-Checked { cargo mutants -p uv-core -j $MutantsJobs }
         } finally { Pop-Location }
     }
 

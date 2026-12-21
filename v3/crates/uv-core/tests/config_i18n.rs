@@ -12,6 +12,9 @@ use uv_core::models::tired_light::{DEFAULT_TIRED_LIGHT_JSON, TiredLightModel};
 use uv_core::sandbox::SandboxError;
 
 const I18N_FR_JSON: &str = include_str!("../../../config/i18n/fr.json");
+const I18N_EN_JSON: &str = include_str!("../../../config/i18n/en.json");
+const I18N_ES_JSON: &str = include_str!("../../../config/i18n/es.json");
+const I18N_DE_JSON: &str = include_str!("../../../config/i18n/de.json");
 const GEOM_REL_TOL: f64 = 1e-10;
 const NEAR_FLAT_VOLUME_REL_TOL: f64 = 1e-4;
 const REDSHIFT_MONOTONICITY_STEP: f64 = 1e-6;
@@ -242,6 +245,66 @@ fn all_emitted_i18n_keys_exist_in_fr_catalog() {
             catalog.messages.contains_key(&key),
             "missing i18n key in v3/config/i18n/fr.json: {key}"
         );
+    }
+}
+
+#[test]
+fn all_locale_catalogs_match_fr_keys_and_placeholders() {
+    use std::collections::BTreeSet;
+
+    fn extract_placeholders(template: &str) -> BTreeSet<String> {
+        let mut set = BTreeSet::new();
+        let bytes = template.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'{'
+                && let Some(rel_end) = template[i + 1..].find('}')
+            {
+                let token = &template[i + 1..i + 1 + rel_end];
+                if !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    set.insert(token.to_string());
+                }
+                i += 2 + rel_end;
+                continue;
+            }
+            i += 1;
+        }
+        set
+    }
+
+    let fr = load_fr_catalog();
+    let fr_keys: BTreeSet<&String> = fr.messages.keys().collect();
+
+    for (expected_locale, raw) in [
+        ("en", I18N_EN_JSON),
+        ("es", I18N_ES_JSON),
+        ("de", I18N_DE_JSON),
+    ] {
+        let other: I18nCatalog = serde_json::from_str(raw)
+            .unwrap_or_else(|e| panic!("invalid i18n JSON for {expected_locale}: {e}"));
+        assert_eq!(other.locale, expected_locale);
+        let other_keys: BTreeSet<&String> = other.messages.keys().collect();
+        let missing: Vec<&&String> = fr_keys.difference(&other_keys).collect();
+        let extra: Vec<&&String> = other_keys.difference(&fr_keys).collect();
+        assert!(
+            missing.is_empty(),
+            "{expected_locale} missing keys: {missing:?}"
+        );
+        assert!(extra.is_empty(), "{expected_locale} extra keys: {extra:?}");
+
+        for (key, fr_val) in &fr.messages {
+            let other_val = &other.messages[key];
+            assert!(
+                !other_val.trim().is_empty(),
+                "empty translation for {expected_locale}.{key}"
+            );
+            assert_eq!(
+                extract_placeholders(fr_val),
+                extract_placeholders(other_val),
+                "placeholder mismatch in {expected_locale}.{key}"
+            );
+        }
     }
 }
 

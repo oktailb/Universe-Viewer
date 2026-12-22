@@ -83,6 +83,8 @@
     "error.wasm.unknown_format": "Formato de catálogo no compatible: {format}",
     "error.wasm.invalid_projection": "Modo de proyección 3D inválido: {mode}",
     "error.wasm.invalid_radial_mode": "Modo radial inválido: {mode}",
+    "error.wasm.invalid_topology_mode": "Modo de topología compacta inválido: {mode}",
+    "error.geometry.poincare_requires_closed": "El espacio dodecaédrico de Poincaré requiere una geometría cerrada (S³, Ω_k < 0).",
     "error.wasm.invalid_scalar_metric": "Métrica escalar de coloración inválida: {metric}",
     "error.wasm.invalid_object_index": "Índice de objeto fuera de catálogo: {index}",
     "error.wasm.no_catalog": "No hay catálogo cargado en memoria",

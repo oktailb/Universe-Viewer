@@ -1152,3 +1152,59 @@ fn session_supports_angular_radial_mode_spacetime_curve_and_lookback_cache() {
     assert!(st_curve.points.last().unwrap().x > 5000.0);
     assert!(st_curve.points.last().unwrap().y > 10.0);
 }
+
+#[test]
+fn session_supports_compact_flat_torus_and_poincare_s3_topologies() {
+    let mut session = UniverseSession::new();
+    session.set_slot_model_key("A", "flrw_lcdm").unwrap();
+    session
+        .load_catalog_key("id,ra,dec,z\nA,0.0,0.0,1.2\nB,180.0,0.0,1.2\n", "csv")
+        .unwrap();
+
+    // Poincaré S3 rejects flat FLRW; accepts closed FLRW (Om0=0.45, Ode0=0.80 -> Ok0=-0.25).
+    assert_eq!(
+        session
+            .set_topology_config_key("poincare_s3", 0.0, 0.0, 0.0)
+            .unwrap_err(),
+        "error.geometry.poincare_requires_closed"
+    );
+
+    // Flat torus T^3 folds high-z positions into [-L/2, L/2)^3 and generates 26 replica shells.
+    session
+        .set_topology_config_key("flat_torus", 1000.0, 1000.0, 1000.0)
+        .unwrap();
+    let status = session.topology_status_key("A").unwrap();
+    assert_eq!(status.mode, "flat_torus");
+    assert_eq!(status.replica_shells, 26);
+    assert!(status.compatible);
+
+    let wrapped = session.compute_positions_xyz_key("A").unwrap();
+    assert!(wrapped.iter().all(|v| v.abs() <= 500.0 + 1e-3));
+    let wire = session
+        .topology_wireframe_3d_key("A", "orthogonal")
+        .unwrap();
+    assert_eq!(wire.len(), 12 * 6);
+    let reps = session
+        .topology_replicas_3d_key("A", "orthogonal", 1000)
+        .unwrap();
+    assert_eq!(reps.len(), 2 * 26 * 3);
+
+    // Geodesic ruler measures minimal wrapped distance <= sqrt(3)*L/2.
+    let meas = session.measure_geodesic_key(0, 1, false).unwrap();
+    assert!(meas.distance_a_mpc <= 500.0 * 3.0_f64.sqrt() + 1e-4);
+
+    // Switch A to closed S^3 FLRW and verify Poincaré dodecahedron topology.
+    session.set_model_parameter("A", "Om0", 0.45).unwrap();
+    session.set_model_parameter("A", "Ode0", 0.80).unwrap();
+    session
+        .set_topology_config_key("poincare_s3", 0.0, 0.0, 0.0)
+        .unwrap();
+    let p_status = session.topology_status_key("A").unwrap();
+    assert_eq!(p_status.mode, "poincare_s3");
+    assert_eq!(p_status.replica_shells, 12);
+    assert!(p_status.compatible);
+    let p_wire = session.topology_wireframe_4d_key("A").unwrap();
+    assert_eq!(p_wire.len(), 120 * 8);
+    let p_reps = session.topology_replicas_4d_key("A", 1000).unwrap();
+    assert_eq!(p_reps.len(), 2 * 12 * 4);
+}

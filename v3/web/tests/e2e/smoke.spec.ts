@@ -516,14 +516,21 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
       expect(Buffer.compare(vpReset, vpBefore)).toBe(0);
     }
 
-    // 2) Mode 6 vues : zoom molette + pan modifie le canvas et double-clic réinitialise exactement.
+    // 2) Mode 6 vues : zoom molette + pan sur Edge 1 (x, t) synchronise les vues partageant x ou t
+    // (ex. Edge 2 (y, t) et Front 1 (x, z)), laisse Front 3 (y, z) intacte, et double-clic réinitialise tout.
     await page.getByTestId("tab-view").click();
     await page.getByTestId("view-mode-select").selectOption("six");
     await expect(page.getByTestId("six-views")).toBeVisible();
 
     const tile0 = page.getByTestId("six-view-0");
+    const tile1 = page.getByTestId("six-view-1");
+    const tile3 = page.getByTestId("six-view-3");
+    const tile5 = page.getByTestId("six-view-5");
     await expect(tile0).toBeVisible();
-    const initialPng = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    const initial0 = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    const initial1 = await tile1.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    const initial3 = await tile3.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    const initial5 = await tile5.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
 
     const tileBox = await tile0.boundingBox();
     expect(tileBox).not.toBeNull();
@@ -532,20 +539,36 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
       const ty = tileBox.y + tileBox.height * 0.4;
       await page.mouse.move(tx, ty);
       await page.mouse.wheel(0, -480);
-      const zoomedPng = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
-      expect(zoomedPng).not.toBe(initialPng);
+      const zoomed0 = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      const zoomed1 = await tile1.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      const zoomed3 = await tile3.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      const zoomed5 = await tile5.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      expect(zoomed0).not.toBe(initial0);
+      expect(zoomed1).not.toBe(initial1);
+      expect(zoomed3).not.toBe(initial3);
+      expect(zoomed5).toBe(initial5);
 
       await page.keyboard.down("Control");
       await page.mouse.down();
       await page.mouse.move(tx + 60, ty + 35, { steps: 6 });
       await page.mouse.up();
       await page.keyboard.up("Control");
-      const pannedPng = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
-      expect(pannedPng).not.toBe(zoomedPng);
+      const panned0 = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      const panned1 = await tile1.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      const panned3 = await tile3.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      const panned5 = await tile5.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      expect(panned0).not.toBe(zoomed0);
+      expect(panned1).not.toBe(zoomed1);
+      expect(panned3).not.toBe(zoomed3);
+      expect(panned5).toBe(initial5);
 
       await page.mouse.dblclick(tx, ty);
-      const resetPng = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
-      expect(resetPng).toBe(initialPng);
+      const reset0 = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      const reset1 = await tile1.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      const reset3 = await tile3.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      expect(reset0).toBe(initial0);
+      expect(reset1).toBe(initial1);
+      expect(reset3).toBe(initial3);
     }
 
     expect(pageErrors).toEqual([]);

@@ -8,6 +8,7 @@
 
 import { t } from "../i18n.js";
 import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
+import { resolveSvgTheme, type SvgTheme } from "../svgExport.js";
 
 export interface Point2DDto {
   x: number;
@@ -626,5 +627,111 @@ export class OmegaPlaneWidget {
     });
     ctx.stroke();
     ctx.setLineDash([]);
+  }
+
+  /** Renders a publication-ready vector SVG of the $(\Omega_m, \Omega_\Lambda)$ diagram. */
+  exportSvg(theme: SvgTheme = "light"): string {
+    const pal = resolveSvgTheme(theme);
+    const w = 440;
+    const h = 300;
+    const padL = 42;
+    const padR = 14;
+    const padT = 14;
+    const padB = 26;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const omMin = this.viewOmMin;
+    const omMax = this.viewOmMax;
+    const olMin = this.viewOlMin;
+    const olMax = this.viewOlMax;
+
+    const toPt = (om: number, ol: number): [number, number] => [
+      padL + ((om - omMin) / Math.max(1e-9, omMax - omMin)) * plotW,
+      padT + (1 - (ol - olMin) / Math.max(1e-9, olMax - olMin)) * plotH,
+    ];
+
+    const omTicks = this.computeNiceTicks(omMin, omMax, 5);
+    const olTicks = this.computeNiceTicks(olMin, olMax, 5);
+    const flatCol = theme === "light" ? "#0284c7" : FLAT_COLOR;
+    const coastCol = theme === "light" ? "#64748b" : "#93a1be";
+    const bounceCol = theme === "light" ? "#be123c" : BOUNCE_COLOR;
+    const recolCol = theme === "light" ? "#d97706" : RECOLLAPSE_COLOR;
+    const ageCol = theme === "light" ? "#059669" : ISO_AGE_BAND_COLOR;
+    const causalCol = theme === "light" ? "#7c3aed" : ISO_CAUSAL_COLOR;
+    const markerCol = theme === "light" ? "#059669" : MARKER_COLOR;
+
+    const out: string[] = [
+      `<?xml version="1.0" encoding="UTF-8"?>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">`,
+      `<defs><clipPath id="omega-clip"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}"/></clipPath></defs>`,
+      `<rect x="0" y="0" width="${w}" height="${h}" fill="${pal.outerBg}"/>`,
+      `<rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="${pal.plotBg}" stroke="${pal.border}" stroke-width="1"/>`,
+    ];
+
+    for (const om of omTicks.ticks) {
+      const [x] = toPt(om, olMin);
+      if (x >= padL && x <= padL + plotW) {
+        out.push(
+          `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="${pal.grid}" stroke-opacity="0.25"/>`,
+          `<text x="${x.toFixed(1)}" y="${h - 8}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">${om.toFixed(omTicks.decimals)}</text>`,
+        );
+      }
+    }
+    for (const ol of olTicks.ticks) {
+      const [, y] = toPt(omMin, ol);
+      if (y >= padT && y <= padT + plotH) {
+        out.push(
+          `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="${pal.grid}" stroke-opacity="0.25"/>`,
+          `<text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">${ol.toFixed(olTicks.decimals)}</text>`,
+        );
+      }
+    }
+
+    const addPoly = (curve: Curve2DDto | null, color: string, dash: string): void => {
+      if (!curve || curve.points.length < 2) return;
+      const pts = curve.points
+        .map((pt) => {
+          const [cx, cy] = toPt(pt.x, pt.y);
+          return `${cx.toFixed(1)},${cy.toFixed(1)}`;
+        })
+        .join(" ");
+      const dashAttr = dash ? ` stroke-dasharray="${dash}"` : "";
+      out.push(`<polyline fill="none" stroke="${color}" stroke-width="1.6"${dashAttr} points="${pts}"/>`);
+    };
+
+    out.push(`<g clip-path="url(#omega-clip)">`);
+    if (this.curves) {
+      addPoly(this.curves.flatness, flatCol, "4 3");
+      addPoly(this.curves.coasting, coastCol, "2 3");
+      addPoly(this.curves.bounce, bounceCol, "");
+      addPoly(this.curves.recollapse, recolCol, "6 3");
+    }
+    if (
+      this.isoAgeLow &&
+      this.isoAgeHigh &&
+      this.isoAgeLow.points.length >= 2 &&
+      this.isoAgeHigh.points.length >= 2
+    ) {
+      const polyPts = [
+        ...this.isoAgeHigh.points.map((pt) => toPt(pt.x, pt.y)),
+        ...[...this.isoAgeLow.points].reverse().map((pt) => toPt(pt.x, pt.y)),
+      ]
+        .map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`)
+        .join(" ");
+      out.push(`<polygon fill="${ageCol}" fill-opacity="0.16" points="${polyPts}"/>`);
+      addPoly(this.isoAgeLow, ageCol, "2 3");
+      addPoly(this.isoAgeHigh, ageCol, "2 3");
+    }
+    addPoly(this.isoAgeCenter, ageCol, "");
+    addPoly(this.isoCausalCurve, causalCol, "4 2");
+
+    const [mx, my] = toPt(this.currentOm, this.currentOl);
+    out.push(
+      `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="5" fill="${markerCol}" stroke="${pal.titleText}" stroke-width="1.5"/>`,
+      `</g>`,
+      `<text x="${padL + plotW / 2}" y="${h - 2}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="9" fill="${pal.subText}">Ω_m</text>`,
+      `</svg>`,
+    );
+    return out.join("\n");
   }
 }

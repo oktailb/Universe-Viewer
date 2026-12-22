@@ -9,7 +9,10 @@ import {
   SVG_HEADER_HEIGHT_PX,
   escapeSvgText,
   renderMetadataCartoucheSvg,
+  resolveSvgTheme,
   type ExportMetadataHeader,
+  type SvgTheme,
+  type SvgThemePalette,
 } from "../svgExport.js";
 import type { Curve2DDto } from "./omegaPlane.js";
 import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
@@ -428,11 +431,39 @@ export class DiagnosticsWindow {
     }
   }
 
-  exportSvg(): string | null {
+  exportSvg(options?: { theme?: SvgTheme; omitHeader?: boolean }): string | null {
+    const theme = options?.theme ?? "dark";
+    const omitHeader = options?.omitHeader ?? false;
     if (this.lastSnapshots.length === 0) {
       return null;
     }
-    const isMulti = this.multiMode && this.lastSnapshots.length > 1;
+    return this.buildSvgFromSnapshots(this.lastSnapshots, this.multiMode, theme, omitHeader);
+  }
+
+  /** Computes and serializes a multi-panel diagnostic SVG grid (used by the complete PDF thesis report). */
+  exportSuiteSvg(
+    kinds: DiagnosticCurveKind[],
+    zMax = DEFAULT_Z_MAX,
+    bins = DEFAULT_HIST_BINS,
+    rMax = DEFAULT_CORR_RMAX_MPC,
+    selOnly = false,
+    theme: SvgTheme = "light",
+  ): string | null {
+    if (!this.callbacks || kinds.length === 0) {
+      return null;
+    }
+    const snaps = kinds.map((kind) => this.fetchSnapshot(kind, zMax, bins, rMax, selOnly));
+    return this.buildSvgFromSnapshots(snaps, snaps.length > 1, theme, true);
+  }
+
+  private buildSvgFromSnapshots(
+    snapshots: DiagnosticPanelSnapshot[],
+    forceMulti: boolean,
+    theme: SvgTheme,
+    omitHeader: boolean,
+  ): string {
+    const pal = resolveSvgTheme(theme);
+    const isMulti = forceMulti && snapshots.length > 1;
     const title = isMulti
       ? `${t("ui.diagnostics.title")} — ${t("ui.diagnostics.multi_mode")}`
       : (this.kindSelect?.selectedOptions[0]?.textContent ?? t("ui.diagnostics.title"));
@@ -444,40 +475,70 @@ export class DiagnosticsWindow {
       objectCountSummary: this.statusEl?.textContent ?? "",
     };
     const meta: ExportMetadataHeader = { ...baseMeta, title };
-    const pad = 16;
+    const pad = omitHeader ? 4 : 16;
+    const headerOff = omitHeader ? 0 : SVG_HEADER_HEIGHT_PX + pad;
 
     const cols = isMulti ? 2 : 1;
-    const rows = Math.ceil(this.lastSnapshots.length / cols);
+    const rows = Math.ceil(snapshots.length / cols);
     const cellW = isMulti ? MULTI_SVG_CELL_W : Math.max(CANVAS_WIDTH_PX, this.canvas?.width ?? CANVAS_WIDTH_PX);
     const cellH = isMulti ? MULTI_SVG_CELL_H : Math.max(CANVAS_HEIGHT_PX, this.canvas?.height ?? CANVAS_HEIGHT_PX);
     const bodyW = cols * cellW + (cols - 1) * MULTI_GAP_PX;
     const bodyH = rows * cellH + (rows - 1) * MULTI_GAP_PX;
     const totalW = bodyW + pad * 2;
-    const totalH = SVG_HEADER_HEIGHT_PX + pad + bodyH + 32;
+    const totalH = headerOff + bodyH + (omitHeader ? pad : 32);
 
     const out: string[] = [
       `<?xml version="1.0" encoding="UTF-8"?>`,
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}">`,
-      `<rect x="0" y="0" width="${totalW}" height="${totalH}" fill="#0b101b"/>`,
-      renderMetadataCartoucheSvg(meta, totalW, pad),
+      `<rect x="0" y="0" width="${totalW}" height="${totalH}" fill="${pal.outerBg}"/>`,
     ];
+    if (!omitHeader) {
+      out.push(renderMetadataCartoucheSvg(meta, totalW, pad, theme));
+    }
 
-    this.lastSnapshots.forEach((snap, idx) => {
+    snapshots.forEach((snap, idx) => {
       const col = idx % cols;
       const row = Math.floor(idx / cols);
       const x = pad + col * (cellW + MULTI_GAP_PX);
-      const y = SVG_HEADER_HEIGHT_PX + pad + row * (cellH + MULTI_GAP_PX);
-      this.appendPanelSvgOnRect(out, x, y, cellW, cellH, snap, isMulti);
+      const y = headerOff + row * (cellH + MULTI_GAP_PX);
+      this.appendPanelSvgOnRect(out, x, y, cellW, cellH, snap, isMulti, pal, theme);
     });
 
     const summary = this.statusEl?.textContent ?? "";
-    if (summary) {
+    if (summary && !omitHeader) {
       out.push(
-        `<text x="${pad}" y="${SVG_HEADER_HEIGHT_PX + pad + bodyH + 20}" font-family="system-ui,sans-serif" font-size="11" fill="#94a3b8">${escapeSvgText(summary)}</text>`,
+        `<text x="${pad}" y="${headerOff + bodyH + 20}" font-family="system-ui,sans-serif" font-size="11" fill="${pal.axisText}">${escapeSvgText(summary)}</text>`,
       );
     }
     out.push(`</svg>`);
     return out.join("\n");
+  }
+
+  private fetchSnapshot(
+    kind: DiagnosticCurveKind,
+    zMax: number,
+    bins: number,
+    rMax: number,
+    selOnly: boolean,
+  ): DiagnosticPanelSnapshot {
+    const labelKey = CURVE_LABEL_KEY_BY_KIND.get(kind) ?? "ui.diagnostics.title";
+    if (kind === "redshift_hist") {
+      return {
+        kind,
+        labelKey,
+        histogram: this.callbacks?.fetchRedshiftHistogram(bins, selOnly) ?? null,
+      };
+    }
+    if (kind === "correlation_xi") {
+      return {
+        kind,
+        labelKey,
+        correlation: this.callbacks?.fetchCorrelationXi(bins, rMax, selOnly) ?? null,
+      };
+    }
+    const curveA = this.callbacks?.fetchCurve("A", kind, zMax) ?? null;
+    const curveB = this.abEnabled ? (this.callbacks?.fetchCurve("B", kind, zMax) ?? null) : null;
+    return { kind, labelKey, curveA, curveB };
   }
 
   capturePngDataUrl(): string | null {
@@ -585,26 +646,9 @@ export class DiagnosticsWindow {
     const rMax = Math.max(0, Number(this.rMaxInput?.value) || DEFAULT_CORR_RMAX_MPC);
     const selOnly = Boolean(this.hasSelection && this.selectionOnlyBox?.checked);
 
-    const snapshots: DiagnosticPanelSnapshot[] = kinds.map((kind) => {
-      const labelKey = CURVE_LABEL_KEY_BY_KIND.get(kind) ?? "ui.diagnostics.title";
-      if (kind === "redshift_hist") {
-        return {
-          kind,
-          labelKey,
-          histogram: this.callbacks?.fetchRedshiftHistogram(bins, selOnly) ?? null,
-        };
-      }
-      if (kind === "correlation_xi") {
-        return {
-          kind,
-          labelKey,
-          correlation: this.callbacks?.fetchCorrelationXi(bins, rMax, selOnly) ?? null,
-        };
-      }
-      const curveA = this.callbacks?.fetchCurve("A", kind, zMax) ?? null;
-      const curveB = this.abEnabled ? (this.callbacks?.fetchCurve("B", kind, zMax) ?? null) : null;
-      return { kind, labelKey, curveA, curveB };
-    });
+    const snapshots: DiagnosticPanelSnapshot[] = kinds.map((kind) =>
+      this.fetchSnapshot(kind, zMax, bins, rMax, selOnly),
+    );
     this.lastSnapshots = snapshots;
 
     const ctx = this.ctx;
@@ -932,17 +976,21 @@ export class DiagnosticsWindow {
     h: number,
     snap: DiagnosticPanelSnapshot,
     showTitle: boolean,
+    pal: SvgThemePalette,
+    theme: SvgTheme,
   ): void {
     const padTop = showTitle ? PAD_TOP_TITLE_PX : PAD_TOP_SINGLE_PX;
     const plotW = Math.max(10, w - PAD_LEFT_PX - PAD_RIGHT_PX);
     const plotH = Math.max(10, h - padTop - PAD_BOTTOM_PX);
+    const colA = theme === "light" ? pal.modelA : this.colorA;
+    const colB = theme === "light" ? pal.modelB : this.colorB;
     out.push(
       `<svg x="${rx}" y="${ry}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`,
-      `<rect x="0" y="0" width="${w}" height="${h}" fill="${BG_COLOR}" stroke="#334155" stroke-width="1"/>`,
+      `<rect x="0" y="0" width="${w}" height="${h}" fill="${pal.plotBg}" stroke="${pal.border}" stroke-width="1"/>`,
     );
     if (showTitle) {
       out.push(
-        `<text x="8" y="16" font-family="system-ui,sans-serif" font-size="11" font-weight="600" fill="#cbd5e1">${escapeSvgText(t(snap.labelKey))}</text>`,
+        `<text x="8" y="16" font-family="system-ui,sans-serif" font-size="11" font-weight="600" fill="${pal.subText}">${escapeSvgText(t(snap.labelKey))}</text>`,
       );
     }
 
@@ -958,15 +1006,15 @@ export class DiagnosticsWindow {
         const gx = PAD_LEFT_PX + (i / 4) * plotW;
         const gy = padTop + (i / 4) * plotH;
         out.push(
-          `<line x1="${gx.toFixed(1)}" y1="${padTop}" x2="${gx.toFixed(1)}" y2="${padTop + plotH}" stroke="#93a1be" stroke-opacity="0.2"/>`,
-          `<line x1="${PAD_LEFT_PX}" y1="${gy.toFixed(1)}" x2="${PAD_LEFT_PX + plotW}" y2="${gy.toFixed(1)}" stroke="#93a1be" stroke-opacity="0.2"/>`,
+          `<line x1="${gx.toFixed(1)}" y1="${padTop}" x2="${gx.toFixed(1)}" y2="${padTop + plotH}" stroke="${pal.grid}" stroke-opacity="0.25"/>`,
+          `<line x1="${PAD_LEFT_PX}" y1="${gy.toFixed(1)}" x2="${PAD_LEFT_PX + plotW}" y2="${gy.toFixed(1)}" stroke="${pal.grid}" stroke-opacity="0.25"/>`,
         );
       }
       out.push(
-        `<text x="${PAD_LEFT_PX - 4}" y="${padTop + 8}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(yMax.toPrecision(3))}</text>`,
-        `<text x="${PAD_LEFT_PX - 4}" y="${padTop + plotH}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(yMin.toPrecision(3))}</text>`,
-        `<text x="${PAD_LEFT_PX + 8}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(xMin.toPrecision(3))}</text>`,
-        `<text x="${PAD_LEFT_PX + plotW - 10}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(xMax.toPrecision(3))}</text>`,
+        `<text x="${PAD_LEFT_PX - 4}" y="${padTop + 8}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">${escapeSvgText(yMax.toPrecision(3))}</text>`,
+        `<text x="${PAD_LEFT_PX - 4}" y="${padTop + plotH}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">${escapeSvgText(yMin.toPrecision(3))}</text>`,
+        `<text x="${PAD_LEFT_PX + 8}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">${escapeSvgText(xMin.toPrecision(3))}</text>`,
+        `<text x="${PAD_LEFT_PX + plotW - 10}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">${escapeSvgText(xMax.toPrecision(3))}</text>`,
       );
       return (x: number, y: number): [number, number] => [
         PAD_LEFT_PX + ((x - xMin) / xSpan) * plotW,
@@ -990,7 +1038,7 @@ export class DiagnosticsWindow {
         const bw = Math.max(1, x1 - x0 - 1);
         const bh = Math.max(0, yZero - yTop);
         out.push(
-          `<rect x="${x0.toFixed(1)}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="#93c5fd" fill-opacity="0.48" stroke="#93c5fd" stroke-opacity="0.85"/>`,
+          `<rect x="${x0.toFixed(1)}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${pal.histFill}" fill-opacity="0.48" stroke="${pal.histStroke}" stroke-opacity="0.85"/>`,
         );
       }
       const addExpected = (pick: (b: RedshiftHistogramBinDto) => number | null, color: string, dash: string): void => {
@@ -1006,8 +1054,8 @@ export class DiagnosticsWindow {
           out.push(`<polyline fill="none" stroke="${color}" stroke-width="2"${dashAttr} points="${pts.join(" ")}"/>`);
         }
       };
-      addExpected((b) => b.expected_a, this.colorA, "");
-      if (this.abEnabled) addExpected((b) => b.expected_b, this.colorB, "5 3");
+      addExpected((b) => b.expected_a, colA, "");
+      if (this.abEnabled) addExpected((b) => b.expected_b, colB, "5 3");
     } else if (snap.kind === "correlation_xi" && snap.correlation && snap.correlation.bins.length > 0) {
       const report = snap.correlation;
       let yMin = -0.25;
@@ -1028,14 +1076,14 @@ export class DiagnosticsWindow {
       const [xz0, yz] = toPt(0, 0);
       const [xz1] = toPt(report.r_max_mpc, 0);
       out.push(
-        `<line x1="${xz0.toFixed(1)}" y1="${yz.toFixed(1)}" x2="${xz1.toFixed(1)}" y2="${yz.toFixed(1)}" stroke="#93a1be" stroke-opacity="0.55" stroke-dasharray="4 4"/>`,
+        `<line x1="${xz0.toFixed(1)}" y1="${yz.toFixed(1)}" x2="${xz1.toFixed(1)}" y2="${yz.toFixed(1)}" stroke="${pal.grid}" stroke-opacity="0.55" stroke-dasharray="4 4"/>`,
       );
       for (const bin of report.bins) {
         if (bin.xi_a !== null && bin.sigma_a !== null) {
           const [px, yLo] = toPt(bin.r_mid_mpc, bin.xi_a - bin.sigma_a);
           const [, yHi] = toPt(bin.r_mid_mpc, bin.xi_a + bin.sigma_a);
           out.push(
-            `<line x1="${px.toFixed(1)}" y1="${yLo.toFixed(1)}" x2="${px.toFixed(1)}" y2="${yHi.toFixed(1)}" stroke="${this.colorA}" stroke-opacity="0.45" stroke-width="1.25"/>`,
+            `<line x1="${px.toFixed(1)}" y1="${yLo.toFixed(1)}" x2="${px.toFixed(1)}" y2="${yHi.toFixed(1)}" stroke="${colA}" stroke-opacity="0.45" stroke-width="1.25"/>`,
           );
         }
       }
@@ -1055,8 +1103,8 @@ export class DiagnosticsWindow {
           out.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.5" fill="${color}"/>`);
         }
       };
-      addXi((b) => b.xi_a, this.colorA, "");
-      if (this.abEnabled) addXi((b) => b.xi_b, this.colorB, "5 3");
+      addXi((b) => b.xi_a, colA, "");
+      if (this.abEnabled) addXi((b) => b.xi_b, colB, "5 3");
     } else {
       const allPts = [...(snap.curveA?.points ?? []), ...(snap.curveB?.points ?? [])];
       if (allPts.length >= 2) {
@@ -1083,8 +1131,8 @@ export class DiagnosticsWindow {
           const dashAttr = dash ? ` stroke-dasharray="${dash}"` : "";
           out.push(`<polyline fill="none" stroke="${color}" stroke-width="2"${dashAttr} points="${pts}"/>`);
         };
-        addCurve(snap.curveA, this.colorA, "");
-        if (this.abEnabled) addCurve(snap.curveB, this.colorB, "5 3");
+        addCurve(snap.curveA, colA, "");
+        if (this.abEnabled) addCurve(snap.curveB, colB, "5 3");
       }
     }
     out.push(`</svg>`);

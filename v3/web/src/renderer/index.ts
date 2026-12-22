@@ -21,8 +21,10 @@ import {
   SVG_HEADER_HEIGHT_PX,
   escapeSvgText,
   renderMetadataCartoucheSvg,
+  resolveSvgTheme,
   rgbBytesToHex,
   type ExportMetadataHeader,
+  type SvgTheme,
 } from "../svgExport.js";
 
 const POSITION_STRIDE = 3;
@@ -242,6 +244,8 @@ export interface CosmographyRenderer {
       minLabel: string;
       maxLabel: string;
     } | null,
+    theme?: SvgTheme,
+    omitHeader?: boolean,
   ): string | null;
   render(): void;
   dispose(): void;
@@ -1648,25 +1652,31 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   captureSvgDocument(
     meta: ExportMetadataHeader,
     legend?: { title: string; minLabel: string; maxLabel: string } | null,
+    theme: SvgTheme = "dark",
+    omitHeader = false,
   ): string | null {
+    const pal = resolveSvgTheme(theme);
     const vpW = Math.max(480, Math.round(this.canvas?.clientWidth || 720));
     const vpH = Math.max(320, Math.round(this.canvas?.clientHeight || 480));
-    const pad = 16;
+    const pad = omitHeader ? 0 : 16;
+    const headerOff = omitHeader ? 0 : SVG_HEADER_HEIGHT_PX + pad;
     const totalW = vpW + pad * 2;
-    const totalH = SVG_HEADER_HEIGHT_PX + pad + vpH + pad;
+    const totalH = headerOff + vpH + pad;
     const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
     const isolated = this.isolateSelection && this.selectionMask !== null;
     const radius = Math.max(0.8, this.appearance.pointSizePx * 0.45).toFixed(2);
     const baseAlpha = Math.max(0.05, Math.min(1, this.appearance.opacity));
     const useScalar = this.appearance.colorBy !== "solid";
-    const bgHex = this.bgHex;
+    const bgHex = theme === "light" ? pal.plotBg : this.bgHex;
 
     const out: string[] = [
       `<?xml version="1.0" encoding="UTF-8"?>`,
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}">`,
-      `<rect x="0" y="0" width="${totalW}" height="${totalH}" fill="#0b101b"/>`,
-      renderMetadataCartoucheSvg(meta, totalW, pad),
+      `<rect x="0" y="0" width="${totalW}" height="${totalH}" fill="${pal.outerBg}"/>`,
     ];
+    if (!omitHeader) {
+      out.push(renderMetadataCartoucheSvg(meta, totalW, pad, theme));
+    }
 
     const renderPanel = (
       px: number,
@@ -1701,7 +1711,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
       out.push(
         `<svg x="${px}" y="${py}" width="${pw}" height="${ph}" viewBox="0 0 ${pw} ${ph}">`,
-        `<rect x="0" y="0" width="${pw}" height="${ph}" fill="${panelBg}" stroke="#334155" stroke-width="1"/>`,
+        `<rect x="0" y="0" width="${pw}" height="${ph}" fill="${panelBg}" stroke="${pal.border}" stroke-width="1"/>`,
       );
 
       const plotCloud = (
@@ -1779,7 +1789,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
           const sx = ePt[0].toFixed(1);
           const sy = ePt[1].toFixed(1);
           out.push(
-            `<g stroke="${EARTH_MARKER_HEX}" stroke-width="1.4" fill="none">`,
+            `<g stroke="${pal.earth}" stroke-width="1.4" fill="none">`,
             `<circle cx="${sx}" cy="${sy}" r="5"/>`,
             `<line x1="${(ePt[0] - 8).toFixed(1)}" y1="${sy}" x2="${(ePt[0] + 8).toFixed(1)}" y2="${sy}"/>`,
             `<line x1="${sx}" y1="${(ePt[1] - 8).toFixed(1)}" x2="${sx}" y2="${(ePt[1] + 8).toFixed(1)}"/>`,
@@ -1795,13 +1805,13 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         const rp1 = rCount >= 2 ? projectPt(rBuf[3], rBuf[4], rBuf[5]) : null;
         if (rp0 && rp1) {
           out.push(
-            `<line x1="${rp0[0].toFixed(1)}" y1="${rp0[1].toFixed(1)}" x2="${rp1[0].toFixed(1)}" y2="${rp1[1].toFixed(1)}" stroke="#ffd166" stroke-width="1.5" stroke-dasharray="4 3"/>`,
+            `<line x1="${rp0[0].toFixed(1)}" y1="${rp0[1].toFixed(1)}" x2="${rp1[0].toFixed(1)}" y2="${rp1[1].toFixed(1)}" stroke="${pal.ruler}" stroke-width="1.5" stroke-dasharray="4 3"/>`,
           );
         }
         for (const rp of [rp0, rp1]) {
           if (rp) {
             out.push(
-              `<circle cx="${rp[0].toFixed(1)}" cy="${rp[1].toFixed(1)}" r="4.5" fill="none" stroke="#ffd166" stroke-width="1.5"/>`,
+              `<circle cx="${rp[0].toFixed(1)}" cy="${rp[1].toFixed(1)}" r="4.5" fill="none" stroke="${pal.ruler}" stroke-width="1.5"/>`,
             );
           }
         }
@@ -1809,7 +1819,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       out.push(`</svg>`);
     };
 
-    const yBody = SVG_HEADER_HEIGHT_PX + pad;
+    const yBody = headerOff;
     if (this.viewMode === "split") {
       const halfW = Math.floor((vpW - 8) / 2);
       renderPanel(pad, yBody, halfW, vpH, 1, 0, bgHex);
@@ -1832,11 +1842,11 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       }
       out.push(
         `<defs><linearGradient id="uv-svg-lut" x1="0%" y1="0%" x2="100%" y2="0%">${gradStops.join("")}</linearGradient></defs>`,
-        `<rect x="${bx}" y="${by}" width="${boxW}" height="${boxH}" rx="4" fill="#080a12" fill-opacity="0.86" stroke="#475569"/>`,
-        `<text x="${bx + boxW / 2}" y="${by + 15}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="#e2e8f0">${escapeSvgText(legend.title)}</text>`,
+        `<rect x="${bx}" y="${by}" width="${boxW}" height="${boxH}" rx="4" fill="${pal.plotBg}" fill-opacity="0.9" stroke="${pal.border}"/>`,
+        `<text x="${bx + boxW / 2}" y="${by + 15}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="${pal.titleText}">${escapeSvgText(legend.title)}</text>`,
         `<rect x="${bx + 12}" y="${by + 20}" width="${barW}" height="9" fill="url(#uv-svg-lut)"/>`,
-        `<text x="${bx + 12}" y="${by + 41}" font-family="system-ui,sans-serif" font-size="9.5" fill="#cbd5e1">${escapeSvgText(legend.minLabel)}</text>`,
-        `<text x="${bx + boxW - 12}" y="${by + 41}" text-anchor="end" font-family="system-ui,sans-serif" font-size="9.5" fill="#cbd5e1">${escapeSvgText(legend.maxLabel)}</text>`,
+        `<text x="${bx + 12}" y="${by + 41}" font-family="system-ui,sans-serif" font-size="9.5" fill="${pal.subText}">${escapeSvgText(legend.minLabel)}</text>`,
+        `<text x="${bx + boxW - 12}" y="${by + 41}" text-anchor="end" font-family="system-ui,sans-serif" font-size="9.5" fill="${pal.subText}">${escapeSvgText(legend.maxLabel)}</text>`,
       );
     }
 

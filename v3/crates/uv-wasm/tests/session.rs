@@ -832,4 +832,12 @@ fn session_computes_object_scalars_for_color_mapping() {
         .export_catalog_votable_xml_key(&partial_mask)
         .unwrap();
     assert_eq!(xml_sel.matches("<TR>").count(), 2);
+
+    let meta = session.report_metadata_key().unwrap();
+    assert!(meta.constants.speed_of_light_km_s > 299_000.0);
+    assert!(meta.numerics.volume_table_steps >= 1);
+    let cat_meta = meta.catalog.unwrap();
+    assert_eq!(cat_meta.count, 600);
+    assert!((cat_meta.z_min.unwrap() - 0.1).abs() < 1e-6);
+    assert!((cat_meta.z_max.unwrap() - 2.1).abs() < 1e-6);
 }

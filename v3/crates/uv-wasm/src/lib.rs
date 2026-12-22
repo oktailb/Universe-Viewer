@@ -13,7 +13,7 @@ use serde::Serialize;
 use uv_core::catalog::{
     Catalog, CatalogError, CatalogFormat, CatalogObject, parse_catalog, parse_fits_bytes,
 };
-use uv_core::config::{CustomModelConfig, NumericsConfig};
+use uv_core::config::{CustomModelConfig, NumericsConfig, PhysicalConstants};
 use uv_core::diagnostics::{
     ComparisonReport, CorrelationReport, Curve2D, OmegaPlaneCurves, RedshiftHistogram,
     compute_causal_cells, compute_correlation_xi, compute_distance_curve, compute_integrand_curve,
@@ -174,6 +174,26 @@ const ERR_INVALID_SCALAR_METRIC: &str = "error.wasm.invalid_scalar_metric";
 const ERR_INVALID_OBJECT_INDEX: &str = "error.wasm.invalid_object_index";
 const ERR_NO_CATALOG: &str = "error.wasm.no_catalog";
 const ERR_SERIALIZE: &str = "error.wasm.serialize";
+
+/// Summary of the loaded astronomical catalog for thesis/scientific reporting.
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogReportSummary {
+    pub name: String,
+    pub count: usize,
+    pub z_min: Option<f64>,
+    pub z_max: Option<f64>,
+    pub z_mean: Option<f64>,
+    pub with_magnitude_count: usize,
+}
+
+/// Runtime scientific constants, numerics tolerances, and catalog summary for PDF reporting.
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionReportMetadata {
+    pub crate_version: String,
+    pub constants: PhysicalConstants,
+    pub numerics: NumericsConfig,
+    pub catalog: Option<CatalogReportSummary>,
+}
 
 /// Returns the `uv-wasm` crate version (used for WASM ↔ JS smoke tests).
 #[wasm_bindgen]
@@ -1530,6 +1550,48 @@ impl UniverseSession {
             name, &selected,
         ))
     }
+
+    /// Returns active SI/IAU physical constants, numerical tolerances, and catalog summary stats.
+    pub fn report_metadata_key(&self) -> Result<SessionReportMetadata, &'static str> {
+        let constants = PhysicalConstants::default_preset().map_err(|err| err.i18n_key())?;
+        let catalog = self.catalog.as_ref().map(|cat| {
+            let count = cat.objects.len();
+            let mut z_min = f64::INFINITY;
+            let mut z_max = f64::NEG_INFINITY;
+            let mut z_sum = 0.0;
+            let mut z_count = 0usize;
+            let mut with_magnitude_count = 0usize;
+            for obj in &cat.objects {
+                if obj.redshift.is_finite() {
+                    if obj.redshift < z_min {
+                        z_min = obj.redshift;
+                    }
+                    if obj.redshift > z_max {
+                        z_max = obj.redshift;
+                    }
+                    z_sum += obj.redshift;
+                    z_count += 1;
+                }
+                if obj.magnitude.is_some() {
+                    with_magnitude_count += 1;
+                }
+            }
+            CatalogReportSummary {
+                name: cat.name.clone(),
+                count,
+                z_min: (z_count > 0).then_some(z_min),
+                z_max: (z_count > 0).then_some(z_max),
+                z_mean: (z_count > 0).then_some(z_sum / z_count as f64),
+                with_magnitude_count,
+            }
+        });
+        Ok(SessionReportMetadata {
+            crate_version: crate_version(),
+            constants,
+            numerics: self.numerics,
+            catalog,
+        })
+    }
 }
 
 #[wasm_bindgen]
@@ -2017,6 +2079,12 @@ impl UniverseSession {
     ) -> Result<Vec<f32>, JsValue> {
         self.compute_object_scalars_key(slot, metric)
             .map_err(JsValue::from_str)
+    }
+
+    /// Returns active runtime physical constants, numerical tolerances, and catalog summary metadata.
+    pub fn get_report_metadata(&self) -> Result<JsValue, JsValue> {
+        let meta = self.report_metadata_key().map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&meta).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 }
 

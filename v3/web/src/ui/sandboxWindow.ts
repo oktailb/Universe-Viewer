@@ -1,16 +1,23 @@
 /**
- * Floating draggable Sandbox equation editor supporting:
+ * Floating draggable Sandbox equation workbench tailored for astrophysicists and cosmologists:
+ * - Ready-to-run scientific presets prominently accessible at the top
+ * - Live WYSIWYG equation sheet rendering fractions, powers, square roots, integrals, and symbols
+ * - Clickable mathematical symbol & variable insertion toolbar targeting the active field
  * - Metric signature (`flat`, `closed`, `open`) and curvature density $\Omega_k$
- * - Primary equation `E(z)` or direct `d(z)`
- * - Optional observable overrides: `d_L(z)`, `d_A(z)`, `t_L(z)`, `V_C(z)`
- * - Optional free 4D embedding coordinates: `x`, `y`, `z`, `t`
- * - User-declared custom parameters (auto-generating sliders in the control panel)
- * - JSON import/export (including live tuned parameter values) & ready-to-run examples
+ * - Primary equation `E(z)` or direct `d(z)`, optional observables (`d_L, d_A, t_L, V_C`),
+ *   optional 4D embedding `(x, y, z, t)`, custom parameters table, and advanced JSON import/export
  */
 
 import { t } from "../i18n.js";
 import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
 import type { ModelSlot } from "./index.js";
+import {
+  buildComovingIntegralNode,
+  mathEl,
+  mathSym,
+  renderMathExpression,
+  type MathRenderOptions,
+} from "./mathPreview.js";
 
 export interface SandboxWindowController {
   refreshLocale: () => void;
@@ -171,12 +178,66 @@ const SANDBOX_PRESETS: Array<{ labelKey: string; config: CustomModelConfigDto }>
   },
 ];
 
+const MATH_TOOLBAR_ITEMS: ReadonlyArray<{
+  label: string;
+  insert: string;
+  cursorBack?: number;
+}> = [
+  { label: "√( )", insert: "sqrt()", cursorBack: 1 },
+  { label: "a / b", insert: "() / ()", cursorBack: 5 },
+  { label: "( )ⁿ", insert: "^()", cursorBack: 1 },
+  { label: "ln( )", insert: "ln()", cursorBack: 1 },
+  { label: "e^( )", insert: "exp()", cursorBack: 1 },
+  { label: "sin( )", insert: "sin()", cursorBack: 1 },
+  { label: "| |", insert: "abs()", cursorBack: 1 },
+  { label: "π", insert: "pi" },
+];
+
+const BASE_VAR_CHIPS: ReadonlyArray<{ label: string; insert: string }> = [
+  { label: "z", insert: "z" },
+  { label: "c", insert: "c" },
+  { label: "d_C", insert: "d" },
+  { label: "α (ra)", insert: "ra" },
+  { label: "δ (dec)", insert: "dec" },
+];
+
 function optString(value: string): string | null {
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
 }
 
-/** Mounts the interactive floating Sandbox editor inside `container`. */
+function insertSnippetAtCursor(
+  input: HTMLInputElement,
+  snippet: string,
+  cursorBack = 0,
+): void {
+  const start = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? input.value.length;
+  const before = input.value.slice(0, start);
+  const after = input.value.slice(end);
+  input.value = `${before}${snippet}${after}`;
+  const pos = start + snippet.length - cursorBack;
+  input.focus();
+  input.setSelectionRange(pos, pos);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function buildWysiwygLine(
+  lhsNode: Node,
+  rhsNode: Node,
+  unit?: string,
+): HTMLElement {
+  const line = mathEl("div", "sandbox-math-line");
+  const eqBody = mathEl("div", "sandbox-math-eq");
+  eqBody.append(lhsNode, document.createTextNode(" = "), rhsNode);
+  line.append(eqBody);
+  if (unit) {
+    line.append(mathEl("span", "sandbox-math-unit", `[${unit}]`));
+  }
+  return line;
+}
+
+/** Mounts the interactive floating Sandbox equation workbench inside `container`. */
 export function mountSandboxWindow(
   container: HTMLElement,
   onClose: () => void,
@@ -200,8 +261,20 @@ export function mountSandboxWindow(
   const body = document.createElement("div");
   body.className = "floating-body sandbox-body";
 
-  // Geometry & curvature.
+  // 1. Starting presets prominently at the top.
+  const presetsSection = document.createElement("div");
+  presetsSection.className = "sandbox-presets-section";
+  const presetsTitle = document.createElement("span");
+  presetsTitle.className = "sandbox-mini-label";
+  bindText(presetsTitle, "ui.sandbox.presets.title");
+  const presetRow = document.createElement("div");
+  presetRow.className = "sandbox-btn-row";
+  presetsSection.append(presetsTitle, presetRow);
+  body.append(presetsSection);
+
+  // 2. Geometry & curvature.
   const geomLabel = document.createElement("label");
+  geomLabel.className = "sandbox-mini-label";
   bindText(geomLabel, "ui.sandbox.geometry.title");
   const geomRow = document.createElement("div");
   geomRow.className = "sandbox-geom-row";
@@ -228,21 +301,10 @@ export function mountSandboxWindow(
   ok0Input.className = "param-number";
   ok0Input.dataset.testid = "sandbox-ok0";
   ok0Wrap.append(ok0Span, ok0Input);
-  const syncOk0Visibility = (): void => {
-    const isFlat = sigSelect.value === "flat";
-    ok0Wrap.hidden = isFlat;
-    if (sigSelect.value === "closed" && Number(ok0Input.value) >= 0) {
-      ok0Input.value = String(DEFAULT_OK0_CLOSED);
-    } else if (sigSelect.value === "open" && Number(ok0Input.value) <= 0) {
-      ok0Input.value = String(DEFAULT_OK0_OPEN);
-    }
-  };
-  sigSelect.addEventListener("change", syncOk0Visibility);
-  syncOk0Visibility();
   geomRow.append(sigSelect, ok0Wrap);
   body.append(geomLabel, geomRow);
 
-  // Primary equation (E(z) or d(z)).
+  // 3. Primary equation (E(z) or d_C(z)).
   const modeSelect = document.createElement("select");
   modeSelect.dataset.testid = "sandbox-mode";
   const optHubble = document.createElement("option");
@@ -254,20 +316,68 @@ export function mountSandboxWindow(
   modeSelect.append(optHubble, optDistance);
 
   const exprLabel = document.createElement("label");
+  exprLabel.className = "sandbox-primary-field";
   const exprLabelText = document.createElement("span");
-  bindText(exprLabelText, "ui.sandbox.expr.label");
+  exprLabelText.className = "sandbox-mini-label";
   const exprInput = document.createElement("input");
   exprInput.type = "text";
   exprInput.className = "sandbox-expr";
   exprInput.value = "(1 + z)^1.5";
   exprInput.dataset.testid = "sandbox-expr";
   exprLabel.append(exprLabelText, exprInput);
+  body.append(modeSelect, exprLabel);
 
-  const hint = document.createElement("p");
-  bindText(hint, "ui.sandbox.hint");
-  body.append(modeSelect, exprLabel, hint);
+  let activeExprInput: HTMLInputElement = exprInput;
+  const trackFocus = (inp: HTMLInputElement): void => {
+    inp.addEventListener("focus", () => {
+      activeExprInput = inp;
+    });
+  };
+  trackFocus(exprInput);
 
-  // Helper to create an optional equation input inside a collapsible <details>.
+  // 4. Clickable scientific symbol & variable insertion bars.
+  const paletteWrap = document.createElement("div");
+  paletteWrap.className = "sandbox-palette-wrap";
+  const paletteRow = document.createElement("div");
+  paletteRow.className = "sandbox-chip-row";
+  const palettePrefix = document.createElement("span");
+  palettePrefix.className = "sandbox-chip-prefix";
+  bindText(palettePrefix, "ui.sandbox.palette.label");
+  paletteRow.append(palettePrefix);
+  for (const item of MATH_TOOLBAR_ITEMS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "sandbox-chip-btn";
+    chip.textContent = item.label;
+    chip.dataset.testid = `sandbox-chip-${item.insert.replace(/[^a-zA-Z0-9]/g, "") || "sym"}`;
+    chip.addEventListener("click", () => {
+      insertSnippetAtCursor(activeExprInput, item.insert, item.cursorBack ?? 0);
+    });
+    paletteRow.append(chip);
+  }
+
+  const varsRow = document.createElement("div");
+  varsRow.className = "sandbox-chip-row";
+  paletteWrap.append(paletteRow, varsRow);
+  body.append(paletteWrap);
+
+  // 5. Live WYSIWYG equation preview sheet.
+  const wysiwygCard = document.createElement("section");
+  wysiwygCard.className = "sandbox-wysiwyg-card";
+  wysiwygCard.dataset.testid = "sandbox-wysiwyg";
+  const wysiwygHeader = document.createElement("div");
+  wysiwygHeader.className = "sandbox-wysiwyg-head";
+  const wysiwygTitle = document.createElement("span");
+  bindText(wysiwygTitle, "ui.sandbox.wysiwyg.title");
+  const wysiwygBadge = document.createElement("span");
+  wysiwygBadge.className = "sandbox-syntax-badge";
+  wysiwygHeader.append(wysiwygTitle, wysiwygBadge);
+  const wysiwygSheet = document.createElement("div");
+  wysiwygSheet.className = "sandbox-wysiwyg-sheet";
+  wysiwygCard.append(wysiwygHeader, wysiwygSheet);
+  body.append(wysiwygCard);
+
+  // Helper to create optional equation inputs inside collapsible <details>.
   const makeExprField = (labelKey: string, testId: string): HTMLInputElement => {
     const lbl = document.createElement("label");
     lbl.className = "sandbox-sub-field";
@@ -277,6 +387,7 @@ export function mountSandboxWindow(
     inp.type = "text";
     inp.className = "sandbox-expr";
     inp.dataset.testid = testId;
+    trackFocus(inp);
     lbl.append(span, inp);
     return inp;
   };
@@ -320,13 +431,161 @@ export function mountSandboxWindow(
   );
   body.append(embedDetails);
 
-  // Custom parameters section.
+  // Custom parameters section with explicit column header row.
   const paramsDetails = document.createElement("details");
   paramsDetails.className = "sandbox-details";
   const paramsSummary = document.createElement("summary");
   bindText(paramsSummary, "ui.sandbox.params.title");
+  const paramsHeader = document.createElement("div");
+  paramsHeader.className = "sandbox-param-row sandbox-param-header";
+  for (const key of [
+    "ui.sandbox.params.id",
+    "ui.sandbox.params.symbol",
+    "ui.sandbox.params.default",
+    "ui.sandbox.params.min",
+    "ui.sandbox.params.max",
+    "ui.sandbox.params.step",
+  ]) {
+    const col = document.createElement("span");
+    bindText(col, key);
+    paramsHeader.append(col);
+  }
+  const spacer = document.createElement("span");
+  paramsHeader.append(spacer);
   const paramsContainer = document.createElement("div");
   paramsContainer.className = "sandbox-params-list";
+
+  const syncPrimaryLabel = (): void => {
+    exprLabelText.textContent =
+      modeSelect.value === "distance"
+        ? t("ui.sandbox.expr.label_distance")
+        : t("ui.sandbox.expr.label_hubble");
+  };
+  syncPrimaryLabel();
+  i18nUpdaters.push(syncPrimaryLabel);
+
+  const renderVarChips = (): void => {
+    varsRow.replaceChildren();
+    const prefix = document.createElement("span");
+    prefix.className = "sandbox-chip-prefix";
+    prefix.textContent = t("ui.sandbox.vars.label");
+    varsRow.append(prefix);
+
+    const seen = new Set<string>();
+    const appendVarChip = (label: string, insert: string): void => {
+      if (!insert || seen.has(insert)) return;
+      seen.add(insert);
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "sandbox-chip-btn sandbox-var-chip";
+      chip.textContent = label;
+      chip.addEventListener("click", () => {
+        insertSnippetAtCursor(activeExprInput, insert);
+      });
+      varsRow.append(chip);
+    };
+
+    for (const v of BASE_VAR_CHIPS) {
+      appendVarChip(v.label, v.insert);
+    }
+    for (const p of paramsList) {
+      const id = p.id.trim();
+      if (!id) continue;
+      appendVarChip(p.symbol.trim() || id, id);
+    }
+  };
+  i18nUpdaters.push(renderVarChips);
+
+  const refreshWysiwyg = (): void => {
+    wysiwygSheet.replaceChildren();
+    const paramSymbols = new Map<string, string>();
+    for (const p of paramsList) {
+      const id = p.id.trim();
+      if (id && p.symbol.trim()) {
+        paramSymbols.set(id, p.symbol.trim());
+      }
+    }
+    const mathOpts: MathRenderOptions = {
+      paramSymbols,
+      whereLabel: t("ui.sandbox.wysiwyg.where"),
+      ifLabel: t("ui.sandbox.wysiwyg.if_kw"),
+      elseLabel: t("ui.sandbox.wysiwyg.else_kw"),
+    };
+
+    let allValid = true;
+    const primaryExpr = exprInput.value.trim();
+    if (!primaryExpr) {
+      wysiwygSheet.append(mathEl("p", "sandbox-wysiwyg-empty", t("ui.sandbox.wysiwyg.empty")));
+      allValid = false;
+    } else if (modeSelect.value === "distance") {
+      const rendered = renderMathExpression(primaryExpr, mathOpts);
+      allValid = allValid && rendered.valid;
+      wysiwygSheet.append(buildWysiwygLine(mathSym("d", "C", undefined), rendered.node, "Mpc"));
+    } else {
+      const rendered = renderMathExpression(primaryExpr, mathOpts);
+      allValid = allValid && rendered.valid;
+      const eLhs = mathEl("span", "math-var", "E(z)");
+      const hFrac = mathEl("span", "math-note-eq");
+      hFrac.append(mathEl("span", "math-var", "H(z)"), document.createTextNode(" = "), mathSym("H", "0"), document.createTextNode(" · E(z)"));
+      wysiwygSheet.append(buildWysiwygLine(eLhs, rendered.node));
+      wysiwygSheet.append(buildWysiwygLine(mathSym("d", "C"), buildComovingIntegralNode(), "Mpc"));
+    }
+
+    if (sigSelect.value === "closed") {
+      wysiwygSheet.append(
+        mathEl("div", "sandbox-math-note", t("ui.sandbox.wysiwyg.curvature_closed")),
+      );
+    } else if (sigSelect.value === "open") {
+      wysiwygSheet.append(
+        mathEl("div", "sandbox-math-note", t("ui.sandbox.wysiwyg.curvature_open")),
+      );
+    }
+
+    const optionalFields: ReadonlyArray<[HTMLInputElement, [string, string?], string?]> = [
+      [dlInput, ["d", "L"], "Mpc"],
+      [daInput, ["d", "A"], "Mpc"],
+      [tlInput, ["t", "L"], "Gyr"],
+      [vcInput, ["V", "C"], "Mpc³"],
+      [exInput, ["x"], "Mpc"],
+      [eyInput, ["y"], "Mpc"],
+      [ezInput, ["z", "coord"], "Mpc"],
+      [etInput, ["t"], "Mpc"],
+    ];
+    for (const [inp, [base, sub], unit] of optionalFields) {
+      const raw = inp.value.trim();
+      if (!raw) continue;
+      const rendered = renderMathExpression(raw, mathOpts);
+      allValid = allValid && rendered.valid;
+      wysiwygSheet.append(buildWysiwygLine(mathSym(base, sub), rendered.node, unit));
+    }
+
+    wysiwygBadge.textContent = allValid
+      ? t("ui.sandbox.wysiwyg.valid")
+      : t("ui.sandbox.wysiwyg.editing");
+    wysiwygBadge.classList.toggle("valid", allValid);
+    wysiwygBadge.classList.toggle("editing", !allValid);
+  };
+  i18nUpdaters.push(refreshWysiwyg);
+
+  const syncOk0Visibility = (): void => {
+    const isFlat = sigSelect.value === "flat";
+    ok0Wrap.hidden = isFlat;
+    if (sigSelect.value === "closed" && Number(ok0Input.value) >= 0) {
+      ok0Input.value = String(DEFAULT_OK0_CLOSED);
+    } else if (sigSelect.value === "open" && Number(ok0Input.value) <= 0) {
+      ok0Input.value = String(DEFAULT_OK0_OPEN);
+    }
+    refreshWysiwyg();
+  };
+  sigSelect.addEventListener("change", syncOk0Visibility);
+  ok0Input.addEventListener("input", refreshWysiwyg);
+  modeSelect.addEventListener("change", () => {
+    syncPrimaryLabel();
+    refreshWysiwyg();
+  });
+  for (const inp of [exprInput, dlInput, daInput, tlInput, vcInput, exInput, eyInput, ezInput, etInput]) {
+    inp.addEventListener("input", refreshWysiwyg);
+  }
 
   const renderParamsEditor = (): void => {
     paramsContainer.replaceChildren();
@@ -341,6 +600,8 @@ export function mountSandboxWindow(
       idInp.addEventListener("input", () => {
         p.id = idInp.value.trim();
         if (p.id !== "H0") p.label = p.symbol || p.id;
+        renderVarChips();
+        refreshWysiwyg();
       });
 
       const symInp = document.createElement("input");
@@ -350,6 +611,8 @@ export function mountSandboxWindow(
       symInp.addEventListener("input", () => {
         p.symbol = symInp.value;
         if (p.id !== "H0") p.label = p.symbol || p.id;
+        renderVarChips();
+        refreshWysiwyg();
       });
 
       const defInp = document.createElement("input");
@@ -396,6 +659,8 @@ export function mountSandboxWindow(
       rmBtn.addEventListener("click", () => {
         paramsList.splice(idx, 1);
         renderParamsEditor();
+        renderVarChips();
+        refreshWysiwyg();
       });
 
       row.append(idInp, symInp, defInp, minInp, maxInp, stepInp, rmBtn);
@@ -403,6 +668,8 @@ export function mountSandboxWindow(
     });
   };
   renderParamsEditor();
+  renderVarChips();
+  syncOk0Visibility();
 
   const addParamBtn = document.createElement("button");
   addParamBtn.type = "button";
@@ -421,9 +688,21 @@ export function mountSandboxWindow(
       step: 0.05,
     });
     renderParamsEditor();
+    renderVarChips();
+    refreshWysiwyg();
   });
-  paramsDetails.append(paramsSummary, paramsContainer, addParamBtn);
+  paramsDetails.append(paramsSummary, paramsHeader, paramsContainer, addParamBtn);
   body.append(paramsDetails);
+
+  // Syntax & advanced functions reference (collapsed so main workspace stays clean).
+  const syntaxDetails = document.createElement("details");
+  syntaxDetails.className = "sandbox-details";
+  const syntaxSummary = document.createElement("summary");
+  bindText(syntaxSummary, "ui.sandbox.syntax_help");
+  const hint = document.createElement("p");
+  bindText(hint, "ui.sandbox.hint");
+  syntaxDetails.append(syntaxSummary, hint);
+  body.append(syntaxDetails);
 
   // Build config object from current form state.
   const buildConfig = (): CustomModelConfigDto => {
@@ -454,7 +733,6 @@ export function mountSandboxWindow(
     if (cfg.curvature_ok0 !== null && cfg.curvature_ok0 !== undefined) {
       ok0Input.value = String(cfg.curvature_ok0);
     }
-    syncOk0Visibility();
     if (cfg.distance_expr) {
       modeSelect.value = "distance";
       exprInput.value = cfg.distance_expr;
@@ -472,6 +750,9 @@ export function mountSandboxWindow(
     etInput.value = cfg.embed_t_expr ?? "";
     paramsList = cfg.parameters.map((p) => ({ ...p }));
     renderParamsEditor();
+    renderVarChips();
+    syncPrimaryLabel();
+    syncOk0Visibility();
     if (dlInput.value || daInput.value || tlInput.value || vcInput.value) obsDetails.open = true;
     if (exInput.value || eyInput.value || ezInput.value || etInput.value) embedDetails.open = true;
   };
@@ -511,14 +792,7 @@ export function mountSandboxWindow(
     }
   };
 
-  // JSON import/export & ready-made examples.
-  const jsonDetails = document.createElement("details");
-  jsonDetails.className = "sandbox-details";
-  const jsonSummary = document.createElement("summary");
-  bindText(jsonSummary, "ui.sandbox.json.title");
-
-  const presetRow = document.createElement("div");
-  presetRow.className = "sandbox-btn-row";
+  // Wire the top preset buttons now that `loadConfigIntoForm` and `tryApply` are ready.
   for (const preset of SANDBOX_PRESETS) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -530,6 +804,12 @@ export function mountSandboxWindow(
     });
     presetRow.append(btn);
   }
+
+  // Advanced JSON import/export section at the bottom.
+  const jsonDetails = document.createElement("details");
+  jsonDetails.className = "sandbox-details";
+  const jsonSummary = document.createElement("summary");
+  bindText(jsonSummary, "ui.sandbox.json.title");
 
   const jsonArea = document.createElement("textarea");
   jsonArea.className = "sandbox-json-area";
@@ -580,7 +860,7 @@ export function mountSandboxWindow(
   });
 
   jsonActions.append(exportBtn, importBtn, downloadBtn);
-  jsonDetails.append(jsonSummary, presetRow, jsonArea, jsonActions);
+  jsonDetails.append(jsonSummary, jsonArea, jsonActions);
   body.append(jsonDetails);
 
   const applyRow = document.createElement("div");

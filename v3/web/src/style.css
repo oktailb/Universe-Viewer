@@ -701,7 +701,7 @@ input[type="file"]::file-selector-button:hover {
 }
 
 .sandbox-window {
-  width: 420px;
+  width: 520px;
   max-height: calc(100vh - 5rem);
   top: 3.6rem;
   left: 22.5rem;
@@ -821,6 +821,237 @@ input[type="file"]::file-selector-button:hover {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 4px;
+}
+
+.sandbox-mini-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.sandbox-presets-section,
+.sandbox-primary-field,
+.sandbox-palette-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.sandbox-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.sandbox-chip-prefix {
+  font-size: 0.68rem;
+  color: var(--muted);
+  margin-right: 0.15rem;
+}
+
+.sandbox-chip-btn {
+  padding: 0.16rem 0.42rem;
+  font-size: 0.72rem;
+  font-family: "Cambria Math", "STIX Two Math", Georgia, serif;
+  color: var(--text);
+  background: var(--surface-deep);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.sandbox-chip-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sandbox-var-chip {
+  font-style: italic;
+}
+
+.sandbox-param-header {
+  margin-top: 0.25rem;
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.sandbox-wysiwyg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.55rem 0.65rem;
+  background: #f8fafc;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+}
+
+.sandbox-wysiwyg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #334155;
+  border-bottom: 1px solid #e2e8f0;
+  padding-bottom: 0.28rem;
+}
+
+.sandbox-syntax-badge {
+  padding: 0.08rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 600;
+}
+
+.sandbox-syntax-badge.valid {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.sandbox-syntax-badge.editing {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.sandbox-wysiwyg-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  overflow-x: auto;
+  font-family: "STIX Two Math", "Cambria Math", "Times New Roman", Georgia, serif;
+  font-size: 0.98rem;
+  line-height: 1.45;
+  color: #0f172a;
+}
+
+.sandbox-wysiwyg-empty {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  font-size: 0.74rem !important;
+  font-style: italic;
+  color: #64748b !important;
+}
+
+.sandbox-math-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.sandbox-math-eq {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.14rem;
+}
+
+.sandbox-math-unit {
+  font-family: system-ui, sans-serif;
+  font-size: 0.7rem;
+  color: #475569;
+}
+
+.sandbox-math-note {
+  font-family: system-ui, sans-serif;
+  font-size: 0.7rem;
+  color: #334155;
+  font-style: italic;
+}
+
+.math-sym,
+.math-var {
+  font-style: italic;
+}
+
+.math-sym sub,
+.math-sym sup,
+.math-sup {
+  font-style: normal;
+  font-size: 0.72em;
+}
+
+.math-fn {
+  font-style: normal;
+  font-family: "STIX Two Text", Georgia, serif;
+}
+
+.math-kw {
+  font-style: normal;
+  font-family: system-ui, sans-serif;
+  font-size: 0.78em;
+  color: #475569;
+}
+
+.math-num-lit {
+  font-style: normal;
+}
+
+.math-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.18rem;
+  font-size: 0.88em;
+  line-height: 1.08;
+}
+
+.math-num {
+  border-bottom: 1px solid #0f172a;
+  padding: 0 0.22rem 0.08rem;
+}
+
+.math-den {
+  padding: 0.08rem 0.22rem 0;
+}
+
+.math-sqrt {
+  display: inline-flex;
+  align-items: stretch;
+  margin: 0 0.12rem;
+}
+
+.math-radical {
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.1;
+  padding-right: 0.06rem;
+}
+
+.math-radicand {
+  border-top: 1px solid #0f172a;
+  padding: 0.04rem 0.18rem 0;
+}
+
+.math-integral {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 0.16rem;
+}
+
+.math-int-sym {
+  font-size: 1.35em;
+  line-height: 1;
+}
+
+.math-int-bounds {
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: 0.65em;
+  line-height: 0.95;
+  margin-left: 0.06rem;
+}
+
+.math-partial {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82em;
+  color: #92400e;
 }
 
 .sandbox-error {

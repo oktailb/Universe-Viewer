@@ -303,9 +303,23 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("diagnostics-multi-toggle").uncheck();
     await expect(kindSelect).toBeVisible();
 
-    // Fenêtre Sandbox : ouverte par-dessus Diagnostics et appliquée sur le slot B sans écraser A.
+    // Fenêtre Sandbox : ouverte par-dessus Diagnostics, aperçu WYSIWYG en direct, insertion de symboles et application sur B sans écraser A.
     await page.getByTestId("sandbox-toggle").click();
     await expect(page.getByTestId("sandbox-window")).toBeVisible();
+    const wysiwyg = page.getByTestId("sandbox-wysiwyg");
+    await expect(wysiwyg).toBeVisible();
+    await expect(wysiwyg).toContainText("E(z)");
+    await expect(wysiwyg.locator(".math-integral")).toHaveCount(1);
+
+    await page.getByTestId("sandbox-expr").fill("sqrt(1 + z) / 2");
+    await expect(wysiwyg.locator(".math-sqrt")).toHaveCount(1);
+    await expect(wysiwyg.locator(".math-frac")).toHaveCount(3);
+
+    await page.getByTestId("sandbox-expr").fill("(1 + z)^1.5");
+    await page.getByTestId("sandbox-chip-pi").click();
+    await expect(page.getByTestId("sandbox-expr")).toHaveValue("(1 + z)^1.5pi");
+    await page.getByTestId("sandbox-expr").fill("(1 + z)^1.5");
+
     await page.getByTestId("sandbox-target-slot").selectOption("B");
     await page.getByTestId("sandbox-apply").click();
 

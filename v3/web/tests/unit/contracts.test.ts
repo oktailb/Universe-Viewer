@@ -39,6 +39,7 @@ import { formatReportNumber } from "../../src/reportExport.js";
 import { DEFAULT_ISOTROPIC_PARAMS, type ModelSlot, type ParameterSpecDto } from "../../src/ui/index.js";
 import { SixViewsGridRenderer, projectXyztToBasis } from "../../src/renderer/sixViews.js";
 import type { DiagnosticCurveKind } from "../../src/ui/diagnosticsWindow.js";
+import { parseMathAst } from "../../src/ui/mathPreview.js";
 
 describe("Frontend contracts", () => {
   it("supports A/B model slots and declarative parameter specs", () => {
@@ -78,6 +79,9 @@ describe("Frontend contracts", () => {
         expect(t("ui.about.toggle")).not.toBe("ui.about.toggle");
         expect(t("ui.about.title")).not.toBe("ui.about.title");
         expect(t("ui.about.credits_heading")).not.toBe("ui.about.credits_heading");
+        expect(t("ui.sandbox.wysiwyg.title")).not.toBe("ui.sandbox.wysiwyg.title");
+        expect(t("ui.sandbox.presets.title")).not.toBe("ui.sandbox.presets.title");
+        expect(t("ui.sandbox.palette.label")).not.toBe("ui.sandbox.palette.label");
         expect(t("ui.view.earth_marker")).not.toBe("ui.view.earth_marker");
         expect(t("ui.view.localize_zoom")).not.toBe("ui.view.localize_zoom");
         expect(t("ui.view.center_earth")).not.toBe("ui.view.center_earth");
@@ -447,5 +451,23 @@ describe("Frontend contracts", () => {
     expect(parsedSync?.completedSlices).toBe(2);
     expect(parsedSync?.totalSlices).toBe(4);
     expect(extractSyncStateFromText("ra,dec,z\n10,20,0.5\n")).toBeNull();
+  });
+
+  it("parses Sandbox mathematical expressions into AST nodes for WYSIWYG preview", () => {
+    const powAst = parseMathAst("sqrt(Om0 * (1 + z)^3 + Ode0)");
+    expect(powAst.kind).toBe("call");
+    if (powAst.kind === "call") {
+      expect(powAst.name).toBe("sqrt");
+      expect(powAst.args).toHaveLength(1);
+    }
+
+    const letAst = parseMathAst("let cz = c * (1 + beta_c * z); (cz / H0) * ln(1 + z)");
+    expect(letAst.kind).toBe("let");
+    if (letAst.kind === "let") {
+      expect(letAst.name).toBe("cz");
+      expect(letAst.body.kind).toBe("binary");
+    }
+
+    expect(() => parseMathAst("(1 + z)^")).toThrow();
   });
 });

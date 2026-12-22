@@ -164,6 +164,12 @@ const SCALAR_METRIC_AB_DIFF: &str = "ab_diff";
 const DISTANCE_MODULUS_FACTOR: f64 = 5.0;
 const DISTANCE_MODULUS_OFFSET_MPC: f64 = 25.0;
 const PERCENT_FACTOR: f64 = 100.0;
+/// Boundary shell radius multiplier placed slightly beyond the farthest valid catalog object.
+const OOB_BOUNDARY_RADIUS_SCALE: f64 = 1.06;
+/// Fallback boundary shell radius (Mpc) when a catalog contains zero valid objects and no H₀.
+const DEFAULT_OOB_BOUNDARY_RADIUS_MPC: f64 = 4000.0;
+/// Bisection steps used to locate a monotonic upper domain limit on large catalogs.
+const DOMAIN_BISECTION_STEPS: usize = 28;
 
 /// Stable i18n error keys emitted by the WASM bridge.
 const ERR_INVALID_SLOT: &str = "error.wasm.invalid_slot";
@@ -174,6 +180,18 @@ const ERR_INVALID_SCALAR_METRIC: &str = "error.wasm.invalid_scalar_metric";
 const ERR_INVALID_OBJECT_INDEX: &str = "error.wasm.invalid_object_index";
 const ERR_NO_CATALOG: &str = "error.wasm.no_catalog";
 const ERR_SERIALIZE: &str = "error.wasm.serialize";
+
+/// Runtime domain validity summary for one cosmological slot against the loaded catalog.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SlotDomainStatus {
+    pub total_count: usize,
+    pub valid_count: usize,
+    pub out_of_domain_count: usize,
+    pub valid_z_max: Option<f64>,
+    pub oob_min_z: Option<f64>,
+    pub oob_max_z: Option<f64>,
+    pub boundary_radius_mpc: f64,
+}
 
 /// Summary of the loaded astronomical catalog for thesis/scientific reporting.
 #[derive(Debug, Clone, Serialize)]
@@ -332,10 +350,11 @@ fn iso_config_key(cfg: &IsotropicConeConfig) -> (usize, u64, u64, u64, u64, u64,
     )
 }
 
-/// Per-slot cached comoving distances and 4D embedded coordinates.
+/// Per-slot cached comoving distances, domain diagnostics, and 4D embedded coordinates.
 #[derive(Debug, Default)]
 struct SlotCache {
     distances_mpc: Option<Vec<f64>>,
+    domain_status: Option<SlotDomainStatus>,
     embedded_4d: Option<Vec<Vec4>>,
     distance_recomputes: usize,
     embed_recomputes: usize,
@@ -344,7 +363,19 @@ struct SlotCache {
 impl SlotCache {
     fn invalidate(&mut self) {
         self.distances_mpc = None;
+        self.domain_status = None;
         self.embedded_4d = None;
+    }
+}
+
+fn oob_boundary_vec4(obj: &CatalogObject, boundary_radius_mpc: f64) -> Vec4 {
+    let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
+    let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
+    Vec4 {
+        x: boundary_radius_mpc * cos_dec * cos_ra,
+        y: boundary_radius_mpc * cos_dec * sin_ra,
+        z: boundary_radius_mpc * sin_dec,
+        t: 0.0,
     }
 }
 
@@ -414,16 +445,40 @@ impl UniverseSession {
         Ok((cache.distance_recomputes, cache.embed_recomputes))
     }
 
+    fn fallback_boundary_radius_mpc(&self, model: &dyn CosmologyModel) -> f64 {
+        if let Ok(h0) = model.get_parameter("H0")
+            && h0.is_finite()
+            && h0 > 0.0
+            && let Ok(constants) = PhysicalConstants::default_preset()
+        {
+            return constants.speed_of_light_km_s / h0;
+        }
+        DEFAULT_OOB_BOUNDARY_RADIUS_MPC
+    }
+
+    fn eval_distance_or_nan(model: &dyn CosmologyModel, z: f64) -> Result<f64, &'static str> {
+        match model.comoving_distance_at(z) {
+            Ok(Some(d)) if d.is_finite() && d >= 0.0 => Ok(d),
+            Ok(Some(_)) | Err(ModelError::InvalidDomain) => Ok(f64::NAN),
+            Ok(None) => Err("error.diagnostics.missing_distance"),
+            Err(err) => Err(err.i18n_key()),
+        }
+    }
+
     fn ensure_slot_distances(&self, slot: &str) -> Result<(), &'static str> {
-        if self.slot_cache(slot)?.borrow().distances_mpc.is_some() {
-            return Ok(());
+        {
+            let cache = self.slot_cache(slot)?.borrow();
+            if cache.distances_mpc.is_some() && cache.domain_status.is_some() {
+                return Ok(());
+            }
         }
         let model = self.slot_model(slot)?;
         let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
 
-        let mut distances = Vec::with_capacity(catalog.objects.len());
+        let total_count = catalog.objects.len();
+        let mut distances = Vec::with_capacity(total_count);
         if !catalog.objects.is_empty() {
-            if catalog.objects.len() > self.numerics.distance_table_steps {
+            if total_count > self.numerics.distance_table_steps {
                 let mut z_min = f64::INFINITY;
                 let mut z_max = f64::NEG_INFINITY;
                 for obj in &catalog.objects {
@@ -434,31 +489,114 @@ impl UniverseSession {
                         }
                         .i18n_key());
                     }
-                    if obj.redshift < z_min {
-                        z_min = obj.redshift;
-                    }
-                    if obj.redshift > z_max {
-                        z_max = obj.redshift;
-                    }
+                    z_min = z_min.min(obj.redshift);
+                    z_max = z_max.max(obj.redshift);
                 }
-                let table = DistanceTable::build_with_config(model, z_min, z_max, &self.numerics)
-                    .map_err(|err| err.i18n_key())?;
-                for obj in &catalog.objects {
-                    distances.push(table.eval(obj.redshift).map_err(|err| err.i18n_key())?);
+                match DistanceTable::build_with_config(model, z_min, z_max, &self.numerics) {
+                    Ok(table) => {
+                        for obj in &catalog.objects {
+                            let d = table.eval(obj.redshift).map_err(|err| err.i18n_key())?;
+                            distances.push(if d.is_finite() && d >= 0.0 {
+                                d
+                            } else {
+                                f64::NAN
+                            });
+                        }
+                    }
+                    Err(ModelError::InvalidDomain) => {
+                        // Fast mixed-domain path: bisect monotonic upper domain bound when z_min is valid.
+                        let z_min_valid = matches!(
+                            model.comoving_distance_at(z_min),
+                            Ok(Some(d)) if d.is_finite() && d >= 0.0
+                        );
+                        let mut valid_table: Option<DistanceTable> = None;
+                        if z_min_valid {
+                            let mut lo = z_min;
+                            let mut hi = z_max;
+                            for _ in 0..DOMAIN_BISECTION_STEPS {
+                                let mid = 0.5 * (lo + hi);
+                                match model.comoving_distance_at(mid) {
+                                    Ok(Some(d)) if d.is_finite() && d >= 0.0 => lo = mid,
+                                    _ => hi = mid,
+                                }
+                            }
+                            if let Ok(table) =
+                                DistanceTable::build_with_config(model, z_min, lo, &self.numerics)
+                            {
+                                valid_table = Some(table);
+                            }
+                        }
+                        if let Some(table) = valid_table {
+                            let z_bound = table.z_max();
+                            for obj in &catalog.objects {
+                                if obj.redshift <= z_bound {
+                                    let d = table.eval(obj.redshift).unwrap_or(f64::NAN);
+                                    distances.push(if d.is_finite() && d >= 0.0 {
+                                        d
+                                    } else {
+                                        f64::NAN
+                                    });
+                                } else {
+                                    distances.push(f64::NAN);
+                                }
+                            }
+                        } else if !z_min_valid
+                            && model
+                                .dimensionless_hubble_at(z_min)
+                                .ok()
+                                .flatten()
+                                .is_none()
+                        {
+                            for obj in &catalog.objects {
+                                distances.push(Self::eval_distance_or_nan(model, obj.redshift)?);
+                            }
+                        } else {
+                            distances.resize(total_count, f64::NAN);
+                        }
+                    }
+                    Err(err) => return Err(err.i18n_key()),
                 }
             } else {
                 for obj in &catalog.objects {
-                    let d = model
-                        .comoving_distance_at(obj.redshift)
-                        .map_err(|err| err.i18n_key())?
-                        .ok_or("error.diagnostics.missing_distance")?;
-                    distances.push(d);
+                    distances.push(Self::eval_distance_or_nan(model, obj.redshift)?);
                 }
             }
         }
 
+        let mut valid_count = 0usize;
+        let mut out_of_domain_count = 0usize;
+        let mut max_valid_d = 0.0_f64;
+        let mut valid_z_max: Option<f64> = None;
+        let mut oob_min_z: Option<f64> = None;
+        let mut oob_max_z: Option<f64> = None;
+        for (obj, &d) in catalog.objects.iter().zip(distances.iter()) {
+            if d.is_finite() {
+                valid_count += 1;
+                max_valid_d = max_valid_d.max(d);
+                valid_z_max = Some(valid_z_max.map_or(obj.redshift, |m| m.max(obj.redshift)));
+            } else {
+                out_of_domain_count += 1;
+                oob_min_z = Some(oob_min_z.map_or(obj.redshift, |m| m.min(obj.redshift)));
+                oob_max_z = Some(oob_max_z.map_or(obj.redshift, |m| m.max(obj.redshift)));
+            }
+        }
+        let boundary_radius_mpc = if max_valid_d > 0.0 {
+            max_valid_d * OOB_BOUNDARY_RADIUS_SCALE
+        } else {
+            self.fallback_boundary_radius_mpc(model)
+        };
+
         let mut cache = self.slot_cache(slot)?.borrow_mut();
         cache.distances_mpc = Some(distances);
+        cache.domain_status = Some(SlotDomainStatus {
+            total_count,
+            valid_count,
+            out_of_domain_count,
+            valid_z_max,
+            oob_min_z,
+            oob_max_z,
+            boundary_radius_mpc,
+        });
         cache.distance_recomputes += 1;
         Ok(())
     }
@@ -478,13 +616,21 @@ impl UniverseSession {
                     .distances_mpc
                     .as_deref()
                     .expect("distances populated above");
+                let boundary_r = cache
+                    .domain_status
+                    .as_ref()
+                    .map_or(DEFAULT_OOB_BOUNDARY_RADIUS_MPC, |s| s.boundary_radius_mpc);
                 let mut pts = Vec::with_capacity(catalog.objects.len());
                 for (obj, &d_c) in catalog.objects.iter().zip(distances.iter()) {
-                    pts.push(
-                        model
-                            .embed_with_distance(obj, d_c)
-                            .map_err(|err| err.i18n_key())?,
-                    );
+                    if d_c.is_finite() {
+                        pts.push(
+                            model
+                                .embed_with_distance(obj, d_c)
+                                .map_err(|err| err.i18n_key())?,
+                        );
+                    } else {
+                        pts.push(oob_boundary_vec4(obj, boundary_r));
+                    }
                 }
                 pts
             };
@@ -836,9 +982,14 @@ impl UniverseSession {
         let signature = model.metric_signature();
         let r0 = model.curvature_radius();
         self.with_slot_embedded(slot, |embedded| {
+            let cache = self.slot_cache(slot)?.borrow();
+            let distances = cache.distances_mpc.as_deref();
             let mut out = Vec::with_capacity(embedded.len() * STRIDE_XYZ);
-            for &p in embedded {
-                if let Ok(xyz) = project_4d_to_3d(p, signature, r0, mode) {
+            for (idx, &p) in embedded.iter().enumerate() {
+                let is_valid = distances
+                    .and_then(|d| d.get(idx))
+                    .is_none_or(|d| d.is_finite());
+                if is_valid && let Ok(xyz) = project_4d_to_3d(p, signature, r0, mode) {
                     out.push(xyz[0] as f32);
                     out.push(xyz[1] as f32);
                     out.push(xyz[2] as f32);
@@ -848,8 +999,8 @@ impl UniverseSession {
                     out.push(p.z as f32);
                 }
             }
-            out
-        })
+            Ok(out)
+        })?
     }
 
     /// Computes flat `[x, y, z, t, ...]` 4D embedding positions (Mpc, `f32`) (native-testable core).
@@ -952,10 +1103,11 @@ impl UniverseSession {
         if count <= self.numerics.distance_table_steps {
             let mut out = Vec::with_capacity(count);
             for obj in &catalog.objects {
-                let dl = model
-                    .observables_at(obj.redshift)
-                    .map_err(|err| err.i18n_key())?
-                    .luminosity_distance_mpc;
+                let dl = match model.observables_at(obj.redshift) {
+                    Ok(obs) => obs.luminosity_distance_mpc,
+                    Err(ModelError::InvalidDomain) => None,
+                    Err(err) => return Err(err.i18n_key()),
+                };
                 out.push(dl_to_abs_mag(obj.magnitude, dl));
             }
             return Ok(out);
@@ -978,10 +1130,11 @@ impl UniverseSession {
         let mut table_dl = Vec::with_capacity(steps + 1);
         for i in 0..=steps {
             let z = z_min + (i as f64 / steps as f64) * span;
-            let dl = model
-                .observables_at(z)
-                .map_err(|err| err.i18n_key())?
-                .luminosity_distance_mpc;
+            let dl = match model.observables_at(z) {
+                Ok(obs) => obs.luminosity_distance_mpc,
+                Err(ModelError::InvalidDomain) => None,
+                Err(err) => return Err(err.i18n_key()),
+            };
             table_dl.push(dl);
         }
 
@@ -1485,19 +1638,45 @@ impl UniverseSession {
         let angular_separation_deg = cos_sep.acos().to_degrees();
 
         let model_a = self.slot_model(SLOT_A)?;
-        let distance_a_mpc = self.with_slot_embedded(SLOT_A, |embedded| {
-            model_a
-                .geodesic_distance(embedded[index_a], embedded[index_b])
-                .map_err(|err| err.i18n_key())
-        })??;
+        self.ensure_slot_distances(SLOT_A)?;
+        let valid_a = {
+            let cache = self.slot_cache(SLOT_A)?.borrow();
+            let dist = cache
+                .distances_mpc
+                .as_deref()
+                .expect("slot A distances populated");
+            dist[index_a].is_finite() && dist[index_b].is_finite()
+        };
+        let distance_a_mpc = if valid_a {
+            self.with_slot_embedded(SLOT_A, |embedded| {
+                model_a
+                    .geodesic_distance(embedded[index_a], embedded[index_b])
+                    .map_err(|err| err.i18n_key())
+            })??
+        } else {
+            f64::NAN
+        };
 
         let distance_b_mpc = if include_b {
             let model_b = self.slot_model(SLOT_B)?;
-            Some(self.with_slot_embedded(SLOT_B, |embedded| {
-                model_b
-                    .geodesic_distance(embedded[index_a], embedded[index_b])
-                    .map_err(|err| err.i18n_key())
-            })??)
+            self.ensure_slot_distances(SLOT_B)?;
+            let valid_b = {
+                let cache = self.slot_cache(SLOT_B)?.borrow();
+                let dist = cache
+                    .distances_mpc
+                    .as_deref()
+                    .expect("slot B distances populated");
+                dist[index_a].is_finite() && dist[index_b].is_finite()
+            };
+            Some(if valid_b {
+                self.with_slot_embedded(SLOT_B, |embedded| {
+                    model_b
+                        .geodesic_distance(embedded[index_a], embedded[index_b])
+                        .map_err(|err| err.i18n_key())
+                })??
+            } else {
+                f64::NAN
+            })
         } else {
             None
         };
@@ -1622,6 +1801,31 @@ impl UniverseSession {
         Ok(uv_core::catalog::export_objects_votable_xml(
             name, &selected,
         ))
+    }
+
+    /// Returns domain coverage stats (`SlotDomainStatus`) for `slot` against the loaded catalog.
+    pub fn slot_domain_status_key(&self, slot: &str) -> Result<SlotDomainStatus, &'static str> {
+        self.ensure_slot_distances(slot)?;
+        let cache = self.slot_cache(slot)?.borrow();
+        Ok(cache.domain_status.clone().unwrap_or_default())
+    }
+
+    /// Returns a `0`/`1` out-of-domain mask for `slot`, or an empty `Vec` when all objects lie in domain.
+    pub fn slot_oob_mask_key(&self, slot: &str) -> Result<Vec<u8>, &'static str> {
+        self.ensure_slot_distances(slot)?;
+        let cache = self.slot_cache(slot)?.borrow();
+        let status = cache.domain_status.as_ref();
+        if status.is_none_or(|s| s.out_of_domain_count == 0) {
+            return Ok(Vec::new());
+        }
+        let dist = cache
+            .distances_mpc
+            .as_deref()
+            .expect("distances populated above");
+        Ok(dist
+            .iter()
+            .map(|&d| if d.is_finite() { 0 } else { 1 })
+            .collect())
     }
 
     /// Returns active SI/IAU physical constants, numerical tolerances, and catalog summary stats.
@@ -2170,6 +2374,19 @@ impl UniverseSession {
     pub fn get_report_metadata(&self) -> Result<JsValue, JsValue> {
         let meta = self.report_metadata_key().map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&meta).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Returns domain coverage diagnostics `{ total_count, valid_count, out_of_domain_count, ... }` for `slot`.
+    pub fn get_slot_domain_status(&self, slot: &str) -> Result<JsValue, JsValue> {
+        let status = self
+            .slot_domain_status_key(slot)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&status).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Returns a per-object out-of-domain mask (`1` = out of domain, empty when all objects lie in domain).
+    pub fn get_slot_oob_mask_u8(&self, slot: &str) -> Result<Vec<u8>, JsValue> {
+        self.slot_oob_mask_key(slot).map_err(JsValue::from_str)
     }
 }
 

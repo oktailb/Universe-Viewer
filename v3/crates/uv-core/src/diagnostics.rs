@@ -135,6 +135,7 @@ fn sample_curve<F>(
     z_max: f64,
     samples: usize,
     mut eval: F,
+    clip_on_domain: bool,
 ) -> Result<Curve2D, ModelError>
 where
     F: FnMut(f64) -> Result<f64, ModelError>,
@@ -142,14 +143,40 @@ where
     validate_curve_args(z_max, samples)?;
     let mut points = Vec::with_capacity(samples);
     let last_idx = samples - 1;
+    let mut prev_z = 0.0_f64;
     for i in 0..samples {
         let z = if i == last_idx {
             z_max
         } else {
             z_max * (i as f64 / last_idx as f64)
         };
-        let y = eval(z)?;
-        points.push(Point2D { x: z, y });
+        match eval(z) {
+            Ok(y) => {
+                points.push(Point2D { x: z, y });
+                prev_z = z;
+            }
+            Err(ModelError::InvalidDomain) if clip_on_domain && !points.is_empty() => {
+                // Refine the domain boundary so the plotted curve reaches the physical horizon cleanly.
+                let mut lo = prev_z;
+                let mut hi = z;
+                let mut best: Option<Point2D> = None;
+                for _ in 0..20 {
+                    let mid = 0.5 * (lo + hi);
+                    match eval(mid) {
+                        Ok(y) if y.is_finite() => {
+                            lo = mid;
+                            best = Some(Point2D { x: mid, y });
+                        }
+                        _ => hi = mid,
+                    }
+                }
+                if let Some(edge_pt) = best {
+                    points.push(edge_pt);
+                }
+                break;
+            }
+            Err(err) => return Err(err),
+        }
     }
     Ok(Curve2D {
         label: label.to_string(),
@@ -158,19 +185,28 @@ where
 }
 
 /// Samples the comoving distance curve $d(z)$ (in Mpc) uniformly over $[0, z_{\max}]$.
+///
+/// For models whose analytical/dynamical domain terminates at a finite redshift horizon
+/// (e.g. Janus $1 + 2 q_0 z \ge 0$), sampling cleanly stops at the boundary instead of failing.
 pub fn compute_distance_curve(
     model: &dyn CosmologyModel,
     z_max: f64,
     samples: usize,
 ) -> Result<Curve2D, ModelError> {
-    sample_curve(LABEL_DISTANCE_CURVE, z_max, samples, |z| {
-        model.comoving_distance_at(z)?.ok_or_else(|| {
-            ModelError::numerical_with(
-                "error.diagnostics.missing_distance",
-                vec![("model_id", model.id().to_string())],
-            )
-        })
-    })
+    sample_curve(
+        LABEL_DISTANCE_CURVE,
+        z_max,
+        samples,
+        |z| {
+            model.comoving_distance_at(z)?.ok_or_else(|| {
+                ModelError::numerical_with(
+                    "error.diagnostics.missing_distance",
+                    vec![("model_id", model.id().to_string())],
+                )
+            })
+        },
+        true,
+    )
 }
 
 /// Samples the lookback-time curve $t_L(z)$ (in Julian Gyr) uniformly over $[0, z_{\max}]$.
@@ -182,15 +218,21 @@ pub fn compute_lookback_curve(
     z_max: f64,
     samples: usize,
 ) -> Result<Curve2D, ModelError> {
-    sample_curve(LABEL_LOOKBACK_CURVE, z_max, samples, |z| {
-        let obs = model.observables_at(z)?;
-        obs.lookback_time_gyr.ok_or_else(|| {
-            ModelError::numerical_with(
-                "error.diagnostics.missing_lookback_time",
-                vec![("model_id", model.id().to_string())],
-            )
-        })
-    })
+    sample_curve(
+        LABEL_LOOKBACK_CURVE,
+        z_max,
+        samples,
+        |z| {
+            let obs = model.observables_at(z)?;
+            obs.lookback_time_gyr.ok_or_else(|| {
+                ModelError::numerical_with(
+                    "error.diagnostics.missing_lookback_time",
+                    vec![("model_id", model.id().to_string())],
+                )
+            })
+        },
+        false,
+    )
 }
 
 /// Samples the comoving-distance integrand $1/\sqrt{P(a)} = \frac{1}{a^2 E(1/a - 1)}$
@@ -644,6 +686,9 @@ struct DistanceDiffAccumulator {
 
 impl DistanceDiffAccumulator {
     fn push(&mut self, d_a: f64, d_b: f64) {
+        if !d_a.is_finite() || !d_b.is_finite() {
+            return;
+        }
         let denom = d_a.abs().max(d_b.abs());
         if denom == 0.0 {
             return;
@@ -877,12 +922,11 @@ fn expected_counts_for_model(
 ) -> Result<Option<Vec<f64>>, ModelError> {
     let mut volumes = Vec::with_capacity(edges.len());
     for &z in edges {
-        let Some(vc) = model.comoving_volume_at(z)? else {
-            return Ok(None);
+        let vc = match model.comoving_volume_at(z) {
+            Ok(Some(v)) if v.is_finite() => v,
+            Ok(_) | Err(ModelError::InvalidDomain) => return Ok(None),
+            Err(err) => return Err(err),
         };
-        if !vc.is_finite() {
-            return Ok(None);
-        }
         volumes.push(vc);
     }
     let total_vol = volumes[volumes.len() - 1] - volumes[0];
@@ -1156,21 +1200,28 @@ fn embed_for_correlation(
         .fold(f64::NEG_INFINITY, f64::max);
 
     let mut embedded = Vec::with_capacity(objects.len());
-    if objects.len() > 64 {
-        let table = DistanceTable::build_with_config(model, z_min, z_max, numerics)?;
+    if objects.len() > 64
+        && let Ok(table) = DistanceTable::build_with_config(model, z_min, z_max, numerics)
+    {
         for obj in objects {
             let dc = table.eval(obj.redshift)?;
             embedded.push(model.embed_with_distance(obj, dc)?);
         }
-    } else {
-        for obj in objects {
-            let dc = model.comoving_distance_at(obj.redshift)?.ok_or_else(|| {
-                ModelError::numerical_with(
+        return Ok(embedded);
+    }
+    for obj in objects {
+        match model.comoving_distance_at(obj.redshift) {
+            Ok(Some(dc)) if dc.is_finite() => {
+                embedded.push(model.embed_with_distance(obj, dc)?);
+            }
+            Ok(Some(_)) | Err(ModelError::InvalidDomain) => continue,
+            Ok(None) => {
+                return Err(ModelError::numerical_with(
                     "error.diagnostics.missing_distance",
                     vec![("model_id", model.id().to_string())],
-                )
-            })?;
-            embedded.push(model.embed_with_distance(obj, dc)?);
+                ));
+            }
+            Err(err) => return Err(err),
         }
     }
     Ok(embedded)

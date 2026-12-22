@@ -909,3 +909,93 @@ fn session_exports_any_registered_model_as_sandbox_template() {
         Err("error.wasm.unknown_model")
     );
 }
+
+#[test]
+fn session_projects_and_reports_out_of_domain_objects_for_small_and_large_catalogs() {
+    use std::fmt::Write;
+
+    let mut session = UniverseSession::new();
+    session.set_slot_model_key("A", "janus").unwrap();
+    session.set_slot_model_key("B", "flrw_lcdm").unwrap();
+
+    // Small catalog: 2 valid objects (z = 1.0, 3.0) + 1 out-of-domain object (z = 7.0 > 5.747).
+    session
+        .load_catalog_key(
+            "ra,dec,z,mag\n0.0,0.0,1.0,18.0\n45.0,15.0,3.0,19.0\n90.0,-30.0,7.0,20.5\n",
+            "csv",
+        )
+        .unwrap();
+
+    let status_a = session.slot_domain_status_key("A").unwrap();
+    assert_eq!(status_a.total_count, 3);
+    assert_eq!(status_a.valid_count, 2);
+    assert_eq!(status_a.out_of_domain_count, 1);
+    assert!((status_a.valid_z_max.unwrap() - 3.0).abs() < 1e-12);
+    assert!((status_a.oob_min_z.unwrap() - 7.0).abs() < 1e-12);
+    assert!((status_a.oob_max_z.unwrap() - 7.0).abs() < 1e-12);
+    assert!(status_a.boundary_radius_mpc > 3000.0);
+
+    let oob_mask_a = session.slot_oob_mask_key("A").unwrap();
+    assert_eq!(oob_mask_a, vec![0, 0, 1]);
+    assert!(session.slot_oob_mask_key("B").unwrap().is_empty());
+
+    let xyz = session
+        .compute_positions_projected_xyz_key("A", "orthogonal")
+        .unwrap();
+    assert_eq!(xyz.len(), 9);
+    assert!(xyz.iter().all(|v| v.is_finite()));
+    let oob_r =
+        ((xyz[6] as f64).powi(2) + (xyz[7] as f64).powi(2) + (xyz[8] as f64).powi(2)).sqrt();
+    assert!((oob_r - status_a.boundary_radius_mpc).abs() < 0.5);
+
+    let scalars_dist = session.compute_object_scalars_key("A", "distance").unwrap();
+    assert!(scalars_dist[0].is_finite() && scalars_dist[1].is_finite() && scalars_dist[2].is_nan());
+    let scalars_abs = session
+        .compute_object_scalars_key("A", "abs_magnitude")
+        .unwrap();
+    assert!(scalars_abs[0].is_finite() && scalars_abs[1].is_finite() && scalars_abs[2].is_nan());
+
+    let cmp = session.compare_ab_key().unwrap();
+    assert!(cmp.mean_relative_distance_diff.unwrap().is_finite());
+
+    let valid_ruler = session.measure_geodesic_key(0, 1, true).unwrap();
+    assert!(valid_ruler.distance_a_mpc.is_finite());
+    assert!(valid_ruler.distance_b_mpc.unwrap().is_finite());
+    let oob_ruler = session.measure_geodesic_key(0, 2, true).unwrap();
+    assert!(oob_ruler.distance_a_mpc.is_nan());
+    assert!(oob_ruler.distance_b_mpc.unwrap().is_finite());
+
+    let hist = session
+        .compute_redshift_histogram_key(&[], 6, true)
+        .unwrap();
+    assert_eq!(hist.total_count, 3);
+    let xi = session
+        .compute_correlation_xi_key(&[], 4, 0.0, false)
+        .unwrap();
+    assert_eq!(xi.total_count, 3);
+
+    // Large mixed catalog (> distance_table_steps = 512) triggers fast bisection + Hermite table.
+    let mut big_csv = String::from("ra,dec,z\n");
+    for i in 0..600 {
+        let z = if i < 550 {
+            0.2 + (i as f64 / 550.0) * 4.5
+        } else {
+            6.2 + ((i - 550) as f64) * 0.05
+        };
+        let _ = writeln!(big_csv, "{:.2},{:.2},{:.4}", (i % 360) as f64, 12.0, z);
+    }
+    session.load_catalog_key(&big_csv, "csv").unwrap();
+    let big_status = session.slot_domain_status_key("A").unwrap();
+    assert_eq!(big_status.total_count, 600);
+    assert_eq!(big_status.valid_count, 550);
+    assert_eq!(big_status.out_of_domain_count, 50);
+    assert_eq!(
+        session
+            .slot_oob_mask_key("A")
+            .unwrap()
+            .iter()
+            .filter(|&&v| v == 1)
+            .count(),
+        50
+    );
+}

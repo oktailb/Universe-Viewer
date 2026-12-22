@@ -532,3 +532,34 @@ fn causal_cells_match_eds_analytical_horizon_and_trace_contour() {
         "error.model.out_of_range"
     );
 }
+
+#[test]
+fn distance_curve_and_ab_comparison_handle_partial_redshift_domains_cleanly() {
+    use uv_core::diagnostics::summarize_distance_comparison;
+    use uv_core::models::custom::CustomEquationModel;
+
+    let janus = CustomEquationModel::janus();
+    let curve = compute_distance_curve(&janus, 10.0, 21).unwrap();
+    assert!(curve.points.len() >= 2);
+    let last_z = curve.points.last().unwrap().x;
+    assert!(
+        last_z > 5.7 && last_z <= 5.75,
+        "expected curve to clip cleanly at Janus horizon (~5.747), got {last_z}"
+    );
+    assert!(
+        curve
+            .points
+            .iter()
+            .all(|pt| pt.y.is_finite() && pt.y >= 0.0)
+    );
+
+    let report = summarize_distance_comparison(
+        "janus",
+        "flrw_lcdm",
+        3,
+        [(100.0, 200.0), (f64::NAN, 8000.0), (200.0, 400.0)],
+    );
+    assert_eq!(report.object_count, 3);
+    assert!((report.mean_relative_distance_diff.unwrap() - 0.5).abs() < 1e-12);
+    assert!((report.max_relative_distance_diff.unwrap() - 0.5).abs() < 1e-12);
+}

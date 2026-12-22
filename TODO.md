@@ -8,15 +8,10 @@ Ce document détaille uniquement le travail d'ingénierie à réaliser par ordre
 
 ## 1. Top 1 — Statistique 2D $\xi(r_\perp, r_\parallel)$, distorsion de volume & test $V/V_{\max}$
 
-### 1.1 Corrélation anisotrope $\xi(r_\perp, r_\parallel)$ (`uv-core::diagnostics`, `uv-wasm`, `DiagnosticsWindow`)
-- **Mathématiques (`v3/crates/uv-core/src/diagnostics.rs`)** :
-  - À partir de paires $(p_i, p_j)$ en espace comobile, définir le vecteur ligne de visée médian $\hat{\ell} = \widehat{p_i + p_j}$ et la séparation $\vec{s} = p_j - p_i$ (généralisable via projections géodésiques en géométrie courbe).
-  - Calculer $r_\parallel = |\vec{s} \cdot \hat{\ell}|$ et $r_\perp = \|\vec{s} - (\vec{s}\cdot\hat{\ell})\hat{\ell}\|$, puis accumuler `DD`, `DR`, `RR` sur une grille 2D $(N_\perp \times N_\parallel)$ avec estimateur de Landy–Szalay.
-  - Exposer `compute_correlation_2d` dans `uv-core` puis `compute_correlation_xi_2d` dans `uv-wasm`.
-- **Interface (`v3/web/src/ui/diagnosticsWindow.ts`)** :
-  - Nouveau type de graphique `correlation_xi_2d` rendu en **carte thermique (heatmap)** $(r_\perp, r_\parallel)$ avec palette perceptuelle, échelle symétrique et export SVG/PDF.
-- **Extension pédagogique optionnelle (cône isotrope)** :
-  - Paramètre optionnel `peculiar_velocity_sigma_km_s` sur `IsotropicConeConfig` décalant $z_{\mathrm{obs}} = (1 + z_{\mathrm{cosmo}})(1 + v_\parallel / c) - 1$ pour illustrer les *Fingers of God* dans le cône synthétique sans altérer le catalogue réel.
+### 1.1 Corrélation anisotrope $\xi(r_\perp, r_\parallel)$ (`uv-core::diagnostics`, `uv-wasm`, `DiagnosticsWindow`) *(fait)*
+- [x] **Mathématiques (`v3/crates/uv-core/src/diagnostics.rs`)** : décomposition $(r_\perp, r_\parallel)$ le long de la ligne de visée médiane $\hat{\ell} = \widehat{p_i + p_j}$ (étendue aux géométries courbes), grille Landy–Szalay `compute_correlation_2d` et passerelle `compute_correlation_xi_2d` dans `uv-wasm`.
+- [x] **Interface (`v3/web/src/ui/diagnosticsWindow.ts`)** : vue `correlation_xi_2d` rendue en carte thermique divergente symétrique (Canvas 2D + export SVG/PDF).
+- [x] **Extension pédagogique optionnelle (cône isotrope)** : paramètre `sigma_v_km_s` via `generate_isotropic_catalog_with_rsd` (composition Doppler relativiste) et champ UI `iso-sigmaVKmS` pour illustrer les *Fingers of God* sans altérer le catalogue réel.
 
 ### 1.2 Distorsion de volume A/B & test radial $V/V_{\max}$ (`uv-core::diagnostics`, `uv-wasm`, `ui/`)
 - **Cœur (`diagnostics.rs`)** :

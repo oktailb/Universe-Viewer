@@ -300,6 +300,14 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     const selBox = await kindSelect.boundingBox();
     expect(selBox?.width ?? 0).toBeGreaterThan(150);
 
+    // Carte thermique 2D ξ(r_⊥, r_∥) avec contrôle du nombre de classes et r_max.
+    await kindSelect.selectOption("correlation_xi_2d");
+    await expect(page.getByTestId("diagnostics-rmax")).toBeVisible();
+    await expect(page.getByTestId("diagnostics-bins")).toBeVisible();
+    await expect(page.getByTestId("diagnostics-selection-only")).toBeVisible();
+    await expect(page.getByTestId("diagnostics-status")).not.toHaveText("");
+    await kindSelect.selectOption("distance");
+
     // Mode multi-courbes simultanées : grille 2×2 + export SVG multi-panneaux.
     await page.getByTestId("diagnostics-multi-toggle").check();
     await expect(page.getByTestId("diagnostics-multi-chips")).toBeVisible();

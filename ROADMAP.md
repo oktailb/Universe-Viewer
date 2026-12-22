@@ -21,7 +21,7 @@ La base scientifique, WASM et WebGL2 de **Universe Viewer V3** (`v3/`) est fonct
 
 Axes scientifiques prioritaires pour l'exploitation quantitative de vrais relevés (`SDSS`, `Gaia`, `Burbridge`) :
 
-- [ ] **Fonction de corrélation 2D $\xi(r_\perp, r_\parallel)$ (distorsions dans l'espace des redshifts)**
+- [x] **Fonction de corrélation 2D $\xi(r_\perp, r_\parallel)$ (distorsions dans l'espace des redshifts)** *(fait — carte thermique Canvas/SVG, décomposition ligne de visée et $\sigma_v$ pédagogique sur cône isotrope)*
   - Décomposer chaque séparation de paires $(\vec{x}_i, \vec{x}_j)$ selon la ligne de visée moyenne (composante radiale $r_\parallel$ et transverse $r_\perp$) via l'estimateur de Landy–Szalay.
   - Visualiser directement sur les données les signatures observationnelles réelles : allongement radial aux petites échelles (*Fingers of God*) et aplatissement Kaiser aux grandes échelles (sans altération artificielle des positions individuelles du catalogue).
   - Option pédagogique sur le *cône isotrope synthétique* : injection d'un champ de vitesses aléatoires $\sigma_v$ pour illustrer la déformation en $z_{\mathrm{obs}}$.

@@ -26,6 +26,7 @@ export interface IsotropicConeParams {
   centerDecDeg: number;
   halfAngleDeg: number;
   seed: number;
+  sigmaVKmS: number;
 }
 
 export const DEFAULT_ISOTROPIC_PARAMS: IsotropicConeParams = {
@@ -37,6 +38,7 @@ export const DEFAULT_ISOTROPIC_PARAMS: IsotropicConeParams = {
   centerDecDeg: 0,
   halfAngleDeg: 60,
   seed: 42,
+  sigmaVKmS: 0,
 };
 
 export interface ParameterSpecDto {
@@ -575,6 +577,7 @@ export class DomUniverseUiController implements UniverseUiController {
     addIsoField("centerRaDeg", "ui.isotropic.ra", 0, FULL_CIRCLE_DEG, 1);
     addIsoField("centerDecDeg", "ui.isotropic.dec", MIN_DEC_DEG, MAX_DEC_DEG, 1);
     addIsoField("halfAngleDeg", "ui.isotropic.half_angle", 1, 180, 1);
+    addIsoField("sigmaVKmS", "ui.isotropic.sigma_v", 0, 5000, 100, true);
 
     const isoRow = document.createElement("label");
     isoRow.className = "checkbox-row";

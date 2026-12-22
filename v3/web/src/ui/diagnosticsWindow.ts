@@ -23,7 +23,8 @@ export type DiagnosticCurveKind =
   | "scale_factor"
   | "integrand"
   | "redshift_hist"
-  | "correlation_xi";
+  | "correlation_xi"
+  | "correlation_xi_2d";
 
 export interface RedshiftHistogramBinDto {
   z_low: number;
@@ -62,10 +63,35 @@ export interface CorrelationReportDto {
   peak_significance: number | null;
 }
 
+export interface Correlation2DCellDto {
+  rp_bin: number;
+  pi_bin: number;
+  dd_count: number;
+  dr_count: number;
+  rr_count: number;
+  xi_a: number | null;
+  xi_b: number | null;
+}
+
+export interface Correlation2DReportDto {
+  total_count: number;
+  sampled_count: number;
+  random_count: number;
+  r_perp_max_mpc: number;
+  r_para_max_mpc: number;
+  bins_perp: number;
+  bins_para: number;
+  cells: Correlation2DCellDto[];
+  max_abs_xi_a: number | null;
+}
+
 export interface DiagnosticsCallbacks {
   fetchCurve(
     slot: "A" | "B",
-    kind: Exclude<DiagnosticCurveKind, "redshift_hist" | "correlation_xi">,
+    kind: Exclude<
+      DiagnosticCurveKind,
+      "redshift_hist" | "correlation_xi" | "correlation_xi_2d"
+    >,
     zMax: number,
   ): Curve2DDto | null;
   fetchRedshiftHistogram(bins: number, selectionOnly: boolean): RedshiftHistogramDto | null;
@@ -74,6 +100,11 @@ export interface DiagnosticsCallbacks {
     rMaxMpc: number,
     selectionOnly: boolean,
   ): CorrelationReportDto | null;
+  fetchCorrelationXi2d(
+    bins: number,
+    rMaxMpc: number,
+    selectionOnly: boolean,
+  ): Correlation2DReportDto | null;
   getExportMetadata?: () => ExportMetadataHeader;
 }
 
@@ -84,6 +115,7 @@ interface DiagnosticPanelSnapshot {
   curveB?: Curve2DDto | null;
   histogram?: RedshiftHistogramDto | null;
   correlation?: CorrelationReportDto | null;
+  correlation2d?: Correlation2DReportDto | null;
 }
 
 const CURVE_DEFS: readonly { kind: DiagnosticCurveKind; labelKey: string; shortLabel: string }[] = [
@@ -93,6 +125,7 @@ const CURVE_DEFS: readonly { kind: DiagnosticCurveKind; labelKey: string; shortL
   { kind: "integrand", labelKey: "ui.diagnostics.kind.integrand", shortLabel: "1/√P(a)" },
   { kind: "redshift_hist", labelKey: "ui.diagnostics.kind.redshift_hist", shortLabel: "N(z)" },
   { kind: "correlation_xi", labelKey: "ui.diagnostics.kind.correlation_xi", shortLabel: "ξ(r)" },
+  { kind: "correlation_xi_2d", labelKey: "ui.diagnostics.kind.correlation_xi_2d", shortLabel: "ξ(r⊥,r∥)" },
 ];
 
 const CURVE_LABEL_KEY_BY_KIND = new Map<DiagnosticCurveKind, string>(
@@ -121,6 +154,30 @@ const ZERO_LINE_COLOR = "rgba(147, 161, 190, 0.55)";
 const AXIS_COLOR = "rgba(147, 161, 190, 0.65)";
 const HIST_BAR_COLOR = "rgba(147, 197, 253, 0.48)";
 const HIST_BAR_STROKE = "rgba(147, 197, 253, 0.85)";
+const DEFAULT_CORR2D_GRID_BINS = 12;
+const MIN_CORR2D_GRID_BINS = 4;
+const MAX_CORR2D_GRID_BINS = 20;
+
+function divergingHeatmapColor(val: number, maxAbs: number, lightBg: boolean): string {
+  const t = Math.max(-1, Math.min(1, val / Math.max(1e-6, maxAbs)));
+  const neu: readonly [number, number, number] = lightBg ? [241, 245, 249] : [30, 41, 59];
+  const neg: readonly [number, number, number] = [37, 99, 235];
+  const midPos: readonly [number, number, number] = [245, 158, 11];
+  const hiPos: readonly [number, number, number] = [239, 68, 68];
+  const mix = (
+    a: readonly [number, number, number],
+    b: readonly [number, number, number],
+    u: number,
+  ): string => {
+    const r = Math.round(a[0] + (b[0] - a[0]) * u);
+    const g = Math.round(a[1] + (b[1] - a[1]) * u);
+    const bl = Math.round(a[2] + (b[2] - a[2]) * u);
+    return `rgb(${r},${g},${bl})`;
+  };
+  if (t < 0) return mix(neu, neg, -t);
+  if (t <= 0.5) return mix(neu, midPos, t * 2);
+  return mix(midPos, hiPos, (t - 0.5) * 2);
+}
 
 export class DiagnosticsWindow {
   private canvas: HTMLCanvasElement | null = null;
@@ -536,6 +593,20 @@ export class DiagnosticsWindow {
         correlation: this.callbacks?.fetchCorrelationXi(bins, rMax, selOnly) ?? null,
       };
     }
+    if (kind === "correlation_xi_2d") {
+      const gridBins = Math.max(
+        MIN_CORR2D_GRID_BINS,
+        Math.min(
+          MAX_CORR2D_GRID_BINS,
+          bins === DEFAULT_HIST_BINS ? DEFAULT_CORR2D_GRID_BINS : bins,
+        ),
+      );
+      return {
+        kind,
+        labelKey,
+        correlation2d: this.callbacks?.fetchCorrelationXi2d(gridBins, rMax, selOnly) ?? null,
+      };
+    }
     const curveA = this.callbacks?.fetchCurve("A", kind, zMax) ?? null;
     const curveB = this.abEnabled ? (this.callbacks?.fetchCurve("B", kind, zMax) ?? null) : null;
     return { kind, labelKey, curveA, curveB };
@@ -601,7 +672,11 @@ export class DiagnosticsWindow {
       }
     }
     const activeKinds = this.activeKinds();
-    if (activeKinds.includes("redshift_hist") || activeKinds.includes("correlation_xi")) {
+    if (
+      activeKinds.includes("redshift_hist") ||
+      activeKinds.includes("correlation_xi") ||
+      activeKinds.includes("correlation_xi_2d")
+    ) {
       this.refresh();
     }
   }
@@ -627,8 +702,10 @@ export class DiagnosticsWindow {
     }
     const kinds = this.activeKinds();
     const hasHist = kinds.includes("redshift_hist");
-    const hasCorr = kinds.includes("correlation_xi");
-    const hasCosmo = kinds.some((k) => k !== "redshift_hist" && k !== "correlation_xi");
+    const hasCorr = kinds.includes("correlation_xi") || kinds.includes("correlation_xi_2d");
+    const hasCosmo = kinds.some(
+      (k) => k !== "redshift_hist" && k !== "correlation_xi" && k !== "correlation_xi_2d",
+    );
     const hasCatalogStat = hasHist || hasCorr;
 
     if (this.zMaxWrap) this.zMaxWrap.hidden = !hasCosmo;
@@ -927,6 +1004,77 @@ export class DiagnosticsWindow {
       });
     }
 
+    if (snap.kind === "correlation_xi_2d") {
+      const rep2d = snap.correlation2d ?? null;
+      if (!rep2d || rep2d.cells.length === 0 || rep2d.total_count < 2) {
+        return drawEmpty(t("ui.diagnostics.no_pairs"));
+      }
+      const vMax = Math.max(0.25, rep2d.max_abs_xi_a ?? 0.25);
+      const cbMargin = 38;
+      const plotW = Math.max(10, w - PAD_LEFT_PX - PAD_RIGHT_PX - cbMargin);
+      const plotH = Math.max(10, h - padTop - PAD_BOTTOM_PX);
+      const cellW = plotW / Math.max(1, rep2d.bins_perp);
+      const cellH = plotH / Math.max(1, rep2d.bins_para);
+
+      for (const cell of rep2d.cells) {
+        const x0 = rx + PAD_LEFT_PX + cell.rp_bin * cellW;
+        const y0 = ry + padTop + (rep2d.bins_para - 1 - cell.pi_bin) * cellH;
+        ctx.fillStyle =
+          cell.xi_a === null ? "#111827" : divergingHeatmapColor(cell.xi_a, vMax, false);
+        ctx.fillRect(x0, y0, cellW + 0.5, cellH + 0.5);
+      }
+
+      // Frame + isotropy diagonal (r_perp == r_para)
+      ctx.strokeStyle = GRID_COLOR;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rx + PAD_LEFT_PX, ry + padTop, plotW, plotH);
+      ctx.save();
+      ctx.strokeStyle = "rgba(226, 232, 240, 0.5)";
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(rx + PAD_LEFT_PX, ry + padTop + plotH);
+      ctx.lineTo(rx + PAD_LEFT_PX + plotW, ry + padTop);
+      ctx.stroke();
+      ctx.restore();
+
+      // Vertical diverging colorbar on the right edge
+      const cbX = rx + PAD_LEFT_PX + plotW + 8;
+      const cbW = 8;
+      const cbSteps = 16;
+      const stepH = plotH / cbSteps;
+      for (let s = 0; s < cbSteps; s += 1) {
+        const val = vMax * (1 - (2 * (s + 0.5)) / cbSteps);
+        ctx.fillStyle = divergingHeatmapColor(val, vMax, false);
+        ctx.fillRect(cbX, ry + padTop + s * stepH, cbW, stepH + 0.5);
+      }
+      ctx.fillStyle = AXIS_COLOR;
+      ctx.font = "9.5px system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(`+${vMax.toFixed(1)}`, cbX + cbW + 3, ry + padTop + 8);
+      ctx.fillText("0", cbX + cbW + 3, ry + padTop + plotH / 2 + 3);
+      ctx.fillText(`-${vMax.toFixed(1)}`, cbX + cbW + 3, ry + padTop + plotH);
+
+      ctx.textAlign = "right";
+      ctx.fillText(rep2d.r_para_max_mpc.toPrecision(3), rx + PAD_LEFT_PX - 4, ry + padTop + 8);
+      ctx.fillText("0", rx + PAD_LEFT_PX - 4, ry + padTop + plotH);
+      ctx.textAlign = "center";
+      ctx.fillText("0", rx + PAD_LEFT_PX + 8, ry + h - 6);
+      ctx.fillText("r⊥ [Mpc]", rx + PAD_LEFT_PX + plotW / 2, ry + h - 6);
+      ctx.fillText(
+        rep2d.r_perp_max_mpc.toPrecision(3),
+        rx + PAD_LEFT_PX + plotW - 10,
+        ry + h - 6,
+      );
+
+      return t("ui.diagnostics.corr2d_summary", {
+        sampled: rep2d.sampled_count,
+        total: rep2d.total_count,
+        grid: rep2d.bins_perp,
+        rMax: Math.round(rep2d.r_perp_max_mpc),
+        maxXi: vMax.toFixed(2),
+      });
+    }
+
     const curveA = snap.curveA ?? null;
     const curveB = snap.curveB ?? null;
     const allPts = [...(curveA?.points ?? []), ...(curveB?.points ?? [])];
@@ -1105,6 +1253,53 @@ export class DiagnosticsWindow {
       };
       addXi((b) => b.xi_a, colA, "");
       if (this.abEnabled) addXi((b) => b.xi_b, colB, "5 3");
+    } else if (
+      snap.kind === "correlation_xi_2d" &&
+      snap.correlation2d &&
+      snap.correlation2d.cells.length > 0
+    ) {
+      const rep2d = snap.correlation2d;
+      const vMax = Math.max(0.25, rep2d.max_abs_xi_a ?? 0.25);
+      const lightBg = theme === "light";
+      const cbMargin = 38;
+      const hmW = Math.max(10, plotW - cbMargin);
+      const cellW = hmW / Math.max(1, rep2d.bins_perp);
+      const cellH = plotH / Math.max(1, rep2d.bins_para);
+      for (const cell of rep2d.cells) {
+        const x0 = PAD_LEFT_PX + cell.rp_bin * cellW;
+        const y0 = padTop + (rep2d.bins_para - 1 - cell.pi_bin) * cellH;
+        const fill =
+          cell.xi_a === null
+            ? lightBg
+              ? "#e2e8f0"
+              : "#111827"
+            : divergingHeatmapColor(cell.xi_a, vMax, lightBg);
+        out.push(
+          `<rect x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${(cellW + 0.3).toFixed(1)}" height="${(cellH + 0.3).toFixed(1)}" fill="${fill}"/>`,
+        );
+      }
+      out.push(
+        `<rect x="${PAD_LEFT_PX}" y="${padTop}" width="${hmW.toFixed(1)}" height="${plotH.toFixed(1)}" fill="none" stroke="${pal.border}"/>`,
+        `<line x1="${PAD_LEFT_PX}" y1="${(padTop + plotH).toFixed(1)}" x2="${(PAD_LEFT_PX + hmW).toFixed(1)}" y2="${padTop}" stroke="${pal.axisText}" stroke-opacity="0.55" stroke-dasharray="4 3"/>`,
+      );
+      const cbX = PAD_LEFT_PX + hmW + 8;
+      const cbW = 8;
+      const cbSteps = 12;
+      const stepH = plotH / cbSteps;
+      for (let s = 0; s < cbSteps; s += 1) {
+        const val = vMax * (1 - (2 * (s + 0.5)) / cbSteps);
+        out.push(
+          `<rect x="${cbX.toFixed(1)}" y="${(padTop + s * stepH).toFixed(1)}" width="${cbW}" height="${(stepH + 0.4).toFixed(1)}" fill="${divergingHeatmapColor(val, vMax, lightBg)}"/>`,
+        );
+      }
+      out.push(
+        `<text x="${(cbX + cbW + 3).toFixed(1)}" y="${padTop + 8}" font-family="system-ui,sans-serif" font-size="9" fill="${pal.axisText}">+${vMax.toFixed(1)}</text>`,
+        `<text x="${(cbX + cbW + 3).toFixed(1)}" y="${(padTop + plotH / 2 + 3).toFixed(1)}" font-family="system-ui,sans-serif" font-size="9" fill="${pal.axisText}">0</text>`,
+        `<text x="${(cbX + cbW + 3).toFixed(1)}" y="${padTop + plotH}" font-family="system-ui,sans-serif" font-size="9" fill="${pal.axisText}">-${vMax.toFixed(1)}</text>`,
+        `<text x="${PAD_LEFT_PX - 4}" y="${padTop + 8}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">${escapeSvgText(rep2d.r_para_max_mpc.toPrecision(3))}</text>`,
+        `<text x="${PAD_LEFT_PX - 4}" y="${padTop + plotH}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">0</text>`,
+        `<text x="${(PAD_LEFT_PX + hmW / 2).toFixed(1)}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">r⊥ [Mpc]</text>`,
+      );
     } else {
       const allPts = [...(snap.curveA?.points ?? []), ...(snap.curveB?.points ?? [])];
       if (allPts.length >= 2) {

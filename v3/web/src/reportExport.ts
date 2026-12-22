@@ -559,9 +559,11 @@ export function buildCompleteReportDocument(input: CompleteReportInput): HTMLEle
   }
 
   if (input.isoParams.enabled) {
+    const rsdSuffix =
+      input.isoParams.sigmaVKmS > 0 ? `, σ_v=${input.isoParams.sigmaVKmS} km/s` : "";
     addSummaryCard(
       t("ui.report.isotropic"),
-      `N = ${input.isoParams.count}, z ∈ [${input.isoParams.zMin}, ${input.isoParams.zMax}], (α₀=${input.isoParams.centerRaDeg}°, δ₀=${input.isoParams.centerDecDeg}°, θ=${input.isoParams.halfAngleDeg}°), seed=${input.isoParams.seed}`,
+      `N = ${input.isoParams.count}, z ∈ [${input.isoParams.zMin}, ${input.isoParams.zMax}], (α₀=${input.isoParams.centerRaDeg}°, δ₀=${input.isoParams.centerDecDeg}°, θ=${input.isoParams.halfAngleDeg}°), seed=${input.isoParams.seed}${rsdSuffix}`,
     );
   }
 

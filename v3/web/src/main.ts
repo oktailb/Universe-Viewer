@@ -64,6 +64,7 @@ import {
 } from "./ui/omegaPlane.js";
 import {
   DiagnosticsWindow,
+  type Correlation2DReportDto,
   type CorrelationReportDto,
   type DiagnosticCurveKind,
   type RedshiftHistogramDto,
@@ -161,6 +162,7 @@ interface WasmSessionHandle {
     centerDecRad: number,
     halfAngleRad: number,
     seed: bigint,
+    sigmaVKmS?: number,
   ): Float32Array;
   generate_isotropic_cone_projected_f32(
     slot: string,
@@ -172,6 +174,7 @@ interface WasmSessionHandle {
     halfAngleRad: number,
     seed: bigint,
     projection: string,
+    sigmaVKmS?: number,
   ): Float32Array;
   generate_isotropic_six_projections_f32(
     slot: string,
@@ -185,6 +188,7 @@ interface WasmSessionHandle {
     obsRaRad: number,
     obsDecRad: number,
     obsBetaRad: number,
+    sigmaVKmS?: number,
   ): Float32Array;
   compute_distance_curve(slot: string, zMax: number, samples: number): Curve2DDto;
   compute_lookback_curve(slot: string, zMax: number, samples: number): Curve2DDto;
@@ -228,6 +232,13 @@ interface WasmSessionHandle {
     rMaxMpc: number,
     includeB: boolean,
   ): CorrelationReportDto;
+  compute_correlation_xi_2d(
+    mask: Uint8Array,
+    binsPerp: number,
+    binsPara: number,
+    rMaxMpc: number,
+    includeB: boolean,
+  ): Correlation2DReportDto;
   select_hypercube(
     slot: string,
     raRad: number,
@@ -756,6 +767,7 @@ export async function bootstrap(): Promise<void> {
             ra,
             dec,
             beta,
+            isoParams.sigmaVKmS,
           );
           sixViews.setIsotropicProjections(isoSix);
           dirtyIsoSix = false;
@@ -770,6 +782,7 @@ export async function bootstrap(): Promise<void> {
             isoHalfRad,
             isoSeed,
             projection3dMode,
+            isoParams.sigmaVKmS,
           );
           renderer.setIsotropicPositions(isoPositions);
           dirtyIso = false;
@@ -1516,7 +1529,10 @@ export async function bootstrap(): Promise<void> {
       {
         fetchCurve: (
           slot: ModelSlot,
-          kind: Exclude<DiagnosticCurveKind, "redshift_hist" | "correlation_xi">,
+          kind: Exclude<
+            DiagnosticCurveKind,
+            "redshift_hist" | "correlation_xi" | "correlation_xi_2d"
+          >,
           zMax: number,
         ): Curve2DDto | null => {
           if (!session) return null;
@@ -1566,6 +1582,19 @@ export async function bootstrap(): Promise<void> {
           const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
           try {
             return session.compute_correlation_xi(mask, bins, rMaxMpc, abEnabled);
+          } catch {
+            return null;
+          }
+        },
+        fetchCorrelationXi2d: (
+          bins: number,
+          rMaxMpc: number,
+          selectionOnly: boolean,
+        ): Correlation2DReportDto | null => {
+          if (!session || session.object_count() < 2) return null;
+          const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
+          try {
+            return session.compute_correlation_xi_2d(mask, bins, bins, rMaxMpc, abEnabled);
           } catch {
             return null;
           }
@@ -1841,7 +1870,7 @@ export async function bootstrap(): Promise<void> {
         diagKinds.push("redshift_hist");
       }
       if (session.object_count() >= 2) {
-        diagKinds.push("correlation_xi");
+        diagKinds.push("correlation_xi", "correlation_xi_2d");
       }
       const diagnosticsSvg = diagnosticsWindow.exportSuiteSvg(
         diagKinds,

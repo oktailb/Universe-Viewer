@@ -105,6 +105,10 @@ function sanitizeIso(raw: unknown): IsotropicConeParams | undefined {
   }
   const zMin = Math.max(0, Math.min(20, obj.zMin as number));
   const zMax = Math.max(zMin + 0.01, Math.min(25, obj.zMax as number));
+  const sigmaVKmS =
+    typeof obj.sigmaVKmS === "number" && Number.isFinite(obj.sigmaVKmS)
+      ? Math.max(0, Math.min(5000, Math.round(obj.sigmaVKmS)))
+      : 0;
   return {
     enabled: Boolean(obj.enabled),
     count: Math.max(10, Math.min(20000, Math.round(obj.count as number))),
@@ -114,6 +118,7 @@ function sanitizeIso(raw: unknown): IsotropicConeParams | undefined {
     centerDecDeg: Math.max(-90, Math.min(90, obj.centerDecDeg as number)),
     halfAngleDeg: Math.max(1, Math.min(180, obj.halfAngleDeg as number)),
     seed: Math.max(0, Math.min(999999, Math.round(obj.seed as number))),
+    sigmaVKmS,
   };
 }
 

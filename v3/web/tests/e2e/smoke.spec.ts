@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
@@ -60,6 +61,44 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
+  });
+
+  test("affiche la fenêtre À propos avec la version active, la licence MIT et les crédits scientifiques", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+
+    const aboutBtn = page.getByTestId("about-toggle");
+    const aboutWin = page.getByTestId("about-window");
+    await expect(aboutWin).toBeHidden();
+
+    const cargoToml = fs.readFileSync(path.resolve(process.cwd(), "../Cargo.toml"), "utf8");
+    const expectedVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? "";
+    expect(expectedVersion).not.toBe("");
+
+    await aboutBtn.click();
+    await expect(aboutWin).toBeVisible();
+    await expect(page.getByTestId("about-version")).toContainText(expectedVersion);
+    await expect(page.getByTestId("about-license")).toContainText("MIT");
+    await expect(page.getByTestId("about-license")).toContainText("LECOQ Vincent");
+    await expect(aboutWin).toContainText("Rémi Lafaye");
+    await expect(aboutWin).toContainText("Lionel Spinelli");
+    await expect(aboutWin).toContainText("Roland Triay");
+    await expect(aboutWin).toContainText("Xavier Laugier");
+    await expect(aboutWin).toContainText("Pascal Bonnet");
+    await expect(aboutWin).toContainText("Christophe Crotta");
+
+    await page.getByTestId("locale-select").selectOption("en");
+    await expect(aboutBtn).toHaveText("About");
+    await expect(aboutWin).toContainText("Scientific origin & credits");
+
+    await aboutWin.locator(".floating-close").click();
+    await expect(aboutWin).toBeHidden();
+    expect(pageErrors).toEqual([]);
   });
 
   test("charge Burbridge-p.txt, compare A/B, projette en 3D/6 vues et sélectionne par hypercube", async ({

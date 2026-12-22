@@ -67,6 +67,7 @@ import {
   type RedshiftHistogramDto,
 } from "./ui/diagnosticsWindow.js";
 import { bringFloatingWindowToFront } from "./ui/floatingWindow.js";
+import { mountAboutWindow, type AboutWindowController } from "./ui/aboutWindow.js";
 import {
   extractSyncStateFromText,
   serializeSyncHeader,
@@ -356,6 +357,8 @@ export async function bootstrap(): Promise<void> {
   const shareLinkBtn = document.querySelector<HTMLButtonElement>(
     "[data-testid='share-link-btn']",
   );
+  const aboutToggle = document.querySelector<HTMLButtonElement>("[data-testid='about-toggle']");
+  const aboutWindowEl = document.querySelector<HTMLElement>("[data-testid='about-window']");
   const appTitleEl = document.getElementById("app-title");
   const onlineWindowEl = document.querySelector<HTMLElement>(
     "[data-testid='online-catalog-window']",
@@ -378,6 +381,7 @@ export async function bootstrap(): Promise<void> {
   let colorsController: ColorsWindowController | null = null;
   let sandboxController: SandboxWindowController | null = null;
   let onlineController: OnlineCatalogController | null = null;
+  let aboutController: AboutWindowController | null = null;
   let activeSyncState: OnlineSyncState | null = null;
   const updateSyncState = (syncState: OnlineSyncState | null): void => {
     activeSyncState = syncState;
@@ -1542,6 +1546,24 @@ export async function bootstrap(): Promise<void> {
     );
   }
 
+  if (aboutToggle && aboutWindowEl) {
+    aboutToggle.textContent = t("ui.about.toggle");
+    const closeAbout = (): void => {
+      aboutWindowEl.hidden = true;
+      aboutToggle.classList.remove("active");
+    };
+    aboutController = mountAboutWindow(aboutWindowEl, closeAbout, () => wasmVersion);
+    bindFloatingToggle(aboutToggle, aboutWindowEl, () => {
+      aboutController?.refresh();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !aboutWindowEl.hidden) {
+        closeAbout();
+        aboutToggle.focus();
+      }
+    });
+  }
+
   if (localeSelect) {
     for (const code of SUPPORTED_LOCALES) {
       const opt = document.createElement("option");
@@ -1815,6 +1837,7 @@ export async function bootstrap(): Promise<void> {
     if (exportSvgBtn) exportSvgBtn.textContent = t("ui.export_svg");
     if (exportPdfBtn) exportPdfBtn.textContent = t("ui.export_pdf");
     if (shareLinkBtn) shareLinkBtn.textContent = t("ui.share.link");
+    if (aboutToggle) aboutToggle.textContent = t("ui.about.toggle");
     if (statusEl.dataset.state === "ready" && wasmVersion) {
       statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
     } else if (statusEl.dataset.state === "missing-wasm") {
@@ -1833,6 +1856,7 @@ export async function bootstrap(): Promise<void> {
     diagnosticsWindow.refreshLocale();
     onlineController?.refreshLocale();
     sandboxController?.refreshLocale();
+    aboutController?.refreshLocale();
   });
 
   try {
@@ -1845,6 +1869,7 @@ export async function bootstrap(): Promise<void> {
 
     session = new mod.UniverseSession();
     wasmVersion = mod.crate_version();
+    aboutController?.refresh();
     statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
     statusEl.dataset.state = "ready";
 

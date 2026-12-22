@@ -346,6 +346,18 @@
     "ui.report.col_unit": "Unidad",
     "ui.report.fig_projection": "Figura 1 — Proyección cosmográfica activa ({mode})",
     "ui.report.fig_diagnostics": "Figura 2 — Curvas diagnósticas y estadísticas del catálogo",
-    "ui.report.fig_omega": "Figura 3 — Plano de parámetros (Ω_m, Ω_Λ), banda iso-edad t₀ ± Δt₀ e iso-celdas"
+    "ui.report.fig_omega": "Figura 3 — Plano de parámetros (Ω_m, Ω_Λ), banda iso-edad t₀ ± Δt₀ e iso-celdas",
+    "ui.about.toggle": "Acerca de",
+    "ui.about.title": "Acerca de — Universe Viewer",
+    "ui.about.tagline": "Taller interactivo de cosmografía comparativa a alto desplazamiento al rojo (Rust / WASM / WebGL2).",
+    "ui.about.version_label": "Versión",
+    "ui.about.version_value": "v{version} (motor uv-wasm)",
+    "ui.about.license_label": "Licencia",
+    "ui.about.license_value": "MIT — Copyright (c) 2015–2026 LECOQ Vincent",
+    "ui.about.credits_heading": "Origen científico y créditos",
+    "ui.about.credit_v0": "1994/1995 (V0 — C / Motif): Rémi Lafaye y Lionel Spinelli (Aix-Marseille II), supervisión de Roland Triay — CPT Marsella (CPT-94/P.3138).",
+    "ui.about.credit_v1": "2002/2003 (V1 — C / GTK2): LECOQ Vincent, Xavier Laugier, Pascal Bonnet y Christophe Crotta (Universidad Aix-Marseille I), dir. Roland Triay.",
+    "ui.about.credit_v2": "2008 (V2 — Java / C++ Qt5): M. Abati y J. Fontaine.",
+    "ui.about.credit_v3": "V3 (Rust / WASM / WebGL2): LECOQ Vincent."
   }
 }

@@ -346,6 +346,18 @@
     "ui.report.col_unit": "Unit",
     "ui.report.fig_projection": "Figure 1 — Active cosmographic projection ({mode})",
     "ui.report.fig_diagnostics": "Figure 2 — Cosmological diagnostic curves & catalog statistics",
-    "ui.report.fig_omega": "Figure 3 — Parameter plane (Ω_m, Ω_Λ), iso-age band t₀ ± Δt₀ & causal iso-cells"
+    "ui.report.fig_omega": "Figure 3 — Parameter plane (Ω_m, Ω_Λ), iso-age band t₀ ± Δt₀ & causal iso-cells",
+    "ui.about.toggle": "About",
+    "ui.about.title": "About — Universe Viewer",
+    "ui.about.tagline": "Interactive comparative cosmography workbench at high redshift (Rust / WASM / WebGL2).",
+    "ui.about.version_label": "Version",
+    "ui.about.version_value": "v{version} (uv-wasm engine)",
+    "ui.about.license_label": "License",
+    "ui.about.license_value": "MIT — Copyright (c) 2015–2026 LECOQ Vincent",
+    "ui.about.credits_heading": "Scientific origin & credits",
+    "ui.about.credit_v0": "1994/1995 (V0 — C / Motif): Rémi Lafaye & Lionel Spinelli (Aix-Marseille II), supervised by Roland Triay — CPT Marseille (CPT-94/P.3138).",
+    "ui.about.credit_v1": "2002/2003 (V1 — C / GTK2): LECOQ Vincent, Xavier Laugier, Pascal Bonnet & Christophe Crotta (University of Aix-Marseille I), dir. Roland Triay.",
+    "ui.about.credit_v2": "2008 (V2 — Java / C++ Qt5): M. Abati & J. Fontaine.",
+    "ui.about.credit_v3": "V3 (Rust / WASM / WebGL2): LECOQ Vincent."
   }
 }

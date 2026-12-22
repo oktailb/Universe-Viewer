@@ -943,6 +943,7 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     await page.getByTestId("tab-view").click();
     await page.getByTestId("view-mode-select").selectOption("six");
+    await expect(page.getByTestId("topology-poincare-hint")).toBeVisible();
     const tile0 = page.getByTestId("six-view-0");
     const beforeTopo = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
 
@@ -962,6 +963,7 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.locator("[data-testid='model-params-A'] input[type='number']").nth(2).dispatchEvent("change");
 
     await page.getByTestId("tab-view").click();
+    await expect(page.getByTestId("topology-poincare-hint")).toBeHidden();
     await page.getByTestId("topology-mode-select").selectOption("poincare_s3");
     await expect(page.getByTestId("topology-status")).toContainText("12");
 

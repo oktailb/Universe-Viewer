@@ -292,6 +292,7 @@ export class DomUniverseUiController implements UniverseUiController {
   private radialModeSelectEl: HTMLSelectElement | null = null;
   private topologyModeSelectEl: HTMLSelectElement | null = null;
   private topologyPoincareOptEl: HTMLOptionElement | null = null;
+  private topologyPoincareHintEl: HTMLElement | null = null;
   private topologyTorusBoxEl: HTMLElement | null = null;
   private topologyOptsBoxEl: HTMLElement | null = null;
   private topologyStatusEl: HTMLElement | null = null;
@@ -1005,6 +1006,11 @@ export class DomUniverseUiController implements UniverseUiController {
     repRow.append(repCheck, repLbl);
     optsBox.append(wireRow, repRow);
 
+    const poincareHint = document.createElement("p");
+    poincareHint.dataset.testid = "topology-poincare-hint";
+    this.bindText(poincareHint, "ui.topology.poincare_locked_hint");
+    this.topologyPoincareHintEl = poincareHint;
+
     const status = document.createElement("p");
     status.dataset.testid = "topology-status";
     status.textContent = t("ui.topology.hint");
@@ -1018,7 +1024,7 @@ export class DomUniverseUiController implements UniverseUiController {
       this.callbacks.onTopologyChange?.({ ...this.topologyState });
     });
 
-    section.append(title, modeSelect, torusBox, optsBox, status);
+    section.append(title, modeSelect, poincareHint, torusBox, optsBox, status);
     return section;
   }
 
@@ -2001,8 +2007,12 @@ export class DomUniverseUiController implements UniverseUiController {
 
   setCurvatureInfo(geomA: string, geomB?: string): void {
     this.lastCurvature = [geomA, geomB];
+    const isClosed = geomA === "closed";
     if (this.topologyPoincareOptEl) {
-      this.topologyPoincareOptEl.disabled = geomA !== "closed";
+      this.topologyPoincareOptEl.disabled = !isClosed;
+    }
+    if (this.topologyPoincareHintEl) {
+      this.topologyPoincareHintEl.hidden = isClosed;
     }
     if (!this.curvatureEl) {
       return;

@@ -152,6 +152,7 @@
     "ui.topology.status_torus": "Tore plat T³ : {shells} mailles voisines · V_fond = {vol} Gpc³",
     "ui.topology.status_poincare": "Dodécaèdre de Poincaré S³/I* : {shells} faces voisines · V_fond = {vol} Gpc³",
     "ui.topology.poincare_incompatible": "Poincaré S³/I* requiert une géométrie fermée (Ω_k < 0) en distance comobile d_C.",
+    "ui.topology.poincare_locked_hint": "Dodécaèdre S³/I* grisé : passez en géométrie fermée (Ω_k < 0, ex. flrw_lcdm avec Ω_m + Ω_Λ > 1) pour l'activer.",
     "ui.projection3d.label": "Projection 3D (4D → 3D)",
     "ui.projection3d.orthogonal": "Orthogonale (x, y, z)",
     "ui.projection3d.stereographic": "Stéréographique 4D (S³ / H³)",

@@ -152,6 +152,7 @@
     "ui.topology.status_torus": "Toro plano T³: {shells} celdas vecinas · V_fund = {vol} Gpc³",
     "ui.topology.status_poincare": "Dodecaedro de Poincaré S³/I*: {shells} caras vecinas · V_fund = {vol} Gpc³",
     "ui.topology.poincare_incompatible": "Poincaré S³/I* requiere geometría cerrada (Ω_k < 0) en modo comóvil d_C.",
+    "ui.topology.poincare_locked_hint": "Poincaré S³/I* deshabilitado: configura el Modelo A con geometría cerrada (Ω_k < 0, ej. Ω_m + Ω_Λ > 1) para activarlo.",
     "ui.projection3d.label": "Proyección 3D (4D → 3D)",
     "ui.projection3d.orthogonal": "Ortogonal (x, y, z)",
     "ui.projection3d.stereographic": "Estereográfica 4D (S³ / H³)",

@@ -152,6 +152,7 @@
     "ui.topology.status_torus": "Flat torus T³: {shells} adjacent cells · V_fund = {vol} Gpc³",
     "ui.topology.status_poincare": "Poincaré dodecahedron S³/I*: {shells} face neighbors · V_fund = {vol} Gpc³",
     "ui.topology.poincare_incompatible": "Poincaré S³/I* requires closed spatial geometry (Ω_k < 0) in comoving d_C mode.",
+    "ui.topology.poincare_locked_hint": "Poincaré S³/I* disabled: switch Model A to closed geometry (Ω_k < 0, e.g. flrw_lcdm with Ω_m + Ω_Λ > 1) to enable it.",
     "ui.projection3d.label": "3D projection (4D → 3D)",
     "ui.projection3d.orthogonal": "Orthogonal (x, y, z)",
     "ui.projection3d.stereographic": "4D stereographic (S³ / H³)",

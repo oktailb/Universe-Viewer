@@ -6,7 +6,8 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+# Source unique de version pour le workspace Rust, uv-wasm, les scripts release et GitHub Releases.
+version = "0.1.2"
 edition = "2024"
 license = "GPL-2.0-or-later"
 authors = ["Universe Viewer Contributors"]

@@ -195,10 +195,12 @@ pub struct SessionReportMetadata {
     pub catalog: Option<CatalogReportSummary>,
 }
 
-/// Returns the `uv-wasm` crate version (used for WASM ↔ JS smoke tests).
+/// Returns the workspace build version (injected from `v3/Cargo.toml`).
 #[wasm_bindgen]
 pub fn crate_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+    option_env!("UV_BUILD_VERSION")
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+        .to_string()
 }
 
 /// Parses a catalog format token passed from JavaScript.

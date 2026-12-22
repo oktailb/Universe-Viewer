@@ -840,4 +840,26 @@ fn session_computes_object_scalars_for_color_mapping() {
     assert_eq!(cat_meta.count, 600);
     assert!((cat_meta.z_min.unwrap() - 0.1).abs() < 1e-6);
     assert!((cat_meta.z_max.unwrap() - 2.1).abs() < 1e-6);
+    assert_eq!(meta.crate_version, uv_wasm::crate_version());
+    assert!(!meta.crate_version.is_empty());
+}
+
+#[test]
+fn crate_version_matches_workspace_cargo_toml() {
+    let workspace_toml = include_str!("../../../Cargo.toml");
+    let mut in_ws_pkg = false;
+    let mut expected = None;
+    for raw in workspace_toml.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_ws_pkg = line == "[workspace.package]";
+            continue;
+        }
+        if in_ws_pkg && let Some(rhs) = line.strip_prefix("version") {
+            let rhs = rhs.trim_start().strip_prefix('=').unwrap().trim();
+            expected = Some(rhs.trim_matches('"').to_string());
+            break;
+        }
+    }
+    assert_eq!(uv_wasm::crate_version(), expected.unwrap());
 }

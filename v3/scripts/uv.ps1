@@ -41,6 +41,22 @@ function Ensure-WebDeps {
     }
 }
 
+function Get-BuildVersion {
+    $tomlPath = Join-Path $V3Root "Cargo.toml"
+    $inWorkspacePkg = $false
+    foreach ($rawLine in Get-Content $tomlPath) {
+        $line = $rawLine.Trim()
+        if ($line -match '^\[(.+)\]$') {
+            $inWorkspacePkg = ($Matches[1] -eq 'workspace.package')
+            continue
+        }
+        if ($inWorkspacePkg -and $line -match '^version\s*=\s*"([^"]+)"') {
+            return $Matches[1]
+        }
+    }
+    throw "Impossible de lire [workspace.package].version dans $tomlPath"
+}
+
 function Build-Wasm {
     param([bool]$IsRelease)
     if (-not (Get-Command wasm-pack -ErrorAction SilentlyContinue)) {
@@ -156,9 +172,10 @@ Universe Viewer V3 — Commandes disponibles (depuis v3/) :
             Invoke-Checked { npm run build }
         } finally { Pop-Location }
 
+        $Version = Get-BuildVersion
         $OutDir = Join-Path $V3Root "dist"
         New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-        $ZipPath = Join-Path $OutDir "universe-viewer-v3-web.zip"
+        $ZipPath = Join-Path $OutDir "universe-viewer-v3-$Version-web.zip"
         if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
         Compress-Archive -Path (Join-Path $WebDir "dist\*") -DestinationPath $ZipPath
         Write-Host ">> Archive release prête : $ZipPath" -ForegroundColor Green

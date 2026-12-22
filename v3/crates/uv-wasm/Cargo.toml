@@ -1,7 +1,7 @@
 [package]
 name = "uv-wasm"
 description = "WebAssembly bindings exposing uv-core to the Universe Viewer V3 web frontend"
-version = "0.1.0"
+version = "0.1.2"
 edition = "2024"
 license = "GPL-2.0-or-later"
 

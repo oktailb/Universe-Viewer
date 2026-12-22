@@ -42,6 +42,24 @@ ensure_web_deps() {
   fi
 }
 
+get_build_version() {
+  local version
+  version=$(awk '
+    /^\[workspace\.package\]/ { in_ws = 1; next }
+    /^\[/ { in_ws = 0 }
+    in_ws && /^version[[:space:]]*=/ {
+      gsub(/^[^"]*"|".*$/, "", $0);
+      print;
+      exit
+    }
+  ' "${V3_ROOT}/Cargo.toml")
+  if [[ -z "${version}" ]]; then
+    echo "Unable to read [workspace.package].version from ${V3_ROOT}/Cargo.toml" >&2
+    exit 1
+  fi
+  printf '%s' "${version}"
+}
+
 build_wasm() {
   local is_release="$1"
   if ! command -v wasm-pack >/dev/null 2>&1; then
@@ -139,9 +157,10 @@ EOF
     build_wasm 1
     ensure_web_deps
     (cd "${WEB_DIR}" && npm run build)
+    VERSION="$(get_build_version)"
     OUT_DIR="${V3_ROOT}/dist"
     mkdir -p "${OUT_DIR}"
-    ZIP_PATH="${OUT_DIR}/universe-viewer-v3-web.zip"
+    ZIP_PATH="${OUT_DIR}/universe-viewer-v3-${VERSION}-web.zip"
     rm -f "${ZIP_PATH}"
     (cd "${WEB_DIR}/dist" && zip -r "${ZIP_PATH}" .)
     echo ">> Release archive ready: ${ZIP_PATH}"

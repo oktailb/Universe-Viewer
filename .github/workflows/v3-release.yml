@@ -71,11 +71,31 @@ jobs:
           npm run build
           test -f dist/samples/Burbridge-p.txt
 
+      - name: Read build version
+        id: build_version
+        shell: bash
+        run: |
+          VERSION=$(awk '
+            /^\[workspace\.package\]/ { in_ws = 1; next }
+            /^\[/ { in_ws = 0 }
+            in_ws && /^version[[:space:]]*=/ {
+              gsub(/^[^"]*"|".*$/, "", $0);
+              print;
+              exit
+            }
+          ' v3/Cargo.toml)
+          if [ -z "$VERSION" ]; then
+            echo "Could not read [workspace.package].version from v3/Cargo.toml" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Package downloadable archive
         run: |
           mkdir -p release-artifacts
-          (cd v3/web/dist && zip -r ../../../release-artifacts/universe-viewer-v3-web.zip .)
-          (cd release-artifacts && sha256sum universe-viewer-v3-web.zip > SHA256SUMS.txt)
+          ZIP_NAME="universe-viewer-v3-${{ steps.build_version.outputs.version }}-web.zip"
+          (cd v3/web/dist && zip -r "../../../release-artifacts/${ZIP_NAME}" .)
+          (cd release-artifacts && sha256sum "${ZIP_NAME}" > SHA256SUMS.txt)
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
@@ -88,7 +108,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release-artifacts/universe-viewer-v3-web.zip
+            release-artifacts/universe-viewer-v3-${{ steps.build_version.outputs.version }}-web.zip
             release-artifacts/SHA256SUMS.txt
 
   deploy-pages:

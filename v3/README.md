@@ -36,7 +36,7 @@ Voir la feuille de route complète dans [../ROADMAP.md](../ROADMAP.md) et les r�
 # 7. Lancer les tests frontend + fonctionnels E2E dans Chromium
 ./scripts/uv.sh e2e
 
-# 8. Construire une archive de release publiable (v3/dist/universe-viewer-v3-web.zip)
+# 8. Construire une archive de release publiable (v3/dist/universe-viewer-v3-<version>-web.zip)
 ./scripts/uv.sh release
 ```
 
@@ -64,7 +64,7 @@ Voir la feuille de route complète dans [../ROADMAP.md](../ROADMAP.md) et les r�
 # 7. Lancer les tests frontend + fonctionnels E2E (Chromium en CI, repli Edge sous Windows)
 .\scripts\uv.ps1 e2e
 
-# 8. Construire une archive de release publiable (v3/dist/universe-viewer-v3-web.zip)
+# 8. Construire une archive de release publiable (v3/dist/universe-viewer-v3-<version>-web.zip)
 .\scripts\uv.ps1 release
 ```
 
@@ -78,4 +78,4 @@ cargo install wasm-pack
 ## CI & Publication de release
 
 - **CI automatique** (`.github/workflows/v3-ci.yml`) : vérifie `rustfmt`, `clippy`, `cargo test`, la compilation `wasm32`, les tests unitaires Vitest, le build Vite et les tests fonctionnels Playwright à chaque push/PR touchant `v3/`.
-- **Release & déploiement** (`.github/workflows/v3-release.yml`) : pousser un tag `git tag v0.1.0 && git push --tags` génère automatiquement le bundle optimisé, crée la GitHub Release avec l'archive `.zip` + `SHA256SUMS.txt`, et déploie l'application sur GitHub Pages.
+- **Release & déploiement** (`.github/workflows/v3-release.yml`) : la version de build atomique est définie dans `v3/Cargo.toml` (`[workspace.package].version`). Pousser un tag `git tag v0.1.2 && git push --tags` génère automatiquement le bundle optimisé, crée la GitHub Release avec l'archive `universe-viewer-v3-<version>-web.zip` + `SHA256SUMS.txt`, et déploie l'application sur GitHub Pages.

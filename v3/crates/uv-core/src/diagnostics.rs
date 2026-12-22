@@ -48,6 +48,8 @@ const LABEL_LOOKBACK_CURVE: &str = "diagnostic.curve.lookback_time";
 const LABEL_INTEGRAND_CURVE: &str = "diagnostic.curve.integrand";
 /// i18n key identifying the cosmic scale-factor trajectory $a(t)$.
 const LABEL_SCALE_FACTOR_CURVE: &str = "diagnostic.curve.scale_factor";
+/// i18n key identifying the A/B differential comoving-volume distortion $(dV_B/dz) / (dV_A/dz)$.
+const LABEL_VOLUME_DISTORTION_CURVE: &str = "diagnostic.curve.volume_distortion";
 /// i18n keys for the $(\Omega_m, \Omega_\Lambda)$ parameter-plane boundary curves.
 const LABEL_PLANE_FLATNESS: &str = "diagnostic.plane.flatness";
 const LABEL_PLANE_COASTING: &str = "diagnostic.plane.coasting";
@@ -1111,6 +1113,305 @@ pub struct Correlation2DReport {
     pub cells: Vec<Correlation2DCell>,
     /// Peak absolute correlation magnitude $\max |\xi_A|$ across populated cells.
     pub max_abs_xi_a: Option<f64>,
+}
+
+/// Single uniform quantile bin $u \in [0, 1]$ of the radial $V/V_{\max}$ homogeneity test.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RadialHomogeneityBin {
+    /// Inclusive lower normalized cumulative volume edge $u_{\mathrm{low}} \in [0, 1)$.
+    pub u_low: f64,
+    /// Upper normalized cumulative volume edge $u_{\mathrm{high}} \in (0, 1]$.
+    pub u_high: f64,
+    /// Observed fraction of in-domain objects falling in this volume bin (`sum == 1.0`).
+    pub observed_fraction_a: Option<f64>,
+    /// Optional observed fraction under comparison model B.
+    pub observed_fraction_b: Option<f64>,
+    /// Homogeneous uniform baseline fraction ($1 / \mathrm{bins}$).
+    pub expected_fraction: f64,
+}
+
+/// Radial homogeneity diagnostics via the $V/V_{\max}$ test (Schmidt 1968), Kolmogorov–Smirnov $D$,
+/// and Pearson reduced $\chi^2_\nu$ against uniform cumulative comoving volume $\mathcal{U}(0, 1)$.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RadialHomogeneityReport {
+    /// Total finite redshifts in the input sample.
+    pub total_count: usize,
+    /// Number of objects inside model A's volume domain.
+    pub valid_count_a: usize,
+    /// Sample mean $\langle (V(z) - V_{\min}) / (V_{\max} - V_{\min}) \rangle_A$ (exact $0.5$ if uniform).
+    pub v_vmax_mean_a: Option<f64>,
+    /// Analytical $1\sigma$ standard error on the uniform mean $1/\sqrt{12 N_A}$.
+    pub v_vmax_sigma_a: Option<f64>,
+    /// Kolmogorov–Smirnov statistic $D_A = \sup_u |F_N(u) - u| \in [0, 1]$.
+    pub ks_stat_a: Option<f64>,
+    /// Pearson reduced $\chi^2_\nu = \chi^2 / (\mathrm{bins} - 1)$ across uniform $u$-bins for A.
+    pub chi2_reduced_a: Option<f64>,
+    /// Number of objects inside model B's volume domain (if evaluated).
+    pub valid_count_b: usize,
+    /// Mean normalized volume $V/V_{\max}$ under comparison model B.
+    pub v_vmax_mean_b: Option<f64>,
+    /// Kolmogorov–Smirnov statistic $D_B$ under comparison model B.
+    pub ks_stat_b: Option<f64>,
+    /// Pearson reduced $\chi^2_\nu$ under comparison model B.
+    pub chi2_reduced_b: Option<f64>,
+    /// Uniform $u \in [0, 1]$ histogram bins comparing observed radial fractions to $1 / \mathrm{bins}$.
+    pub bins: Vec<RadialHomogeneityBin>,
+}
+
+fn comoving_volume_derivative(
+    model: &dyn CosmologyModel,
+    z: f64,
+    dz_step: f64,
+) -> Result<f64, ModelError> {
+    let missing = || {
+        ModelError::numerical_with(
+            "error.numerical.missing_comoving_volume",
+            vec![("model_id", model.id().to_string())],
+        )
+    };
+    let z_probe = if z <= dz_step { dz_step } else { z };
+    let h = (0.5 * z_probe).min(dz_step).max(1e-5);
+    let z_lo = (z_probe - h).max(0.0);
+    let z_hi = z_probe + h;
+    let v_lo = model.comoving_volume_at(z_lo)?.ok_or_else(missing)?;
+    let v_hi = model.comoving_volume_at(z_hi)?.ok_or_else(missing)?;
+    let deriv = (v_hi - v_lo) / (z_hi - z_lo);
+    if !deriv.is_finite() || deriv <= 0.0 {
+        return Err(ModelError::InvalidDomain);
+    }
+    Ok(deriv)
+}
+
+/// Samples the differential comoving-volume distortion ratio $(dV_B/dz) / (dV_A/dz)$
+/// over $[0, z_{\max}]$, quantifying relative shell volume stretching between two models.
+///
+/// Uses a symmetric centered difference (evaluated right above $z = 0$ so the common $z^2$
+/// volume element cancels and $\lim_{z \to 0^+} (dV_B/dz)/(dV_A/dz) = (H_{0,A}/H_{0,B})^3$
+/// is recovered cleanly). Stops cleanly at either model's domain horizon.
+pub fn compute_volume_distortion_curve(
+    model_a: &dyn CosmologyModel,
+    model_b: &dyn CosmologyModel,
+    z_max: f64,
+    samples: usize,
+) -> Result<Curve2D, ModelError> {
+    let dz_step = (z_max.abs() * 1e-3).max(1e-4);
+    sample_curve(
+        LABEL_VOLUME_DISTORTION_CURVE,
+        z_max,
+        samples,
+        |z| {
+            let dv_a = comoving_volume_derivative(model_a, z, dz_step)?;
+            let dv_b = comoving_volume_derivative(model_b, z, dz_step)?;
+            let ratio = dv_b / dv_a;
+            if !ratio.is_finite() {
+                return Err(ModelError::InvalidDomain);
+            }
+            Ok(ratio)
+        },
+        true,
+    )
+}
+
+struct SlotRadialStats {
+    valid_count: usize,
+    v_vmax_mean: f64,
+    v_vmax_sigma: f64,
+    ks_stat: f64,
+    chi2_reduced: f64,
+    bin_fractions: Vec<f64>,
+}
+
+fn eval_volumes_fast(
+    model: &dyn CosmologyModel,
+    valid_z: &[f64],
+    steps: usize,
+) -> Result<Vec<f64>, ModelError> {
+    let mut vols = Vec::with_capacity(valid_z.len());
+    if valid_z.len() <= steps {
+        for &z in valid_z {
+            match model.comoving_volume_at(z) {
+                Ok(Some(v)) if v.is_finite() && v >= 0.0 => vols.push(v),
+                Ok(Some(_)) | Err(ModelError::InvalidDomain) => vols.push(f64::NAN),
+                Ok(None) => {
+                    return Err(ModelError::numerical_with(
+                        "error.numerical.missing_comoving_volume",
+                        vec![("model_id", model.id().to_string())],
+                    ));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        return Ok(vols);
+    }
+
+    let z_min = valid_z.iter().copied().fold(f64::INFINITY, f64::min);
+    let z_max = valid_z.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let span = (z_max - z_min).max(1e-12);
+    let mut grid_v = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let zi = z_min + span * (i as f64 / steps as f64);
+        let vi = match model.comoving_volume_at(zi) {
+            Ok(Some(v)) if v.is_finite() && v >= 0.0 => v,
+            Ok(Some(_)) | Err(ModelError::InvalidDomain) => f64::NAN,
+            Ok(None) => {
+                return Err(ModelError::numerical_with(
+                    "error.numerical.missing_comoving_volume",
+                    vec![("model_id", model.id().to_string())],
+                ));
+            }
+            Err(err) => return Err(err),
+        };
+        grid_v.push(vi);
+    }
+
+    for &z in valid_z {
+        let pos = ((z - z_min) / span).clamp(0.0, 1.0) * steps as f64;
+        let lo = (pos.floor() as usize).min(steps);
+        let hi = (lo + 1).min(steps);
+        let frac = pos - lo as f64;
+        let v_interp = match (grid_v[lo].is_finite(), grid_v[hi].is_finite()) {
+            (true, true) => grid_v[lo] + (grid_v[hi] - grid_v[lo]) * frac,
+            (true, false) | (false, true) => match model.comoving_volume_at(z) {
+                Ok(Some(v)) if v.is_finite() && v >= 0.0 => v,
+                _ => f64::NAN,
+            },
+            (false, false) => f64::NAN,
+        };
+        vols.push(v_interp);
+    }
+    Ok(vols)
+}
+
+fn evaluate_slot_radial_homogeneity(
+    model: &dyn CosmologyModel,
+    valid_z: &[f64],
+    bins: usize,
+    numerics: &NumericsConfig,
+) -> Result<Option<SlotRadialStats>, ModelError> {
+    let raw_vols = eval_volumes_fast(model, valid_z, numerics.distance_table_steps.max(8))?;
+    let mut in_domain = Vec::with_capacity(valid_z.len());
+    let mut v_min = f64::INFINITY;
+    let mut v_max = f64::NEG_INFINITY;
+    for &v in &raw_vols {
+        if v.is_finite() {
+            in_domain.push(v);
+            v_min = v_min.min(v);
+            v_max = v_max.max(v);
+        }
+    }
+    let valid_count = in_domain.len();
+    if valid_count < 2 {
+        return Ok(None);
+    }
+    let v_span = v_max - v_min;
+    if !v_span.is_finite() || v_span <= 0.0 {
+        return Ok(None);
+    }
+
+    let n_f = valid_count as f64;
+    let mut u_vals = Vec::with_capacity(valid_count);
+    let mut sum_u = 0.0;
+    let mut counts = vec![0usize; bins];
+    for v in in_domain {
+        let u = ((v - v_min) / v_span).clamp(0.0, 1.0);
+        sum_u += u;
+        let idx = ((u * bins as f64).floor() as isize).clamp(0, (bins - 1) as isize) as usize;
+        counts[idx] += 1;
+        u_vals.push(u);
+    }
+
+    u_vals.sort_by(f64::total_cmp);
+    let mut ks_stat = 0.0_f64;
+    for (k, &u) in u_vals.iter().enumerate() {
+        let d_plus = ((k + 1) as f64 / n_f - u).abs();
+        let d_minus = (u - (k as f64 / n_f)).abs();
+        ks_stat = ks_stat.max(d_plus).max(d_minus);
+    }
+
+    let expected_cnt = n_f / bins as f64;
+    let mut chi2 = 0.0;
+    let mut bin_fractions = Vec::with_capacity(bins);
+    for &cnt in &counts {
+        let diff = cnt as f64 - expected_cnt;
+        chi2 += (diff * diff) / expected_cnt;
+        bin_fractions.push(cnt as f64 / n_f);
+    }
+    let chi2_reduced = chi2 / (bins - 1) as f64;
+
+    Ok(Some(SlotRadialStats {
+        valid_count,
+        v_vmax_mean: sum_u / n_f,
+        v_vmax_sigma: 1.0 / (12.0 * n_f).sqrt(),
+        ks_stat,
+        chi2_reduced,
+        bin_fractions,
+    }))
+}
+
+/// Evaluates radial comoving homogeneity via the $V/V_{\max}$ statistic, Kolmogorov–Smirnov $D$,
+/// and reduced $\chi^2_\nu$ across `bins` uniform cumulative-volume quantiles.
+pub fn compute_radial_homogeneity(
+    model_a: &dyn CosmologyModel,
+    model_b: Option<&dyn CosmologyModel>,
+    redshifts: &[f64],
+    bins: usize,
+    numerics: &NumericsConfig,
+) -> Result<RadialHomogeneityReport, ModelError> {
+    if !(MIN_HISTOGRAM_BINS..=MAX_HISTOGRAM_BINS).contains(&bins) {
+        return Err(ModelError::numerical("error.diagnostics.invalid_samples"));
+    }
+    let valid_z: Vec<f64> = redshifts
+        .iter()
+        .copied()
+        .filter(|z| z.is_finite() && *z >= 0.0)
+        .collect();
+    if valid_z.len() < 2 {
+        return Ok(RadialHomogeneityReport {
+            total_count: valid_z.len(),
+            ..RadialHomogeneityReport::default()
+        });
+    }
+
+    let eval_opt = |m: &dyn CosmologyModel| -> Result<Option<SlotRadialStats>, ModelError> {
+        match evaluate_slot_radial_homogeneity(m, &valid_z, bins, numerics) {
+            Ok(s) => Ok(s),
+            Err(ModelError::Numerical {
+                key: "error.numerical.missing_comoving_volume",
+                ..
+            }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    };
+    let stats_a = eval_opt(model_a)?;
+    let stats_b = match model_b {
+        Some(mb) => eval_opt(mb)?,
+        None => None,
+    };
+
+    let expected_fraction = 1.0 / bins as f64;
+    let out_bins = (0..bins)
+        .map(|i| RadialHomogeneityBin {
+            u_low: i as f64 / bins as f64,
+            u_high: (i + 1) as f64 / bins as f64,
+            observed_fraction_a: stats_a.as_ref().map(|s| s.bin_fractions[i]),
+            observed_fraction_b: stats_b.as_ref().map(|s| s.bin_fractions[i]),
+            expected_fraction,
+        })
+        .collect();
+
+    Ok(RadialHomogeneityReport {
+        total_count: valid_z.len(),
+        valid_count_a: stats_a.as_ref().map_or(0, |s| s.valid_count),
+        v_vmax_mean_a: stats_a.as_ref().map(|s| s.v_vmax_mean),
+        v_vmax_sigma_a: stats_a.as_ref().map(|s| s.v_vmax_sigma),
+        ks_stat_a: stats_a.as_ref().map(|s| s.ks_stat),
+        chi2_reduced_a: stats_a.as_ref().map(|s| s.chi2_reduced),
+        valid_count_b: stats_b.as_ref().map_or(0, |s| s.valid_count),
+        v_vmax_mean_b: stats_b.as_ref().map(|s| s.v_vmax_mean),
+        ks_stat_b: stats_b.as_ref().map(|s| s.ks_stat),
+        chi2_reduced_b: stats_b.as_ref().map(|s| s.chi2_reduced),
+        bins: out_bins,
+    })
 }
 
 fn sample_uniform_strided<'a>(

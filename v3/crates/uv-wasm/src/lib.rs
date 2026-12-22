@@ -16,10 +16,11 @@ use uv_core::catalog::{
 use uv_core::config::{CustomModelConfig, NumericsConfig, PhysicalConstants};
 use uv_core::diagnostics::{
     ComparisonReport, Correlation2DReport, CorrelationReport, Curve2D, OmegaPlaneCurves,
-    RedshiftHistogram, compute_causal_cells, compute_correlation_2d, compute_correlation_xi,
-    compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
+    RadialHomogeneityReport, RedshiftHistogram, compute_causal_cells, compute_correlation_2d,
+    compute_correlation_xi, compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
     compute_iso_causal_cells_curve, compute_lookback_curve, compute_omega_plane_curves,
-    compute_redshift_histogram, compute_scale_factor_curve, summarize_distance_comparison,
+    compute_radial_homogeneity, compute_redshift_histogram, compute_scale_factor_curve,
+    compute_volume_distortion_curve, summarize_distance_comparison,
 };
 use uv_core::geometry::{
     Hypercube4D, MetricSignature, ObserverFrame, Projection3D, ProjectionBasis, Vec4, ViewKind,
@@ -1204,6 +1205,37 @@ impl UniverseSession {
         compute_distance_curve(model, z_max, samples).map_err(|err| err.i18n_key())
     }
 
+    /// Samples the differential volume distortion ratio $(dV_B/dz)/(dV_A/dz)$ over $[0, z_{\max}]$.
+    pub fn volume_distortion_curve_key(
+        &self,
+        z_max: f64,
+        samples: usize,
+    ) -> Result<Curve2D, &'static str> {
+        let model_a = self.slot_model(SLOT_A)?;
+        let model_b = self.slot_model(SLOT_B)?;
+        compute_volume_distortion_curve(model_a, model_b, z_max, samples)
+            .map_err(|err| err.i18n_key())
+    }
+
+    /// Evaluates radial $V/V_{\max}$ homogeneity, KS $D$, and reduced $\chi^2_\nu$ for A (and optional B).
+    pub fn compute_radial_homogeneity_key(
+        &self,
+        mask: &[u8],
+        bins: usize,
+        include_b: bool,
+    ) -> Result<RadialHomogeneityReport, &'static str> {
+        let selected = self.selected_objects(mask)?;
+        let redshifts: Vec<f64> = selected.iter().map(|o| o.redshift).collect();
+        let model_a = self.slot_model(SLOT_A)?;
+        let model_b = if include_b {
+            Some(self.slot_model(SLOT_B)?)
+        } else {
+            None
+        };
+        compute_radial_homogeneity(model_a, model_b, &redshifts, bins, &self.numerics)
+            .map_err(|err| err.i18n_key())
+    }
+
     /// Samples the lookback-time curve $t_L(z)$ (Gyr) for `slot`.
     pub fn lookback_curve_key(
         &self,
@@ -2195,6 +2227,31 @@ impl UniverseSession {
             .distance_curve_key(slot, z_max, samples)
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Samples the differential volume distortion ratio $(dV_B/dz)/(dV_A/dz)$ over $[0, z_{\max}]$.
+    pub fn compute_volume_distortion_curve(
+        &self,
+        z_max: f64,
+        samples: usize,
+    ) -> Result<JsValue, JsValue> {
+        let curve = self
+            .volume_distortion_curve_key(z_max, samples)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Evaluates radial $V/V_{\max}$ homogeneity, KS $D$, and reduced $\chi^2_\nu$.
+    pub fn compute_radial_homogeneity(
+        &self,
+        mask: &[u8],
+        bins: usize,
+        include_b: bool,
+    ) -> Result<JsValue, JsValue> {
+        let report = self
+            .compute_radial_homogeneity_key(mask, bins, include_b)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 
     /// Samples the lookback-time curve $t_L(z)$ (Gyr) for `slot`.

@@ -1045,3 +1045,30 @@ fn session_computes_correlation_xi_2d_and_caches_rsd_isotropic_cone() {
     assert_eq!(clean.len(), rsd.len());
     assert_ne!(clean, rsd);
 }
+
+#[test]
+fn session_computes_volume_distortion_and_radial_homogeneity() {
+    let mut session = UniverseSession::new();
+    session.set_slot_model_key("A", "flrw_lcdm").unwrap();
+    session.set_slot_model_key("B", "tired_light").unwrap();
+
+    let mut csv = String::from("ra,dec,z\n");
+    for i in 0..24 {
+        csv.push_str(&format!("10.0,10.0,{:.4}\n", 0.2 + (i as f64) * 0.1));
+    }
+    session.load_catalog_key(&csv, "csv").unwrap();
+
+    let curve = session.volume_distortion_curve_key(3.0, 9).unwrap();
+    assert_eq!(curve.label, "diagnostic.curve.volume_distortion");
+    assert_eq!(curve.points.len(), 9);
+    assert!(curve.points.iter().all(|p| p.y.is_finite() && p.y > 0.0));
+
+    let hom = session
+        .compute_radial_homogeneity_key(&[], 6, true)
+        .unwrap();
+    assert_eq!(hom.total_count, 24);
+    assert_eq!(hom.valid_count_a, 24);
+    assert!(hom.v_vmax_mean_a.is_some());
+    assert!(hom.v_vmax_mean_b.is_some());
+    assert_eq!(hom.bins.len(), 6);
+}

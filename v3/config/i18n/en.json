@@ -72,6 +72,7 @@
     "diagnostic.curve.lookback_time": "Lookback time t_L(z)",
     "diagnostic.curve.integrand": "Comoving integrand 1/√P(a)",
     "diagnostic.curve.scale_factor": "Scale factor a(t)",
+    "diagnostic.curve.volume_distortion": "Volume distortion (dV_B/dz)/(dV_A/dz)",
     "error.diagnostics.invalid_samples": "Sample count must be greater than or equal to 2",
     "error.diagnostics.missing_distance": "Model '{model_id}' does not provide comoving distance",
     "error.diagnostics.missing_lookback_time": "Model '{model_id}' does not provide lookback time",

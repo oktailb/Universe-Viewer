@@ -72,6 +72,7 @@
     "diagnostic.curve.lookback_time": "Temps de regard en arrière t_L(z)",
     "diagnostic.curve.integrand": "Intégrande 1/√P(a)",
     "diagnostic.curve.scale_factor": "Facteur d'échelle a(t)",
+    "diagnostic.curve.volume_distortion": "Distorsion de volume (dV_B/dz)/(dV_A/dz)",
     "error.diagnostics.invalid_samples": "Le nombre d'échantillons doit être supérieur ou égal à 2",
     "error.diagnostics.missing_distance": "Le modèle '{model_id}' ne fournit pas de distance comobile",
     "error.diagnostics.missing_lookback_time": "Le modèle '{model_id}' ne fournit pas de temps de regard en arrière",

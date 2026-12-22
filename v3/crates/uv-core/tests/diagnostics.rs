@@ -634,3 +634,63 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
         "error.diagnostics.invalid_samples"
     );
 }
+
+#[test]
+fn volume_distortion_and_radial_v_vmax_match_analytical_expectations() {
+    use uv_core::diagnostics::{compute_radial_homogeneity, compute_volume_distortion_curve};
+
+    let mut flrw_a = FlrwModel::new_planck18();
+    flrw_a.set_parameter("H0", 70.0).unwrap();
+    let mut flrw_b = FlrwModel::new_planck18();
+    flrw_b.set_parameter("H0", 35.0).unwrap();
+
+    // Since V(z) ∝ H0^-3 with identical (Om0, Ode0, Or0, Ok0), dV_B/dz / dV_A/dz == (70/35)^3 == 8 identically.
+    let distortion = compute_volume_distortion_curve(&flrw_a, &flrw_b, 3.0, 11).unwrap();
+    assert_eq!(distortion.label, "diagnostic.curve.volume_distortion");
+    assert_eq!(distortion.points.len(), 11);
+    for pt in &distortion.points {
+        assert!(
+            (pt.y - 8.0).abs() < 1e-3,
+            "expected ratio 8.0, got {}",
+            pt.y
+        );
+    }
+
+    // Homogeneous isotropic sample drawn from flrw_a gives <V/Vmax> ≈ 0.5, low KS D, low reduced chi2.
+    let numerics = NumericsConfig::default_preset().unwrap();
+    let iso = generate_isotropic_catalog(
+        &flrw_a,
+        IsotropicConeConfig {
+            count: 2000,
+            z_min: 0.05,
+            z_max: 2.5,
+            center_ra_rad: 0.0,
+            center_dec_rad: 0.0,
+            half_angle_rad: 0.8,
+            seed: 314,
+        },
+    )
+    .unwrap();
+    let redshifts: Vec<f64> = iso.iter().map(|o| o.redshift).collect();
+    // Compare against de Sitter (d_C = D_H * z -> V(z) ∝ z^3), whose high-z volume growth strongly departs from FLRW.
+    use uv_core::models::custom::CustomEquationModel;
+    let ds = CustomEquationModel::de_sitter();
+    let hom = compute_radial_homogeneity(&flrw_a, Some(&ds), &redshifts, 10, &numerics).unwrap();
+    assert_eq!(hom.total_count, 2000);
+    assert_eq!(hom.valid_count_a, 2000);
+    let mean_a = hom.v_vmax_mean_a.unwrap();
+    let sig_a = hom.v_vmax_sigma_a.unwrap();
+    assert!(
+        (mean_a - 0.5).abs() < 4.0 * sig_a,
+        "expected uniform <V/Vmax> near 0.5 ± {sig_a}, got {mean_a}"
+    );
+    assert!(hom.ks_stat_a.unwrap() < 0.05);
+    assert!(hom.chi2_reduced_a.unwrap() < 3.0);
+    assert!(
+        (hom.v_vmax_mean_b.unwrap() - 0.5).abs() > 0.05,
+        "expected de Sitter <V/Vmax> to depart from 0.5 on FLRW sample, got {:?}",
+        hom.v_vmax_mean_b
+    );
+    let sum_frac: f64 = hom.bins.iter().filter_map(|b| b.observed_fraction_a).sum();
+    assert!((sum_frac - 1.0).abs() < 1e-12);
+}

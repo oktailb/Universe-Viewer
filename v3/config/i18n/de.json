@@ -72,6 +72,7 @@
     "diagnostic.curve.lookback_time": "Rückblickzeit t_L(z)",
     "diagnostic.curve.integrand": "Integrand 1/√P(a)",
     "diagnostic.curve.scale_factor": "Skalenfaktor a(t)",
+    "diagnostic.curve.volume_distortion": "Volumenverzerrung (dV_B/dz)/(dV_A/dz)",
     "error.diagnostics.invalid_samples": "Die Anzahl der Stützpunkte muss mindestens 2 betragen",
     "error.diagnostics.missing_distance": "Modell '{model_id}' liefert keine mitbewegte Distanz",
     "error.diagnostics.missing_lookback_time": "Modell '{model_id}' liefert keine Rückblickzeit",

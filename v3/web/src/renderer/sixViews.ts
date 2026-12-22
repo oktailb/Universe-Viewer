@@ -73,6 +73,7 @@ const EARTH_MARKER_COLOR = "#4de6a8";
 const LOCALIZE_ZOOM_COLOR = "#38bdf8";
 const OOB_POINT_ALPHA = 0.94;
 const OOB_HORIZON_ALPHA = 0.42;
+const EPOCH_DIM_ALPHA_FACTOR = 0.08;
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
@@ -346,6 +347,8 @@ export class SixViewsGridRenderer {
 
   private isoVisible = false;
   private selectionMask: Uint8Array | null = null;
+  private epochMask: Uint8Array | null = null;
+  private isolateEpoch = false;
   private oobMaskA: Uint8Array | null = null;
   private oobMaskB: Uint8Array | null = null;
   private oobRadiusA = 0;
@@ -781,12 +784,15 @@ export class SixViewsGridRenderer {
           bounds: ScalarBounds,
           filterSel: boolean,
           rStr: string,
+          maskOverride: Uint8Array | null = null,
         ): void => {
           if (alpha <= MIN_VISIBLE_ALPHA || pointsPerView <= 0) return;
-          const scalarReady = !filterSel && useScalar && scalars.length >= pointsPerView;
+          const activeSelMask = maskOverride ?? mask;
+          const isHighlight = filterSel && maskOverride === null;
+          const scalarReady = !isHighlight && useScalar && scalars.length >= pointsPerView;
           out.push(`<g fill-opacity="${alpha.toFixed(2)}">`);
           for (let i = 0; i < pointsPerView; i += step) {
-            if (filterSel && (!mask || mask[i] !== 1)) continue;
+            if (filterSel && (!activeSelMask || activeSelMask[i] !== 1)) continue;
             const [vx, vy] = this.readViewPoint(useB, v, i);
             const px = cx + vx * scX;
             const py = cy - (vy - yCenter) * scY;
@@ -838,8 +844,16 @@ export class SixViewsGridRenderer {
         appendHorizonSvg(this.oobRadiusB, this.oobMaskB !== null && this.oobMaskB.length >= pointsPerView, alphaB);
 
         if (!isolated) {
-          plotSlot(false, modelACol, baseAlpha * alphaA, this.scalarsA, this.boundsA, false, rPt);
-          plotSlot(true, modelBCol, baseAlpha * alphaB, this.scalarsB, this.boundsB, false, rPt);
+          if (this.epochMask && this.epochMask.length >= pointsPerView && !this.isolateEpoch) {
+            const dimMaskA = this.epochMask.map((v, idx) =>
+              v === 1 || (this.oobMaskA && this.oobMaskA[idx] === 1) ? 0 : 1,
+            );
+            plotSlot(false, modelACol, baseAlpha * alphaA * EPOCH_DIM_ALPHA_FACTOR, this.scalarsA, this.boundsA, true, rPt, dimMaskA);
+            plotSlot(true, modelBCol, baseAlpha * alphaB * EPOCH_DIM_ALPHA_FACTOR, this.scalarsB, this.boundsB, true, rPt, dimMaskA);
+          }
+          const incEpoch = this.epochMask && this.epochMask.length >= pointsPerView ? this.epochMask : null;
+          plotSlot(false, modelACol, baseAlpha * alphaA, this.scalarsA, this.boundsA, incEpoch !== null, rPt, incEpoch);
+          plotSlot(true, modelBCol, baseAlpha * alphaB, this.scalarsB, this.boundsB, incEpoch !== null, rPt, incEpoch);
         } else {
           plotSlot(false, modelACol, baseAlpha * alphaA, this.scalarsA, this.boundsA, true, rPt);
           plotSlot(true, modelBCol, baseAlpha * alphaB, this.scalarsB, this.boundsB, true, rPt);
@@ -1113,6 +1127,13 @@ export class SixViewsGridRenderer {
       return;
     }
     this.isolateSelection = isolated;
+    this.sceneDirty = true;
+    this.render();
+  }
+
+  setEpochMask(mask: Uint8Array | null, isolate: boolean): void {
+    this.epochMask = mask;
+    this.isolateEpoch = isolate;
     this.sceneDirty = true;
     this.render();
   }
@@ -1512,13 +1533,62 @@ export class SixViewsGridRenderer {
           };
           const scalarCtxA = buildScalarCtx(this.scalarsA, this.boundsA, effAlphaA);
           const scalarCtxB = buildScalarCtx(this.scalarsB, this.boundsB, effAlphaB);
-          const activeMask = isolated ? mask : null;
+          const hasEpoch = this.epochMask !== null && this.epochMask.length >= pointsPerView;
+          const epochMask = hasEpoch ? this.epochMask : null;
+          let activeMask = isolated ? mask : epochMask;
+          if (isolated && epochMask && mask) {
+            const combined = new Uint8Array(pointsPerView);
+            for (let i = 0; i < pointsPerView; i += 1) {
+              if (mask[i] === 1 && epochMask[i] === 1) combined[i] = 1;
+            }
+            activeMask = combined;
+          }
           const oobA = this.oobMaskA && this.oobMaskA.length >= pointsPerView ? this.oobMaskA : null;
           const oobB = this.oobMaskB && this.oobMaskB.length >= pointsPerView ? this.oobMaskB : null;
           const sampleStride =
             !isolated && this.displayCap > 0 && pointsPerView > this.displayCap
               ? Math.ceil(pointsPerView / this.displayCap)
               : 1;
+
+          if (!isolated && epochMask && !this.isolateEpoch && pointsPerView > 0) {
+            const dimA = effAlphaA * EPOCH_DIM_ALPHA_FACTOR;
+            const dimB = effAlphaB * EPOCH_DIM_ALPHA_FACTOR;
+            const drawDimSlot = (buf: Float32Array, dimAlpha: number, hexCol: string, oob: Uint8Array | null): void => {
+              if (dimAlpha <= MIN_VISIBLE_ALPHA) return;
+              const dimSolid = compositeOverOpaqueU32(...hexToRgbBytes(hexCol), dimAlpha, bgR, bgG, bgB);
+              const dimRgba = blendA || additive ? blendColorParts(hexCol, dimAlpha) : null;
+              const dimExclude = new Uint8Array(pointsPerView);
+              for (let i = 0; i < pointsPerView; i += 1) {
+                if (epochMask[i] === 1 || (oob && oob[i] === 1)) dimExclude[i] = 1;
+              }
+              this.rasterizePoints(
+                pix,
+                w,
+                h,
+                buf,
+                stride,
+                projBase,
+                dataOffsetX,
+                dataOffsetY,
+                pointsPerView,
+                null,
+                cx,
+                cy,
+                yCenter,
+                scaleX,
+                scaleY,
+                pointPx,
+                dimSolid,
+                dimRgba,
+                additive,
+                undefined,
+                sampleStride,
+                dimExclude,
+              );
+            };
+            if (alphaA > MIN_VISIBLE_ALPHA) drawDimSlot(bufA, dimA, this.palette.modelA, oobA);
+            if (alphaB > MIN_VISIBLE_ALPHA) drawDimSlot(bufB, dimB, this.palette.modelB, oobB);
+          }
 
           if (alphaA > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
             this.rasterizePoints(

@@ -886,4 +886,47 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("bascule d_C / d_A, filtre d'époque t_L non destructif, age/kpc et cône de lumière t_L(d_C)", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+    await page.getByTestId("catalog-sample-btn").click();
+    await expect(page.getByTestId("catalog-status")).toContainText("7236");
+
+    // Bascule distance radiale Comobile d_C <-> Angulaire d_A en mode 6 vues.
+    await page.getByTestId("tab-view").click();
+    await page.getByTestId("view-mode-select").selectOption("six");
+    await expect(page.getByTestId("six-views")).toBeVisible();
+    const tile0 = page.getByTestId("six-view-0");
+    const imgComoving = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    await page.getByTestId("radial-mode-select").selectOption("angular_diameter");
+    const imgAngular = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    expect(imgAngular).not.toBe(imgComoving);
+
+    // Filtre d'époque t_L non destructif (conserve le catalogue complet, met à jour le compteur).
+    await page.getByTestId("tab-analysis").click();
+    await page.getByTestId("epoch-slice-toggle").check();
+    const epochStatus = page.getByTestId("epoch-status");
+    await expect(epochStatus).toContainText("/ 7236");
+    await page.getByTestId("epoch-max-input").fill("6");
+    await page.getByTestId("epoch-max-input").dispatchEvent("input");
+    await expect(epochStatus).toContainText("6.00] Gyr");
+    await expect(page.getByTestId("catalog-status")).toContainText("7236");
+    await page.getByTestId("epoch-isolate-toggle").check();
+    await page.getByTestId("epoch-slice-toggle").uncheck();
+
+    // Cône de lumière (d_C, t_L) dans la fenêtre Graphes.
+    await page.getByTestId("diagnostics-toggle").click();
+    await expect(page.getByTestId("diagnostics-window")).toBeVisible();
+    await page.getByTestId("diagnostics-kind-select").selectOption("spacetime");
+    await expect(page.getByTestId("diagnostics-kind-select")).toHaveValue("spacetime");
+    await expect(page.getByTestId("diagnostics-status")).toHaveText("");
+
+    expect(pageErrors).toEqual([]);
+  });
 });

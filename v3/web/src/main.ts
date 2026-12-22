@@ -44,12 +44,14 @@ import {
   type AngleUnit,
   type CatalogObjectInfoDto,
   type ComparisonReportDto,
+  type EpochSliceState,
   type GeodesicMeasurementDto,
   type IsotropicConeParams,
   type ModelOptionDto,
   type ModelSlot,
   type ObserverFrameDeg,
   type ParameterSpecDto,
+  type RadialMode,
   type SelectionSummaryDto,
   type SlotDomainStatusDto,
 } from "./ui/index.js";
@@ -194,8 +196,13 @@ interface WasmSessionHandle {
   compute_distance_curve(slot: string, zMax: number, samples: number): Curve2DDto;
   compute_volume_distortion_curve(zMax: number, samples: number): Curve2DDto;
   compute_lookback_curve(slot: string, zMax: number, samples: number): Curve2DDto;
+  compute_spacetime_curve(slot: string, zMax: number, samples: number): Curve2DDto;
   compute_scale_factor_curve(slot: string, aMax: number, samples: number): Curve2DDto;
   compute_integrand_curve(slot: string, aMin: number, aMax: number, samples: number): Curve2DDto;
+  set_radial_mode(mode: string): void;
+  get_radial_mode(): string;
+  compute_lookback_times_f32(slot: string): Float32Array;
+  get_present_age_gyr(slot: string): number | undefined;
   compute_iso_age_curve(
     omMax: number,
     targetAgeGyr: number,
@@ -407,6 +414,8 @@ export async function bootstrap(): Promise<void> {
   let abEnabled = false;
   let currentMorph = 0;
   let projection3dMode: Projection3DMode = "orthogonal";
+  let radialMode: RadialMode = "comoving";
+  let epochSlice: EpochSliceState = { enabled: false, minGyr: 0, maxGyr: 14, isolate: false };
   let isoParams: IsotropicConeParams = { ...DEFAULT_ISOTROPIC_PARAMS };
   let isoEnabled = false;
   let activeViewMode: ViewMode = "morph";
@@ -425,6 +434,7 @@ export async function bootstrap(): Promise<void> {
   let dirtySixBasis = true;
   let dirtyScalarsA = false;
   let dirtyScalarsB = false;
+  let dirtyLookback = true;
   let lastAgeKey = "";
   let lastCausalKey = "";
   let omegaPlaneParams: OmegaPlaneParams = { ...DEFAULT_OMEGA_PLANE_PARAMS };
@@ -432,6 +442,8 @@ export async function bootstrap(): Promise<void> {
   let cached4dB: Float32Array = new Float32Array(0);
   let cachedScalarsA: Float32Array = new Float32Array(0);
   let cachedScalarsB: Float32Array = new Float32Array(0);
+  let cachedLookbackA: Float32Array = new Float32Array(0);
+  let cachedPresentAgeA: number | null = null;
   let cachedBasisA: Float32Array = new Float32Array(10);
   let cachedBasisB: Float32Array = new Float32Array(10);
   let cachedOobMaskA: Uint8Array | null = null;
@@ -454,13 +466,17 @@ export async function bootstrap(): Promise<void> {
       const dot = document.createElement("span");
       dot.className = "domain-warning-dot";
       const text = document.createElement("span");
+      const radius =
+        radialMode === "angular_diameter"
+          ? ds.angular_boundary_radius_mpc
+          : ds.boundary_radius_mpc;
       text.textContent = t("ui.domain.warning_slot", {
         slot: t(slot === "A" ? "ui.slot.a.label" : "ui.slot.b.label"),
         model: session.get_slot_model_id(slot),
         oob: ds.out_of_domain_count,
         total: ds.total_count,
         zMin: ds.oob_min_z !== null ? ds.oob_min_z.toFixed(2) : t("ui.ab.na"),
-        radius: Math.round(ds.boundary_radius_mpc),
+        radius: Math.round(radius),
       });
       row.append(dot, text);
       items.push(row);
@@ -738,6 +754,56 @@ export async function bootstrap(): Promise<void> {
     }
   };
 
+  const syncEpochSliceFilter = (): void => {
+    if (!session || !ui) {
+      return;
+    }
+    const count = session.object_count();
+    if (!epochSlice.enabled || count === 0) {
+      renderer.setEpochMask?.(null, false);
+      sixViews.setEpochMask(null, false);
+      ui.setEpochBounds?.(cachedPresentAgeA, null, count);
+      return;
+    }
+    if (dirtyLookback || cachedLookbackA.length !== count) {
+      cachedLookbackA = session.compute_lookback_times_f32("A");
+      const age0 = session.get_present_age_gyr("A");
+      let maxFinite = 0;
+      for (let i = 0; i < cachedLookbackA.length; i += 1) {
+        const v = cachedLookbackA[i];
+        if (Number.isFinite(v) && v > maxFinite) maxFinite = v;
+      }
+      cachedPresentAgeA =
+        age0 !== undefined && Number.isFinite(age0) && age0 > 0
+          ? age0
+          : maxFinite > 0
+            ? maxFinite
+            : null;
+      dirtyLookback = false;
+      ui.setEpochBounds?.(cachedPresentAgeA, null, count);
+    }
+    if (cachedPresentAgeA === null) {
+      renderer.setEpochMask?.(null, false);
+      sixViews.setEpochMask(null, false);
+      ui.setEpochBounds?.(null, null, count);
+      return;
+    }
+    const lo = Math.min(epochSlice.minGyr, epochSlice.maxGyr);
+    const hi = Math.max(epochSlice.minGyr, epochSlice.maxGyr);
+    const mask = new Uint8Array(count);
+    let matched = 0;
+    for (let i = 0; i < count; i += 1) {
+      const tl = cachedLookbackA[i];
+      if (Number.isFinite(tl) && tl >= lo && tl <= hi) {
+        mask[i] = 1;
+        matched += 1;
+      }
+    }
+    renderer.setEpochMask?.(mask, epochSlice.isolate);
+    sixViews.setEpochMask(mask, epochSlice.isolate);
+    ui.setEpochBounds?.(cachedPresentAgeA, matched, count);
+  };
+
   const flushScene = (): void => {
     rafHandle = null;
     if (!session || !ui) {
@@ -828,11 +894,21 @@ export async function bootstrap(): Promise<void> {
             domainStatusB = null;
             cachedOobMaskB = null;
           }
-          const rA = domainStatusA?.boundary_radius_mpc ?? 0;
-          const rB = domainStatusB?.boundary_radius_mpc ?? 0;
+          const useAngularR = radialMode === "angular_diameter";
+          const rA =
+            (useAngularR
+              ? domainStatusA?.angular_boundary_radius_mpc
+              : domainStatusA?.boundary_radius_mpc) ?? 0;
+          const rB =
+            (useAngularR
+              ? domainStatusB?.angular_boundary_radius_mpc
+              : domainStatusB?.boundary_radius_mpc) ?? 0;
           renderer.setOutOfDomainMasks(cachedOobMaskA, cachedOobMaskB, rA, rB);
           sixViews.setOutOfDomainMasks(cachedOobMaskA, cachedOobMaskB, rA, rB);
           updateDomainBanner();
+        }
+        if (epochSlice.enabled || dirtyLookback) {
+          syncEpochSliceFilter();
         }
         if (appearance.colorBy !== "solid" && (dirtyScalarsA || (abEnabled && dirtyScalarsB))) {
           const metric = appearance.colorBy;
@@ -956,6 +1032,7 @@ export async function bootstrap(): Promise<void> {
     if (slot === "A") {
       dirtyA = true;
       dirtySixA = true;
+      dirtyLookback = true;
       dirtyIso = isoEnabled;
       dirtyIsoSix = isoEnabled;
     } else {
@@ -976,6 +1053,7 @@ export async function bootstrap(): Promise<void> {
     dirtyA = true;
     dirtyB = true;
     dirtyCompare = true;
+    dirtyLookback = true;
     dirtySixA = true;
     dirtySixB = true;
     if (appearance.colorBy !== "solid") {
@@ -1379,6 +1457,22 @@ export async function bootstrap(): Promise<void> {
     onRulerClear: () => {
       clearRulerState();
     },
+    onRadialModeChange: (mode: RadialMode) => {
+      if (!session || radialMode === mode) return;
+      radialMode = mode;
+      session.set_radial_mode(mode);
+      dirtyA = true;
+      dirtySixA = true;
+      dirtyB = abEnabled;
+      dirtySixB = abEnabled;
+      dirtyIso = isoEnabled;
+      dirtyIsoSix = isoEnabled;
+      scheduleRefresh();
+    },
+    onEpochSliceChange: (slice: EpochSliceState) => {
+      epochSlice = slice;
+      syncEpochSliceFilter();
+    },
   });
 
   renderer.setOnObjectPick((index) => handleRulerPick(index));
@@ -1557,6 +1651,8 @@ export async function bootstrap(): Promise<void> {
                 return session.compute_distance_curve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
               case "lookback":
                 return session.compute_lookback_curve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
+              case "spacetime":
+                return session.compute_spacetime_curve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
               case "scale_factor":
                 return session.compute_scale_factor_curve(
                   slot,

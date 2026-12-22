@@ -58,6 +58,7 @@ const COLOR_OOB_WARNING: readonly [number, number, number] = [1.0, 0.23, 0.36];
 const OOB_POINT_SIZE_BONUS_PX = 1.4;
 const OOB_POINT_ALPHA = 0.94;
 const OOB_HORIZON_ALPHA = 0.38;
+const EPOCH_DIM_ALPHA_FACTOR = 0.08;
 const HORIZON_SEGMENTS = 72;
 
 function extractMaskedPositions(
@@ -254,6 +255,7 @@ export interface CosmographyRenderer {
   setIsotropicPositions(positions: Float32Array): void;
   setIsotropicVisible(visible: boolean): void;
   setSelectionMask(mask: Uint8Array | null): void;
+  setEpochMask?(mask: Uint8Array | null, isolate: boolean): void;
   setOutOfDomainMasks?(
     maskA: Uint8Array | null,
     maskB: Uint8Array | null,
@@ -512,6 +514,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private bufSelB: WebGLBuffer | null = null;
   private bufOobA: WebGLBuffer | null = null;
   private bufOobB: WebGLBuffer | null = null;
+  private bufDimA: WebGLBuffer | null = null;
+  private bufDimB: WebGLBuffer | null = null;
   private bufHorizonA: WebGLBuffer | null = null;
   private bufHorizonB: WebGLBuffer | null = null;
   private bufRulerA: WebGLBuffer | null = null;
@@ -524,6 +528,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private vaoSelB: WebGLVertexArrayObject | null = null;
   private vaoOobA: WebGLVertexArrayObject | null = null;
   private vaoOobB: WebGLVertexArrayObject | null = null;
+  private vaoDimA: WebGLVertexArrayObject | null = null;
+  private vaoDimB: WebGLVertexArrayObject | null = null;
   private vaoHorizonA: WebGLVertexArrayObject | null = null;
   private vaoHorizonB: WebGLVertexArrayObject | null = null;
   private vaoRulerA: WebGLVertexArrayObject | null = null;
@@ -554,6 +560,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private renderPosB: Float32Array = new Float32Array(0);
   private renderScalarsA: Float32Array = new Float32Array(0);
   private renderScalarsB: Float32Array = new Float32Array(0);
+  private dimPosA: Float32Array = new Float32Array(0);
+  private dimPosB: Float32Array = new Float32Array(0);
   private displayCap = 0;
   private zoomStep = CAMERA_ZOOM_STEP;
   private scalarSelA: Float32Array = new Float32Array(0);
@@ -571,6 +579,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private horizonB: Float32Array = new Float32Array(0);
   private oobMaskA: Uint8Array | null = null;
   private oobMaskB: Uint8Array | null = null;
+  private epochMask: Uint8Array | null = null;
+  private isolateEpoch = false;
   private oobRadiusA = 0;
   private oobRadiusB = 0;
   private posRulerA: Float32Array = new Float32Array(0);
@@ -850,8 +860,14 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.vaoOobA = oobA.vao;
     this.bufOobA = oobA.buf;
     const oobB = createPointVao(false);
-    this.vaoOobB = oobB.vao;
+    this.vaoOobB = oobB.buf ? oobB.vao : null;
     this.bufOobB = oobB.buf;
+    const dimA = createPointVao(false);
+    this.vaoDimA = dimA.vao;
+    this.bufDimA = dimA.buf;
+    const dimB = createPointVao(false);
+    this.vaoDimB = dimB.vao;
+    this.bufDimB = dimB.buf;
     const horA = createPointVao(false);
     this.vaoHorizonA = horA.vao;
     this.bufHorizonA = horA.buf;
@@ -887,6 +903,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     gl.depthFunc(gl.LEQUAL);
     this.uploadBuffer(this.bufA, this.renderPosA);
     this.uploadBuffer(this.bufB, this.renderPosB);
+    this.uploadBuffer(this.bufDimA, this.dimPosA);
+    this.uploadBuffer(this.bufDimB, this.dimPosB);
     this.uploadBuffer(this.bufScalarA, this.renderScalarsA);
     this.uploadBuffer(this.bufScalarB, this.renderScalarsB);
     this.uploadBuffer(this.bufIso, this.posIso);
@@ -975,11 +993,19 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const count = Math.floor(pos.length / POSITION_STRIDE);
     const hasScalars = scalars.length >= count;
     const hasOob = oobMask !== null && oobMask.length >= count;
+    const hasEpoch = this.epochMask !== null && this.epochMask.length >= count;
+    const epochMask = hasEpoch ? this.epochMask : null;
     let validCount = count;
-    if (hasOob && oobMask) {
+    let dimCount = 0;
+    if (hasOob || epochMask) {
       validCount = 0;
       for (let i = 0; i < count; i += 1) {
-        if (oobMask[i] !== 1) validCount += 1;
+        if (hasOob && oobMask && oobMask[i] === 1) continue;
+        if (epochMask && epochMask[i] !== 1) {
+          dimCount += 1;
+        } else {
+          validCount += 1;
+        }
       }
     }
     const step =
@@ -988,16 +1014,15 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         : 1;
     let outPos = pos;
     let outScalars = scalars;
-    if (hasOob || step > 1) {
+    if (hasOob || epochMask || step > 1) {
       const capEstimate = Math.ceil(validCount / step);
       outPos = new Float32Array(capEstimate * POSITION_STRIDE);
       outScalars = hasScalars ? new Float32Array(capEstimate) : new Float32Array(0);
       let w = 0;
       let validSeen = 0;
       for (let i = 0; i < count; i += 1) {
-        if (hasOob && oobMask && oobMask[i] === 1) {
-          continue;
-        }
+        if (hasOob && oobMask && oobMask[i] === 1) continue;
+        if (epochMask && epochMask[i] !== 1) continue;
         if (step > 1 && validSeen % step !== 0) {
           validSeen += 1;
           continue;
@@ -1020,16 +1045,51 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         }
       }
     }
+
+    let dimPos: Float32Array = new Float32Array(0);
+    if (epochMask && !this.isolateEpoch && dimCount > 0) {
+      const dimStep =
+        this.displayCap > 0 && dimCount > this.displayCap
+          ? Math.ceil(dimCount / this.displayCap)
+          : 1;
+      const dimCap = Math.ceil(dimCount / dimStep);
+      dimPos = new Float32Array(dimCap * POSITION_STRIDE);
+      let wd = 0;
+      let dimSeen = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (hasOob && oobMask && oobMask[i] === 1) continue;
+        if (epochMask[i] === 1) continue;
+        if (dimStep > 1 && dimSeen % dimStep !== 0) {
+          dimSeen += 1;
+          continue;
+        }
+        dimSeen += 1;
+        const rp = i * POSITION_STRIDE;
+        const wp = wd * POSITION_STRIDE;
+        dimPos[wp] = pos[rp];
+        dimPos[wp + 1] = pos[rp + 1];
+        dimPos[wp + 2] = pos[rp + 2];
+        wd += 1;
+      }
+      if (wd !== dimCap) {
+        dimPos = dimPos.subarray(0, wd * POSITION_STRIDE);
+      }
+    }
+
     if (slot === "A") {
       this.renderPosA = outPos;
       this.renderScalarsA = outScalars;
+      this.dimPosA = dimPos;
       this.uploadBuffer(this.bufA, outPos);
       this.uploadBuffer(this.bufScalarA, outScalars);
+      this.uploadBuffer(this.bufDimA, dimPos);
     } else {
       this.renderPosB = outPos;
       this.renderScalarsB = outScalars;
+      this.dimPosB = dimPos;
       this.uploadBuffer(this.bufB, outPos);
       this.uploadBuffer(this.bufScalarB, outScalars);
+      this.uploadBuffer(this.bufDimB, dimPos);
     }
   }
 
@@ -1111,6 +1171,14 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   setSelectionMask(mask: Uint8Array | null): void {
     this.selectionMask = mask;
     this.rebuildSelectionBuffers();
+    this.render();
+  }
+
+  setEpochMask(mask: Uint8Array | null, isolate: boolean): void {
+    this.epochMask = mask;
+    this.isolateEpoch = isolate;
+    this.syncDisplaySlot("A");
+    this.syncDisplaySlot("B");
     this.render();
   }
 
@@ -1385,6 +1453,29 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     }
 
     if (!isolated) {
+      const countDimA = Math.floor(this.dimPosA.length / POSITION_STRIDE);
+      if (alphaA > MIN_VISIBLE_ALPHA && countDimA > 0 && this.vaoDimA) {
+        bindCloudAttribs(
+          this.vaoDimA,
+          false,
+          this.boundsA,
+          this.colorA,
+          baseAlpha * alphaA * EPOCH_DIM_ALPHA_FACTOR,
+        );
+        gl.drawArrays(gl.POINTS, 0, countDimA);
+      }
+      const countDimB = Math.floor(this.dimPosB.length / POSITION_STRIDE);
+      if (alphaB > MIN_VISIBLE_ALPHA && countDimB > 0 && this.vaoDimB) {
+        bindCloudAttribs(
+          this.vaoDimB,
+          false,
+          this.boundsB,
+          this.colorB,
+          baseAlpha * alphaB * EPOCH_DIM_ALPHA_FACTOR,
+        );
+        gl.drawArrays(gl.POINTS, 0, countDimB);
+      }
+
       const countA = Math.floor(this.renderPosA.length / POSITION_STRIDE);
       if (alphaA > MIN_VISIBLE_ALPHA && countA > 0 && this.vaoA) {
         const canScalarA = useScalar && this.renderScalarsA.length >= countA;
@@ -1602,6 +1693,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       ctx.globalCompositeOperation = "lighter";
     }
     if (!isolated) {
+      plot(this.dimPosA, this.colorA, baseAlpha * alphaA * EPOCH_DIM_ALPHA_FACTOR, pointPx);
+      plot(this.dimPosB, this.colorB, baseAlpha * alphaB * EPOCH_DIM_ALPHA_FACTOR, pointPx);
       plot(
         this.renderPosA,
         this.colorA,
@@ -1958,8 +2051,24 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         plotCloud(this.posIso, COLOR_ISOTROPIC, ISOTROPIC_POINT_ALPHA, null, this.boundsA, radius);
       }
       if (!isolated) {
-        plotCloud(this.posA, this.colorA, baseAlpha * pAlphaA, this.scalarsA, this.boundsA, radius);
-        plotCloud(this.posB, this.colorB, baseAlpha * pAlphaB, this.scalarsB, this.boundsB, radius);
+        plotCloud(
+          this.dimPosA,
+          this.colorA,
+          baseAlpha * pAlphaA * EPOCH_DIM_ALPHA_FACTOR,
+          null,
+          this.boundsA,
+          radius,
+        );
+        plotCloud(
+          this.dimPosB,
+          this.colorB,
+          baseAlpha * pAlphaB * EPOCH_DIM_ALPHA_FACTOR,
+          null,
+          this.boundsB,
+          radius,
+        );
+        plotCloud(this.renderPosA, this.colorA, baseAlpha * pAlphaA, this.renderScalarsA, this.boundsA, radius);
+        plotCloud(this.renderPosB, this.colorB, baseAlpha * pAlphaB, this.renderScalarsB, this.boundsB, radius);
         const oobR = (Number(radius) + 0.5).toFixed(2);
         const drawSvgOob = (hor: Float32Array, pts: Float32Array, slotAlpha: number): void => {
           if (slotAlpha <= MIN_VISIBLE_ALPHA || pts.length < POSITION_STRIDE) return;
@@ -2099,6 +2208,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteBuffer(this.bufSelB);
       this.gl.deleteBuffer(this.bufOobA);
       this.gl.deleteBuffer(this.bufOobB);
+      this.gl.deleteBuffer(this.bufDimA);
+      this.gl.deleteBuffer(this.bufDimB);
       this.gl.deleteBuffer(this.bufHorizonA);
       this.gl.deleteBuffer(this.bufHorizonB);
       this.gl.deleteBuffer(this.bufScalarA);
@@ -2116,6 +2227,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteVertexArray(this.vaoSelB);
       this.gl.deleteVertexArray(this.vaoOobA);
       this.gl.deleteVertexArray(this.vaoOobB);
+      this.gl.deleteVertexArray(this.vaoDimA);
+      this.gl.deleteVertexArray(this.vaoDimB);
       this.gl.deleteVertexArray(this.vaoHorizonA);
       this.gl.deleteVertexArray(this.vaoHorizonB);
       this.gl.deleteVertexArray(this.vaoRulerA);

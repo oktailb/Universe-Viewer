@@ -92,6 +92,24 @@ export interface CatalogObjectInfoDto {
   dec_deg: number;
   redshift: number;
   magnitude?: number | null;
+  comoving_distance_mpc?: number | null;
+  angular_diameter_distance_mpc?: number | null;
+  lookback_time_gyr?: number | null;
+  cosmic_age_gyr?: number | null;
+  kpc_per_arcsec?: number | null;
+}
+
+export interface RadialModeOptionDto {
+  mode: RadialMode;
+}
+
+export type RadialMode = "comoving" | "angular_diameter";
+
+export interface EpochSliceState {
+  enabled: boolean;
+  minGyr: number;
+  maxGyr: number;
+  isolate: boolean;
 }
 
 export interface GeodesicMeasurementDto {
@@ -110,6 +128,7 @@ export interface SlotDomainStatusDto {
   oob_min_z: number | null;
   oob_max_z: number | null;
   boundary_radius_mpc: number;
+  angular_boundary_radius_mpc: number;
 }
 
 export interface UiCallbacks {
@@ -143,6 +162,8 @@ export interface UiCallbacks {
   onSelectionClear: () => void;
   onRulerModeToggle: (enabled: boolean) => void;
   onRulerClear: () => void;
+  onRadialModeChange?: (mode: RadialMode) => void;
+  onEpochSliceChange?: (slice: EpochSliceState) => void;
 }
 
 export interface ModelOptionDto {
@@ -166,6 +187,12 @@ export interface UniverseUiController {
   setAbEnabled(enabled: boolean): void;
   setActiveTab(tab: ControlsTabId): void;
   setIsolateSelection(isolated: boolean): void;
+  setRadialMode?(mode: RadialMode): void;
+  setEpochBounds?(
+    maxGyr: number | null,
+    matchedCount: number | null,
+    totalCount: number,
+  ): void;
   setRulerState(
     first: CatalogObjectInfoDto | null,
     measurement: GeodesicMeasurementDto | null,
@@ -239,6 +266,19 @@ export class DomUniverseUiController implements UniverseUiController {
   private projection3dRowEl: HTMLElement | null = null;
   private proj3dSelectEl: HTMLSelectElement | null = null;
   private proj3dFlatHintEl: HTMLElement | null = null;
+  private radialModeSelectEl: HTMLSelectElement | null = null;
+  private epochToggleBox: HTMLInputElement | null = null;
+  private epochMinInput: HTMLInputElement | null = null;
+  private epochMaxInput: HTMLInputElement | null = null;
+  private epochIsolateBox: HTMLInputElement | null = null;
+  private epochStatusEl: HTMLElement | null = null;
+  private epochState: EpochSliceState = { enabled: false, minGyr: 0, maxGyr: 14, isolate: false };
+  private epochBoundsGyr = 14;
+  private lastEpochStatus: {
+    maxGyr: number | null;
+    matchedCount: number | null;
+    totalCount: number;
+  } = { maxGyr: null, matchedCount: null, totalCount: 0 };
   private viewModeSelect: HTMLSelectElement | null = null;
   private splitOptionEl: HTMLOptionElement | null = null;
   private morphOptionEl: HTMLOptionElement | null = null;
@@ -476,6 +516,24 @@ export class DomUniverseUiController implements UniverseUiController {
     this.proj3dSelectEl = proj3dSelect;
     this.proj3dFlatHintEl = proj3dFlatHint;
 
+    const radialLabel = document.createElement("label");
+    this.bindText(radialLabel, "ui.view.radial_mode.label");
+    const radialSelect = document.createElement("select");
+    radialSelect.dataset.testid = "radial-mode-select";
+    for (const [val, key] of [
+      ["comoving", "ui.view.radial_mode.comoving"],
+      ["angular_diameter", "ui.view.radial_mode.angular_diameter"],
+    ] as const) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      this.bindText(opt, key);
+      radialSelect.append(opt);
+    }
+    radialSelect.addEventListener("change", () => {
+      this.callbacks.onRadialModeChange?.(radialSelect.value as RadialMode);
+    });
+    this.radialModeSelectEl = radialSelect;
+
     const abGroup = document.createElement("section");
     abGroup.className = "panel-group";
     const abRow = document.createElement("label");
@@ -655,6 +713,8 @@ export class DomUniverseUiController implements UniverseUiController {
       viewModeLabel,
       viewModeSelect,
       proj3dWrap,
+      radialLabel,
+      radialSelect,
       earthRow,
       localizeRow,
       centerLabel,
@@ -666,6 +726,7 @@ export class DomUniverseUiController implements UniverseUiController {
     const frameGroup = this.createFrameSection();
     const prefsGroup = this.createPreferencesSection();
     const selectionGroup = this.createSelectionSection();
+    const epochGroup = this.createEpochSection();
     const rulerGroup = this.createRulerSection();
     const slotAGroup = this.createSlotSection("A", "ui.slot.a.label");
     const slotBGroup = this.createSlotSection("B", "ui.slot.b.label");
@@ -678,7 +739,7 @@ export class DomUniverseUiController implements UniverseUiController {
 
     modelsPanel.append(abGroup, slotAGroup.section, slotBGroup.section);
     viewPanel.append(viewGroup, frameGroup, prefsGroup);
-    analysisPanel.append(selectionGroup, rulerGroup);
+    analysisPanel.append(selectionGroup, epochGroup, rulerGroup);
 
     this.setActiveTab("models");
     root.append(fileGroup, tabBar, modelsPanel, viewPanel, analysisPanel);
@@ -767,6 +828,141 @@ export class DomUniverseUiController implements UniverseUiController {
     return section;
   }
 
+  private createEpochSection(): HTMLElement {
+    const section = document.createElement("section");
+    section.className = "panel-group";
+    section.dataset.testid = "epoch-controls";
+
+    const title = document.createElement("label");
+    this.bindText(title, "ui.epoch.title");
+
+    const toggleRow = document.createElement("label");
+    toggleRow.className = "checkbox-row";
+    const toggleBox = document.createElement("input");
+    toggleBox.type = "checkbox";
+    toggleBox.dataset.testid = "epoch-slice-toggle";
+    toggleBox.addEventListener("change", () => {
+      this.epochState.enabled = toggleBox.checked;
+      this.syncEpochInputsEnabled();
+      this.callbacks.onEpochSliceChange?.({ ...this.epochState });
+    });
+    this.epochToggleBox = toggleBox;
+    const toggleText = document.createElement("span");
+    this.bindText(toggleText, "ui.epoch.enable");
+    toggleRow.append(toggleBox, toggleText);
+
+    const makeRangeField = (
+      labelKey: string,
+      testId: string,
+      isMin: boolean,
+    ): { row: HTMLElement; input: HTMLInputElement } => {
+      const row = document.createElement("div");
+      row.className = "param-row";
+      const lbl = document.createElement("label");
+      this.bindText(lbl, labelKey);
+      const input = document.createElement("input");
+      input.type = "range";
+      input.min = "0";
+      input.max = String(this.epochBoundsGyr);
+      input.step = "0.05";
+      input.value = isMin ? "0" : String(this.epochBoundsGyr);
+      input.dataset.testid = testId;
+      input.disabled = true;
+      input.addEventListener("input", () => {
+        const val = Number(input.value);
+        if (!Number.isFinite(val)) return;
+        if (isMin) {
+          this.epochState.minGyr = Math.min(val, this.epochState.maxGyr);
+          if (this.epochState.minGyr !== val) input.value = String(this.epochState.minGyr);
+        } else {
+          this.epochState.maxGyr = Math.max(val, this.epochState.minGyr);
+          if (this.epochState.maxGyr !== val) input.value = String(this.epochState.maxGyr);
+        }
+        this.callbacks.onEpochSliceChange?.({ ...this.epochState });
+      });
+      row.append(lbl, input);
+      return { row, input };
+    };
+
+    const minField = makeRangeField("ui.epoch.min_label", "epoch-min-input", true);
+    const maxField = makeRangeField("ui.epoch.max_label", "epoch-max-input", false);
+    this.epochMinInput = minField.input;
+    this.epochMaxInput = maxField.input;
+
+    const isolateRow = document.createElement("label");
+    isolateRow.className = "checkbox-row";
+    const isolateBox = document.createElement("input");
+    isolateBox.type = "checkbox";
+    isolateBox.disabled = true;
+    isolateBox.dataset.testid = "epoch-isolate-toggle";
+    isolateBox.addEventListener("change", () => {
+      this.epochState.isolate = isolateBox.checked;
+      this.callbacks.onEpochSliceChange?.({ ...this.epochState });
+    });
+    this.epochIsolateBox = isolateBox;
+    const isolateText = document.createElement("span");
+    this.bindText(isolateText, "ui.epoch.isolate");
+    isolateRow.append(isolateBox, isolateText);
+
+    const status = document.createElement("p");
+    status.dataset.testid = "epoch-status";
+    status.textContent = t("ui.epoch.hint");
+    this.epochStatusEl = status;
+
+    section.append(title, toggleRow, minField.row, maxField.row, isolateRow, status);
+    return section;
+  }
+
+  private syncEpochInputsEnabled(): void {
+    const active = this.epochState.enabled && this.lastEpochStatus.maxGyr !== null;
+    if (this.epochMinInput) this.epochMinInput.disabled = !active;
+    if (this.epochMaxInput) this.epochMaxInput.disabled = !active;
+    if (this.epochIsolateBox) this.epochIsolateBox.disabled = !active;
+  }
+
+  setRadialMode(mode: RadialMode): void {
+    if (this.radialModeSelectEl) {
+      this.radialModeSelectEl.value = mode;
+    }
+  }
+
+  setEpochBounds(
+    maxGyr: number | null,
+    matchedCount: number | null,
+    totalCount: number,
+  ): void {
+    this.lastEpochStatus = { maxGyr, matchedCount, totalCount };
+    if (maxGyr !== null && Number.isFinite(maxGyr) && maxGyr > 0) {
+      const roundedMax = Number(maxGyr.toFixed(2));
+      const wasFull = this.epochState.maxGyr >= this.epochBoundsGyr - 0.05;
+      this.epochBoundsGyr = roundedMax;
+      if (this.epochMinInput && this.epochMaxInput) {
+        this.epochMinInput.max = String(roundedMax);
+        this.epochMaxInput.max = String(roundedMax);
+        this.epochState.minGyr = Math.min(this.epochState.minGyr, roundedMax);
+        this.epochState.maxGyr = wasFull
+          ? roundedMax
+          : Math.min(Math.max(this.epochState.minGyr, this.epochState.maxGyr), roundedMax);
+        this.epochMinInput.value = String(this.epochState.minGyr);
+        this.epochMaxInput.value = String(this.epochState.maxGyr);
+      }
+    }
+    this.syncEpochInputsEnabled();
+    if (!this.epochStatusEl) return;
+    if (!this.epochState.enabled) {
+      this.epochStatusEl.textContent = t("ui.epoch.hint");
+    } else if (maxGyr === null) {
+      this.epochStatusEl.textContent = t("ui.epoch.unavailable");
+    } else if (matchedCount !== null) {
+      this.epochStatusEl.textContent = t("ui.epoch.count", {
+        matched: matchedCount,
+        total: totalCount,
+        tMin: this.epochState.minGyr.toFixed(2),
+        tMax: this.epochState.maxGyr.toFixed(2),
+      });
+    }
+  }
+
   private createRulerSection(): HTMLElement {
     const section = document.createElement("section");
     section.className = "panel-group";
@@ -833,13 +1029,29 @@ export class DomUniverseUiController implements UniverseUiController {
       return;
     }
     if (this.rulerClearBtn) this.rulerClearBtn.disabled = false;
+    const formatCosmologyLine = (info: CatalogObjectInfoDto, prefix = ""): HTMLParagraphElement | null => {
+      const parts: string[] = [];
+      if (info.angular_diameter_distance_mpc !== null && info.angular_diameter_distance_mpc !== undefined) {
+        parts.push(`d_A=${info.angular_diameter_distance_mpc.toFixed(1)} Mpc`);
+      }
+      if (info.cosmic_age_gyr !== null && info.cosmic_age_gyr !== undefined) {
+        parts.push(`t(z)=${info.cosmic_age_gyr.toFixed(2)} Gyr`);
+      } else if (info.lookback_time_gyr !== null && info.lookback_time_gyr !== undefined) {
+        parts.push(`t_L=${info.lookback_time_gyr.toFixed(2)} Gyr`);
+      }
+      if (info.kpc_per_arcsec !== null && info.kpc_per_arcsec !== undefined) {
+        parts.push(`${info.kpc_per_arcsec.toFixed(2)} kpc/″`);
+      }
+      if (parts.length === 0) return null;
+      return makeLine(`${prefix}${parts.join(" · ")}`);
+    };
     if (first && !measurement) {
       const magStr =
         first.magnitude !== null && first.magnitude !== undefined
           ? first.magnitude.toFixed(2)
           : t("ui.ab.na");
       const inRad = this.angleUnit === "rad";
-      el.replaceChildren(
+      const lines = [
         makeLine(
           t(inRad ? "ui.ruler.first_selected_rad" : "ui.ruler.first_selected", {
             index: first.index + 1,
@@ -850,7 +1062,10 @@ export class DomUniverseUiController implements UniverseUiController {
             mag: magStr,
           }),
         ),
-      );
+      ];
+      const cosmoLine = formatCosmologyLine(first);
+      if (cosmoLine) lines.push(cosmoLine);
+      el.replaceChildren(...lines);
       return;
     }
     if (measurement) {
@@ -888,6 +1103,10 @@ export class DomUniverseUiController implements UniverseUiController {
           ),
         );
       }
+      const c1 = formatCosmologyLine(measurement.first, "#1: ");
+      if (c1) lines.push(c1);
+      const c2 = formatCosmologyLine(measurement.second, "#2: ");
+      if (c2) lines.push(c2);
       el.replaceChildren(...lines);
     }
   }

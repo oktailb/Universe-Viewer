@@ -21,13 +21,13 @@ Ce document détaille uniquement le travail d'ingénierie à réaliser par ordre
 
 ## 2. Top 2 — Cône de lumière passé, tranches temporelles & topologies compactes
 
-### 2.1 Mode d'affichage $d_A(z)$ & tranches d'époque (`uv-core`, `uv-wasm`, `v3/web/`)
+### 2.1 Mode d'affichage $d_A(z)$ & tranches d'époque (`uv-core`, `uv-wasm`, `v3/web/`) — [x]
 - **Cœur & passerelle (`uv-wasm/src/lib.rs`)** :
-  - Ajouter un mode radial sélectionnable (`"comoving"` $d_C$ par défaut vs `"angular_diameter"` $d_A = d_M / (1+z)$) dans `SlotCache` / plongement 3D.
-  - Exposer un calcul d'âge cosmique $t(z)$ et d'échelle physique par seconde d'arc ($\text{kpc}/\text{arcsec}$) dans `object_info_key`.
+  - [x] Ajouter un mode radial sélectionnable (`"comoving"` $d_C$ par défaut vs `"angular_diameter"` $d_A = d_M / (1+z)$) dans `SlotCache` / plongement 3D.
+  - [x] Exposer un calcul d'âge cosmique $t(z)$ et d'échelle physique par seconde d'arc ($\text{kpc}/\text{arcsec}$) dans `object_info_key`.
 - **Interface (`v3/web/src/ui/index.ts`, `main.ts`)** :
-  - Sélecteur de rayon cosmographique (`Comobile d_C` / `Angulaire d_A`) et filtre non destructif par **tranche de temps de regard en arrière $[t_{L,\min}, t_{L,\max}]$** (affichage visuel ou atténuation des objets hors tranche, sans supprimer d'objets du catalogue).
-  - Courbe espace-temps $(d_C(z), t_L(z))$ dans `DiagnosticsWindow`.
+  - [x] Sélecteur de rayon cosmographique (`Comobile d_C` / `Angulaire d_A`) et filtre non destructif par **tranche de temps de regard en arrière $[t_{L,\min}, t_{L,\max}]$** (atténuation/isolation des objets hors tranche, sans supprimer d'objets du catalogue).
+  - [x] Courbe espace-temps $(d_C(z), t_L(z))$ dans `DiagnosticsWindow`.
 
 ### 2.2 Topologie compacte : tore plat $T^3$ (et extension Poincaré $S^3$) (`uv-core::geometry`, `uv-wasm`, `renderer/`)
 - **Cœur (`geometry.rs`)** :

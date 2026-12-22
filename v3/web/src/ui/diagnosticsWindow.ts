@@ -20,6 +20,7 @@ import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow
 export type DiagnosticCurveKind =
   | "distance"
   | "lookback"
+  | "spacetime"
   | "scale_factor"
   | "integrand"
   | "volume_distortion"
@@ -155,6 +156,7 @@ interface DiagnosticPanelSnapshot {
 const CURVE_DEFS: readonly { kind: DiagnosticCurveKind; labelKey: string; shortLabel: string }[] = [
   { kind: "distance", labelKey: "ui.diagnostics.kind.distance", shortLabel: "d(z)" },
   { kind: "lookback", labelKey: "ui.diagnostics.kind.lookback", shortLabel: "t_L(z)" },
+  { kind: "spacetime", labelKey: "ui.diagnostics.kind.spacetime", shortLabel: "t_L(d_C)" },
   { kind: "scale_factor", labelKey: "ui.diagnostics.kind.scale_factor", shortLabel: "a(t)" },
   { kind: "integrand", labelKey: "ui.diagnostics.kind.integrand", shortLabel: "1/√P(a)" },
   { kind: "volume_distortion", labelKey: "ui.diagnostics.kind.volume_distortion", shortLabel: "dV_B/dV_A" },

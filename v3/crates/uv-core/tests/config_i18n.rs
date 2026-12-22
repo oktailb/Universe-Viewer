@@ -4,9 +4,12 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use uv_core::catalog::{CatalogError, CatalogObject};
-use uv_core::config::{FlrwConfig, NumericsConfig, PhysicalConstants, TiredLightConfig};
+use uv_core::config::{
+    CustomModelConfig, FlrwConfig, NumericsConfig, PhysicalConstants, TiredLightConfig,
+    validate_parameter_specs,
+};
 use uv_core::geometry::MetricSignature;
-use uv_core::model::{CosmologyModel, ModelError, ModelRegistry};
+use uv_core::model::{CosmologyModel, ModelError, ModelRegistry, ParameterSpec};
 use uv_core::models::flrw::{DEFAULT_FLRW_PLANCK18_JSON, FlrwModel};
 use uv_core::models::tired_light::{DEFAULT_TIRED_LIGHT_JSON, TiredLightModel};
 use uv_core::sandbox::SandboxError;
@@ -434,5 +437,115 @@ fn flrw_near_flat_volume_matches_flat_limit_without_cancellation() {
             .comoving_volume_mpc3
             .unwrap();
         assert!(v_higher > v_curved);
+    }
+}
+
+#[test]
+fn config_validation_mutation_hardening() {
+    let base_spec = ParameterSpec {
+        id: "alpha".to_string(),
+        label: "ui.param.alpha".to_string(),
+        symbol: "α".to_string(),
+        unit: None,
+        min: 0.0,
+        max: 10.0,
+        default_value: 2.0,
+        step: 0.1,
+    };
+    assert!(validate_parameter_specs(std::slice::from_ref(&base_spec)).is_ok());
+
+    for mut bad in [
+        base_spec.clone(),
+        base_spec.clone(),
+        base_spec.clone(),
+        base_spec.clone(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match bad.0 {
+            0 => bad.1.min = f64::NAN,
+            1 => bad.1.max = f64::INFINITY,
+            2 => bad.1.default_value = f64::NEG_INFINITY,
+            _ => bad.1.step = f64::NAN,
+        }
+        assert_eq!(
+            validate_parameter_specs(&[bad.1])
+                .unwrap_err()
+                .i18n_key(),
+            "error.config.invalid_bounds"
+        );
+    }
+
+    let make_custom = || CustomModelConfig {
+        id: "custom_test".to_string(),
+        name_key: "model.sandbox.name".to_string(),
+        description_key: "model.sandbox.description".to_string(),
+        signature: "flat".to_string(),
+        curvature_ok0: Some(0.0),
+        curvature_radius_mpc: None,
+        hubble_expr: None,
+        distance_expr: Some("c / H0 * z".to_string()),
+        luminosity_distance_expr: None,
+        angular_diameter_distance_expr: None,
+        lookback_time_expr: None,
+        comoving_volume_expr: None,
+        embed_x_expr: None,
+        embed_y_expr: None,
+        embed_z_expr: None,
+        embed_t_expr: None,
+        constants: None,
+        quadrature: None,
+        small_chi_taylor_threshold: None,
+        parameters: vec![ParameterSpec {
+            id: "H0".to_string(),
+            label: "H0".to_string(),
+            symbol: "H₀".to_string(),
+            unit: None,
+            min: 20.0,
+            max: 120.0,
+            default_value: 70.0,
+            step: 0.5,
+        }],
+    };
+
+    // Flat model accepts exact Some(0.0) ok0 and rejects NaN ok0.
+    let ok_flat = make_custom();
+    assert!(ok_flat.validate().is_ok());
+    assert_eq!(ok_flat.required_default("H0").unwrap(), 70.0);
+    assert_eq!(
+        ok_flat.required_default("missing").unwrap_err().i18n_key(),
+        "error.config.missing_parameter"
+    );
+
+    let mut nan_flat = make_custom();
+    nan_flat.curvature_ok0 = Some(f64::NAN);
+    assert_eq!(
+        nan_flat.validate().unwrap_err().i18n_key(),
+        "error.config.invalid_value"
+    );
+
+    let constants = PhysicalConstants::default_preset().unwrap();
+    assert_eq!(
+        constants.julian_gyr_in_seconds(),
+        constants.julian_year_in_seconds * constants.years_per_gyr
+    );
+    let tl_cfg = TiredLightConfig::from_json(DEFAULT_TIRED_LIGHT_JSON).unwrap();
+    assert!(tl_cfg.required_default("H0").unwrap() > 1.0);
+    assert_eq!(
+        tl_cfg.required_default("missing").unwrap_err().i18n_key(),
+        "error.config.missing_parameter"
+    );
+
+    // Each standalone embed_{y,z,t}_expr satisfies has_any_primary independently.
+    for slot in 0..3 {
+        let mut cfg = make_custom();
+        cfg.distance_expr = None;
+        match slot {
+            0 => cfg.embed_y_expr = Some("d".to_string()),
+            1 => cfg.embed_z_expr = Some("d".to_string()),
+            _ => cfg.embed_t_expr = Some("0".to_string()),
+        }
+        assert!(cfg.validate().is_ok(), "standalone embed slot {slot} should be valid");
     }
 }

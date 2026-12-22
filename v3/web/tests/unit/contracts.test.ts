@@ -77,6 +77,9 @@ describe("Frontend contracts", () => {
         expect(t("ui.export_svg")).not.toBe("ui.export_svg");
         expect(t("ui.export_pdf")).not.toBe("ui.export_pdf");
         expect(t("ui.catalog.export_votable")).not.toBe("ui.catalog.export_votable");
+        expect(t("ui.prefs.title")).not.toBe("ui.prefs.title");
+        expect(t("ui.frame.ra_rad")).not.toBe("ui.frame.ra_rad");
+        expect(t("ui.ruler.angular_sep_rad")).not.toBe("ui.ruler.angular_sep_rad");
         expect(t("model.flrw.name")).not.toBe("model.flrw.name");
         expect(t("model.tired_light.name")).not.toBe("model.tired_light.name");
         expect(t("model.milne.name")).not.toBe("model.milne.name");

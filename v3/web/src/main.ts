@@ -34,6 +34,7 @@ import { SixViewsGridRenderer, type AxisBoxSelection, type HypercubeAxis } from 
 import {
   DEFAULT_ISOTROPIC_PARAMS,
   DomUniverseUiController,
+  type AngleUnit,
   type CatalogObjectInfoDto,
   type ComparisonReportDto,
   type GeodesicMeasurementDto,
@@ -384,6 +385,7 @@ export async function bootstrap(): Promise<void> {
   let isoEnabled = false;
   let activeViewMode: ViewMode = "morph";
   let frameDeg: ObserverFrameDeg = { ...INITIAL_OBSERVER_FRAME_DEG };
+  let activeAngleUnit: AngleUnit = "deg";
   const paramSpecs: Record<ModelSlot, ParameterSpecDto[]> = { A: [], B: [] };
 
   // Dirty flags prevent redundant WASM recomputation when only one slot or the view mode changes.
@@ -1220,6 +1222,17 @@ export async function bootstrap(): Promise<void> {
         renderer.focusTarget(lastSelection.centroid_xyz);
       }
     },
+    onAngleUnitChange: (unit: AngleUnit) => {
+      activeAngleUnit = unit;
+    },
+    onZoomStepChange: (step: number) => {
+      renderer.setZoomStep(step);
+      sixViews.setZoomStep(step);
+    },
+    onDisplayCapChange: (cap: number) => {
+      renderer.setDisplayCap(cap);
+      sixViews.setDisplayCap(cap);
+    },
     onSelectionModeToggle: (enabled: boolean) => {
       sixViews.setSelectMode(enabled);
     },
@@ -1558,13 +1571,17 @@ export async function bootstrap(): Promise<void> {
       .join(" · ");
     const total = session?.object_count() ?? 0;
     const selCount = lastSelection?.selected_count ?? 0;
+    const frameStr =
+      activeAngleUnit === "rad"
+        ? `α=${(frameDeg.raDeg * DEG_TO_RAD).toFixed(3)} rad · δ=${(frameDeg.decDeg * DEG_TO_RAD).toFixed(3)} rad · β=${(frameDeg.betaDeg * DEG_TO_RAD).toFixed(3)} rad`
+        : `α=${frameDeg.raDeg.toFixed(1)}° · δ=${frameDeg.decDeg.toFixed(1)}° · β=${frameDeg.betaDeg.toFixed(1)}°`;
     return {
       title: `${t("ui.app.title")} — ${activeViewMode === "six" ? t("ui.view.mode.six") : t("ui.view.mode.simple")}`,
       modelSummary: abEnabled
         ? `${t("ui.slot.a.label")}: ${readModelLabel("A")} / ${t("ui.slot.b.label")}: ${readModelLabel("B")}`
         : `${t("ui.slot.a.label")}: ${modelLabel}`,
       paramsSummary: params || t("ui.ab.na"),
-      frameSummary: `α=${frameDeg.raDeg.toFixed(1)}° · δ=${frameDeg.decDeg.toFixed(1)}° · β=${frameDeg.betaDeg.toFixed(1)}° · ${projection3dMode}`,
+      frameSummary: `${frameStr} · ${projection3dMode}`,
       objectCountSummary:
         selCount > 0
           ? t("ui.selection.count", { selected: selCount, total })

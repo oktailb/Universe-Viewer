@@ -350,6 +350,8 @@ export class SixViewsGridRenderer {
   private earthProjB: [number, number, number, number] = [0, 0, 0, 0];
   private localizeZoom = false;
   private activeViewIdx: number | null = null;
+  private zoomStep = AXIS_ZOOM_STEP;
+  private displayCap = 0;
   private morph = 0;
   private palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
   private sceneDirty = true;
@@ -574,7 +576,7 @@ export class SixViewsGridRenderer {
             rect.height > 0 ? ((e.clientY - rect.top) / rect.height) * canvas.height : canvas.height / 2;
           const [ax, ay] = VIEW_AXIS_INDICES[i];
           const oldZoom = this.viewZoom[i];
-          const factor = e.deltaY < 0 ? AXIS_ZOOM_STEP : 1 / AXIS_ZOOM_STEP;
+          const factor = e.deltaY < 0 ? this.zoomStep : 1 / this.zoomStep;
           const newZoom = Math.max(MIN_AXIS_ZOOM, Math.min(MAX_AXIS_ZOOM, oldZoom * factor));
           if (newZoom !== oldZoom) {
             const wx = (mx - tf.cx) / tf.scaleX;
@@ -891,6 +893,22 @@ export class SixViewsGridRenderer {
       return;
     }
     this.localizeZoom = enabled;
+    this.render();
+  }
+
+  setZoomStep(step: number): void {
+    if (Number.isFinite(step) && step > 1.005) {
+      this.zoomStep = Math.min(3.0, step);
+    }
+  }
+
+  setDisplayCap(cap: number): void {
+    const next = Math.max(0, Math.round(cap));
+    if (this.displayCap === next) {
+      return;
+    }
+    this.displayCap = next;
+    this.sceneDirty = true;
     this.render();
   }
 
@@ -1426,6 +1444,10 @@ export class SixViewsGridRenderer {
           const scalarCtxA = buildScalarCtx(this.scalarsA, this.boundsA, effAlphaA);
           const scalarCtxB = buildScalarCtx(this.scalarsB, this.boundsB, effAlphaB);
           const activeMask = isolated ? mask : null;
+          const sampleStride =
+            !isolated && this.displayCap > 0 && pointsPerView > this.displayCap
+              ? Math.ceil(pointsPerView / this.displayCap)
+              : 1;
 
           if (alphaA > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
             this.rasterizePoints(
@@ -1449,6 +1471,7 @@ export class SixViewsGridRenderer {
               rgbaA,
               additive,
               scalarCtxA,
+              sampleStride,
             );
           }
           if (alphaB > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
@@ -1473,6 +1496,7 @@ export class SixViewsGridRenderer {
               rgbaB,
               additive,
               scalarCtxB,
+              sampleStride,
             );
           }
 
@@ -1589,6 +1613,7 @@ export class SixViewsGridRenderer {
     blendRgba: [number, number, number, number] | null,
     additive = false,
     scalarCtx?: ScalarRasterContext,
+    sampleStride = 1,
   ): void {
     const blendMode = blendRgba !== null;
     const br = blendRgba ? blendRgba[0] : 0;
@@ -1638,8 +1663,9 @@ export class SixViewsGridRenderer {
       return blendMode ? blendOverExistingU32(dst, br, bg, bb, ba) : solidU32;
     };
 
+    const step = Math.max(1, sampleStride);
     if (pointPx <= 1) {
-      for (let i = 0; i < count; i += 1) {
+      for (let i = 0; i < count; i += step) {
         if (mask && mask[i] !== 1) continue;
         const off = base + i * stride;
         const sx = (cx + buf[off + ax] * scaleX) | 0;
@@ -1652,7 +1678,7 @@ export class SixViewsGridRenderer {
     }
 
     const half = pointPx >> 1;
-    for (let i = 0; i < count; i += 1) {
+    for (let i = 0; i < count; i += step) {
       if (mask && mask[i] !== 1) continue;
       const off = base + i * stride;
       const sx0 = ((cx + buf[off + ax] * scaleX) | 0) - half;

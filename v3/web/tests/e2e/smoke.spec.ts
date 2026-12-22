@@ -686,6 +686,32 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(centerSelBtn).toBeEnabled();
     await centerSelBtn.click();
 
+    // Préférences 5.4 : bascule deg/rad, pas cosmo/angles/zoom et plafond d'affichage.
+    await page.getByTestId("tab-models").click();
+    const omSlider = page.locator("[data-testid='model-params-A'] input[type='range']").nth(1);
+    const initialOmStep = Number(await omSlider.getAttribute("step"));
+
+    await page.getByTestId("tab-view").click();
+    await page.getByTestId("prefs-angle-unit").selectOption("rad");
+    await expect(page.getByTestId("frame-controls")).toContainText("(rad)");
+    await page.getByTestId("prefs-angle-step").fill("2");
+    await page.getByTestId("prefs-angle-step").dispatchEvent("change");
+    await page.getByTestId("prefs-zoom-step").fill("1.35");
+    await page.getByTestId("prefs-zoom-step").dispatchEvent("change");
+    await page.getByTestId("prefs-cosmo-step").selectOption("10");
+
+    await page.getByTestId("tab-models").click();
+    const omSliderStep = await omSlider.getAttribute("step");
+    expect(Number(omSliderStep)).toBeCloseTo(initialOmStep * 10, 6);
+
+    await page.getByTestId("tab-analysis").click();
+    await page.getByTestId("selection-clear-btn").click();
+    await page.getByTestId("tab-view").click();
+    const beforeCap = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    await page.getByTestId("prefs-display-cap").selectOption("5000");
+    const afterCap = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    expect(afterCap).not.toBe(beforeCap);
+
     expect(pageErrors).toEqual([]);
   });
 });

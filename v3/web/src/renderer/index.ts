@@ -228,6 +228,8 @@ export interface CosmographyRenderer {
   setMorphFactor(alpha: number): void;
   setPalette(palette: DisplayPalette): void;
   setAppearance(appearance: RenderAppearance): void;
+  setZoomStep?(step: number): void;
+  setDisplayCap?(cap: number): void;
   capturePngDataUrl(legend?: {
     title: string;
     minLabel: string;
@@ -493,6 +495,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private posB: Float32Array = new Float32Array(0);
   private scalarsA: Float32Array = new Float32Array(0);
   private scalarsB: Float32Array = new Float32Array(0);
+  private renderPosA: Float32Array = new Float32Array(0);
+  private renderPosB: Float32Array = new Float32Array(0);
+  private renderScalarsA: Float32Array = new Float32Array(0);
+  private renderScalarsB: Float32Array = new Float32Array(0);
+  private displayCap = 0;
+  private zoomStep = CAMERA_ZOOM_STEP;
   private scalarSelA: Float32Array = new Float32Array(0);
   private scalarSelB: Float32Array = new Float32Array(0);
   private boundsA: ScalarBounds = computeScalarBounds(new Float32Array(0), "linear", "solid");
@@ -636,7 +644,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   private readonly onWheel = (e: WheelEvent): void => {
     e.preventDefault();
-    const factor = e.deltaY > 0 ? CAMERA_ZOOM_STEP : 1 / CAMERA_ZOOM_STEP;
+    const factor = e.deltaY > 0 ? this.zoomStep : 1 / this.zoomStep;
     this.distance = Math.max(
       MIN_CAMERA_DISTANCE_MPC,
       Math.min(MAX_CAMERA_DISTANCE_MPC, this.distance * factor),
@@ -802,10 +810,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-    this.uploadBuffer(this.bufA, this.posA);
-    this.uploadBuffer(this.bufB, this.posB);
-    this.uploadBuffer(this.bufScalarA, this.scalarsA);
-    this.uploadBuffer(this.bufScalarB, this.scalarsB);
+    this.uploadBuffer(this.bufA, this.renderPosA);
+    this.uploadBuffer(this.bufB, this.renderPosB);
+    this.uploadBuffer(this.bufScalarA, this.renderScalarsA);
+    this.uploadBuffer(this.bufScalarB, this.renderScalarsB);
     this.uploadBuffer(this.bufIso, this.posIso);
     this.rebuildSelectionBuffers();
     this.rebuildRulerBuffers();
@@ -867,10 +875,65 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.uploadBuffer(this.bufScalarSelB, this.scalarSelB);
   }
 
+  private syncDisplaySlot(slot: "A" | "B"): void {
+    const pos = slot === "A" ? this.posA : this.posB;
+    const scalars = slot === "A" ? this.scalarsA : this.scalarsB;
+    const count = Math.floor(pos.length / POSITION_STRIDE);
+    const hasScalars = scalars.length >= count;
+    let outPos = pos;
+    let outScalars = scalars;
+    if (this.displayCap > 0 && count > this.displayCap) {
+      const step = Math.ceil(count / this.displayCap);
+      const outCount = Math.ceil(count / step);
+      outPos = new Float32Array(outCount * POSITION_STRIDE);
+      outScalars = hasScalars ? new Float32Array(outCount) : new Float32Array(0);
+      let w = 0;
+      for (let i = 0; i < count; i += step) {
+        const rp = i * POSITION_STRIDE;
+        const wp = w * POSITION_STRIDE;
+        outPos[wp] = pos[rp];
+        outPos[wp + 1] = pos[rp + 1];
+        outPos[wp + 2] = pos[rp + 2];
+        if (hasScalars) {
+          outScalars[w] = scalars[i];
+        }
+        w += 1;
+      }
+    }
+    if (slot === "A") {
+      this.renderPosA = outPos;
+      this.renderScalarsA = outScalars;
+      this.uploadBuffer(this.bufA, outPos);
+      this.uploadBuffer(this.bufScalarA, outScalars);
+    } else {
+      this.renderPosB = outPos;
+      this.renderScalarsB = outScalars;
+      this.uploadBuffer(this.bufB, outPos);
+      this.uploadBuffer(this.bufScalarB, outScalars);
+    }
+  }
+
+  setZoomStep(step: number): void {
+    if (Number.isFinite(step) && step > 1.005) {
+      this.zoomStep = Math.min(3.0, step);
+    }
+  }
+
+  setDisplayCap(cap: number): void {
+    const next = Math.max(0, Math.round(cap));
+    if (this.displayCap === next) {
+      return;
+    }
+    this.displayCap = next;
+    this.syncDisplaySlot("A");
+    this.syncDisplaySlot("B");
+    this.render();
+  }
+
   setScalarsA(scalars: Float32Array): void {
     this.scalarsA = scalars;
     this.boundsA = computeScalarBounds(scalars, this.appearance.scale, this.appearance.colorBy);
-    this.uploadBuffer(this.bufScalarA, scalars);
+    this.syncDisplaySlot("A");
     this.scalarSelA = extractSelectedScalars(this.scalarsA, this.selectionMask);
     this.uploadBuffer(this.bufScalarSelA, this.scalarSelA);
     this.render();
@@ -879,7 +942,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   setScalarsB(scalars: Float32Array): void {
     this.scalarsB = scalars;
     this.boundsB = computeScalarBounds(scalars, this.appearance.scale, this.appearance.colorBy);
-    this.uploadBuffer(this.bufScalarB, scalars);
+    this.syncDisplaySlot("B");
     this.scalarSelB = extractSelectedScalars(this.scalarsB, this.selectionMask);
     this.uploadBuffer(this.bufScalarSelB, this.scalarSelB);
     this.render();
@@ -899,10 +962,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   setPositionsA(positions: Float32Array): void {
     this.posA = positions;
-    this.uploadBuffer(this.bufA, positions);
+    this.syncDisplaySlot("A");
     if (this.posB.length === 0) {
       this.posB = positions;
-      this.uploadBuffer(this.bufB, positions);
+      this.syncDisplaySlot("B");
     }
     this.rebuildSelectionBuffers();
     this.rebuildRulerBuffers();
@@ -911,7 +974,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   setPositionsB(positions: Float32Array): void {
     this.posB = positions;
-    this.uploadBuffer(this.bufB, positions);
+    this.syncDisplaySlot("B");
     this.rebuildSelectionBuffers();
     this.rebuildRulerBuffers();
     this.render();
@@ -1184,16 +1247,16 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     }
 
     if (!isolated) {
-      const countA = Math.floor(this.posA.length / POSITION_STRIDE);
+      const countA = Math.floor(this.renderPosA.length / POSITION_STRIDE);
       if (alphaA > MIN_VISIBLE_ALPHA && countA > 0 && this.vaoA) {
-        const canScalarA = useScalar && this.scalarsA.length >= countA;
+        const canScalarA = useScalar && this.renderScalarsA.length >= countA;
         bindCloudAttribs(this.vaoA, canScalarA, this.boundsA, this.colorA, baseAlpha * alphaA);
         gl.drawArrays(gl.POINTS, 0, countA);
       }
 
-      const countB = Math.floor(this.posB.length / POSITION_STRIDE);
+      const countB = Math.floor(this.renderPosB.length / POSITION_STRIDE);
       if (alphaB > MIN_VISIBLE_ALPHA && countB > 0 && this.vaoB) {
-        const canScalarB = useScalar && this.scalarsB.length >= countB;
+        const canScalarB = useScalar && this.renderScalarsB.length >= countB;
         bindCloudAttribs(this.vaoB, canScalarB, this.boundsB, this.colorB, baseAlpha * alphaB);
         gl.drawArrays(gl.POINTS, 0, countB);
       }
@@ -1361,8 +1424,22 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       ctx.globalCompositeOperation = "lighter";
     }
     if (!isolated) {
-      plot(this.posA, this.colorA, baseAlpha * alphaA, pointPx, this.scalarsA, this.boundsA);
-      plot(this.posB, this.colorB, baseAlpha * alphaB, pointPx, this.scalarsB, this.boundsB);
+      plot(
+        this.renderPosA,
+        this.colorA,
+        baseAlpha * alphaA,
+        pointPx,
+        this.renderScalarsA,
+        this.boundsA,
+      );
+      plot(
+        this.renderPosB,
+        this.colorB,
+        baseAlpha * alphaB,
+        pointPx,
+        this.renderScalarsB,
+        this.boundsB,
+      );
     } else {
       if (alphaA > MIN_VISIBLE_ALPHA) {
         plot(

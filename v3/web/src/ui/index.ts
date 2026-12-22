@@ -14,6 +14,7 @@ import {
 
 export type ModelSlot = "A" | "B";
 export type ControlsTabId = "models" | "view" | "analysis";
+export type AngleUnit = "deg" | "rad";
 
 export interface IsotropicConeParams {
   enabled: boolean;
@@ -120,6 +121,9 @@ export interface UiCallbacks {
   onCenterOrigin?: () => void;
   onCenterEarth?: () => void;
   onCenterSelectionCamera?: () => void;
+  onAngleUnitChange?: (unit: AngleUnit) => void;
+  onZoomStepChange?: (step: number) => void;
+  onDisplayCapChange?: (cap: number) => void;
   onSelectionModeToggle: (enabled: boolean) => void;
   onSelectionIsolateChange: (isolated: boolean) => void;
   onSelectionCenter: () => void;
@@ -196,6 +200,9 @@ const MIN_DEC_DEG = -90;
 const MAX_DEC_DEG = 90;
 const ANGLE_STEP_DEG = 0.5;
 const ANGLE_DECIMALS = 1;
+const RAD_DECIMALS = 3;
+const DEG_TO_RAD = Math.PI / 180;
+const DEFAULT_WHEEL_ZOOM_STEP = 1.15;
 
 function wrapDeg360(deg: number): number {
   const w = deg % FULL_CIRCLE_DEG;
@@ -255,23 +262,36 @@ export class DomUniverseUiController implements UniverseUiController {
   private readonly omegaPlane = new OmegaPlaneWidget();
   private readonly paramControls: Record<
     ModelSlot,
-    Map<string, { slider: HTMLInputElement; numberInput: HTMLInputElement }>
+    Map<string, { slider: HTMLInputElement; numberInput: HTMLInputElement; baseStep: number }>
   > = {
     A: new Map(),
     B: new Map(),
   };
   private frame: ObserverFrameDeg = { raDeg: 0, decDeg: 0, betaDeg: 0 };
+  private angleUnit: AngleUnit = "deg";
+  private cosmoStepFactor = 1;
+  private angleStepDeg = ANGLE_STEP_DEG;
+  private zoomStep = DEFAULT_WHEEL_ZOOM_STEP;
+  private displayCap = 0;
   private isoParams: IsotropicConeParams = { ...DEFAULT_ISOTROPIC_PARAMS };
   private isoCheckboxEl: HTMLInputElement | null = null;
   private isoParamsEl: HTMLElement | null = null;
   private readonly isoInputs = new Map<keyof Omit<IsotropicConeParams, "enabled">, HTMLInputElement>();
   private locks: ObserverLocks = { ra: false, dec: false, beta: false };
-  private raInput: HTMLInputElement | null = null;
-  private decInput: HTMLInputElement | null = null;
-  private betaInput: HTMLInputElement | null = null;
-  private raValEl: HTMLElement | null = null;
-  private decValEl: HTMLElement | null = null;
-  private betaValEl: HTMLElement | null = null;
+  private readonly frameCtrls: Partial<
+    Record<
+      keyof ObserverLocks,
+      {
+        input: HTMLInputElement;
+        valEl: HTMLElement;
+        labelEl: HTMLElement;
+        minDeg: number;
+        maxDeg: number;
+        degKey: string;
+        radKey: string;
+      }
+    >
+  > = {};
 
   constructor(callbacks: UiCallbacks) {
     this.callbacks = callbacks;
@@ -630,6 +650,7 @@ export class DomUniverseUiController implements UniverseUiController {
     );
 
     const frameGroup = this.createFrameSection();
+    const prefsGroup = this.createPreferencesSection();
     const selectionGroup = this.createSelectionSection();
     const rulerGroup = this.createRulerSection();
     const slotAGroup = this.createSlotSection("A", "ui.slot.a.label");
@@ -642,7 +663,7 @@ export class DomUniverseUiController implements UniverseUiController {
     this.slotBSection = slotBGroup.section;
 
     modelsPanel.append(abGroup, slotAGroup.section, slotBGroup.section);
-    viewPanel.append(viewGroup, frameGroup);
+    viewPanel.append(viewGroup, frameGroup, prefsGroup);
     analysisPanel.append(selectionGroup, rulerGroup);
 
     this.setActiveTab("models");
@@ -803,13 +824,14 @@ export class DomUniverseUiController implements UniverseUiController {
         first.magnitude !== null && first.magnitude !== undefined
           ? first.magnitude.toFixed(2)
           : t("ui.ab.na");
+      const inRad = this.angleUnit === "rad";
       el.replaceChildren(
         makeLine(
-          t("ui.ruler.first_selected", {
+          t(inRad ? "ui.ruler.first_selected_rad" : "ui.ruler.first_selected", {
             index: first.index + 1,
             id: formatId(first),
-            ra: first.ra_deg.toFixed(2),
-            dec: first.dec_deg.toFixed(2),
+            ra: inRad ? (first.ra_deg * DEG_TO_RAD).toFixed(4) : first.ra_deg.toFixed(2),
+            dec: inRad ? (first.dec_deg * DEG_TO_RAD).toFixed(4) : first.dec_deg.toFixed(2),
             z: first.redshift.toFixed(3),
             mag: magStr,
           }),
@@ -818,6 +840,7 @@ export class DomUniverseUiController implements UniverseUiController {
       return;
     }
     if (measurement) {
+      const inRad = this.angleUnit === "rad";
       const lines = [
         makeLine(
           t("ui.ruler.summary_header", {
@@ -830,7 +853,11 @@ export class DomUniverseUiController implements UniverseUiController {
           }),
         ),
         makeLine(
-          t("ui.ruler.angular_sep", { deg: measurement.angular_separation_deg.toFixed(3) }),
+          inRad
+            ? t("ui.ruler.angular_sep_rad", {
+                rad: (measurement.angular_separation_deg * DEG_TO_RAD).toFixed(4),
+              })
+            : t("ui.ruler.angular_sep", { deg: measurement.angular_separation_deg.toFixed(3) }),
         ),
         makeLine(t("ui.ruler.distance_a", { mpc: measurement.distance_a_mpc.toFixed(2) })),
       ];
@@ -906,12 +933,43 @@ export class DomUniverseUiController implements UniverseUiController {
       decDeg: clampDecDeg(frame.decDeg),
       betaDeg: wrapDeg360(frame.betaDeg),
     };
-    if (this.raInput) this.raInput.value = String(this.frame.raDeg);
-    if (this.raValEl) this.raValEl.textContent = this.frame.raDeg.toFixed(ANGLE_DECIMALS);
-    if (this.decInput) this.decInput.value = String(this.frame.decDeg);
-    if (this.decValEl) this.decValEl.textContent = this.frame.decDeg.toFixed(ANGLE_DECIMALS);
-    if (this.betaInput) this.betaInput.value = String(this.frame.betaDeg);
-    if (this.betaValEl) this.betaValEl.textContent = this.frame.betaDeg.toFixed(ANGLE_DECIMALS);
+    this.syncAllFrameAxes();
+  }
+
+  private getFrameAxisDeg(axis: keyof ObserverLocks): number {
+    if (axis === "ra") return this.frame.raDeg;
+    if (axis === "dec") return this.frame.decDeg;
+    return this.frame.betaDeg;
+  }
+
+  private syncFrameAxis(axis: keyof ObserverLocks): void {
+    const ctrl = this.frameCtrls[axis];
+    if (!ctrl) {
+      return;
+    }
+    const factor = this.angleUnit === "rad" ? DEG_TO_RAD : 1;
+    const decimals = this.angleUnit === "rad" ? RAD_DECIMALS : ANGLE_DECIMALS;
+    const valDeg = this.getFrameAxisDeg(axis);
+    ctrl.labelEl.textContent = t(this.angleUnit === "rad" ? ctrl.radKey : ctrl.degKey);
+    ctrl.input.min = String(ctrl.minDeg * factor);
+    ctrl.input.max = String(ctrl.maxDeg * factor);
+    ctrl.input.step = String(this.angleStepDeg * factor);
+    ctrl.input.value = String(valDeg * factor);
+    ctrl.valEl.textContent = (valDeg * factor).toFixed(decimals);
+  }
+
+  private syncAllFrameAxes(): void {
+    this.syncFrameAxis("ra");
+    this.syncFrameAxis("dec");
+    this.syncFrameAxis("beta");
+  }
+
+  private syncCosmoSliderSteps(): void {
+    for (const slot of ["A", "B"] as const) {
+      for (const ctrl of this.paramControls[slot].values()) {
+        ctrl.slider.step = String(ctrl.baseStep * this.cosmoStepFactor);
+      }
+    }
   }
 
   setViewState(
@@ -1001,31 +1059,25 @@ export class DomUniverseUiController implements UniverseUiController {
 
     const buildAxis = (
       axis: keyof ObserverLocks,
-      labelKey: string,
-      min: number,
-      max: number,
-      initial: number,
-    ): { input: HTMLInputElement; valEl: HTMLElement } => {
+      degKey: string,
+      radKey: string,
+      minDeg: number,
+      maxDeg: number,
+    ): void => {
       const row = document.createElement("div");
       row.className = "param-row";
 
       const header = document.createElement("div");
       header.className = "param-header";
-      const name = document.createElement("span");
-      this.bindText(name, labelKey);
+      const labelEl = document.createElement("span");
       const valEl = document.createElement("span");
       valEl.className = "param-value";
-      valEl.textContent = initial.toFixed(ANGLE_DECIMALS);
-      header.append(name, valEl);
+      header.append(labelEl, valEl);
 
       const controls = document.createElement("div");
       controls.className = "axis-row";
       const input = document.createElement("input");
       input.type = "range";
-      input.min = String(min);
-      input.max = String(max);
-      input.step = String(ANGLE_STEP_DEG);
-      input.value = String(initial);
       input.dataset.testid = `frame-slider-${axis}`;
 
       const lockLabel = document.createElement("label");
@@ -1033,6 +1085,7 @@ export class DomUniverseUiController implements UniverseUiController {
       lockLabel.title = t("ui.frame.lock");
       this.i18nUpdaters.push(() => {
         lockLabel.title = t("ui.frame.lock");
+        this.syncFrameAxis(axis);
       });
       const lockBox = document.createElement("input");
       lockBox.type = "checkbox";
@@ -1049,33 +1102,202 @@ export class DomUniverseUiController implements UniverseUiController {
         if (this.locks[axis]) {
           return;
         }
-        const val = Number(input.value);
-        if (axis === "ra") this.frame.raDeg = val;
-        if (axis === "dec") this.frame.decDeg = val;
-        if (axis === "beta") this.frame.betaDeg = val;
-        valEl.textContent = val.toFixed(ANGLE_DECIMALS);
+        const factor = this.angleUnit === "rad" ? DEG_TO_RAD : 1;
+        const raw = Number(input.value);
+        const deg = raw / factor;
+        if (axis === "ra") this.frame.raDeg = deg;
+        if (axis === "dec") this.frame.decDeg = deg;
+        if (axis === "beta") this.frame.betaDeg = deg;
+        const decimals = this.angleUnit === "rad" ? RAD_DECIMALS : ANGLE_DECIMALS;
+        valEl.textContent = raw.toFixed(decimals);
         this.callbacks.onFrameChange({ ...this.frame });
       });
+
+      this.frameCtrls[axis] = { input, valEl, labelEl, minDeg, maxDeg, degKey, radKey };
+      this.syncFrameAxis(axis);
 
       controls.append(input, lockLabel);
       row.append(header, controls);
       section.append(row);
-      return { input, valEl };
     };
 
-    const ra = buildAxis("ra", "ui.frame.ra", 0, FULL_CIRCLE_DEG, this.frame.raDeg);
-    const dec = buildAxis("dec", "ui.frame.dec", MIN_DEC_DEG, MAX_DEC_DEG, this.frame.decDeg);
-    const beta = buildAxis("beta", "ui.frame.beta", 0, FULL_CIRCLE_DEG, this.frame.betaDeg);
-    this.raInput = ra.input;
-    this.raValEl = ra.valEl;
-    this.decInput = dec.input;
-    this.decValEl = dec.valEl;
-    this.betaInput = beta.input;
-    this.betaValEl = beta.valEl;
+    buildAxis("ra", "ui.frame.ra", "ui.frame.ra_rad", 0, FULL_CIRCLE_DEG);
+    buildAxis("dec", "ui.frame.dec", "ui.frame.dec_rad", MIN_DEC_DEG, MAX_DEC_DEG);
+    buildAxis("beta", "ui.frame.beta", "ui.frame.beta_rad", 0, FULL_CIRCLE_DEG);
 
     const hint = document.createElement("p");
     this.bindText(hint, "ui.frame.drag_hint");
     section.append(hint);
+    return section;
+  }
+
+  private createPreferencesSection(): HTMLElement {
+    const section = document.createElement("section");
+    section.className = "panel-group";
+    section.dataset.testid = "prefs-controls";
+
+    const title = document.createElement("label");
+    this.bindText(title, "ui.prefs.title");
+
+    const grid = document.createElement("div");
+    grid.className = "iso-params";
+
+    const addSelectField = (
+      labelKey: string,
+      testId: string,
+      options: readonly { value: string; label?: string; labelKey?: string }[],
+      selected: string,
+      onChange: (value: string) => void,
+    ): HTMLSelectElement => {
+      const wrap = document.createElement("label");
+      wrap.className = "iso-field";
+      const span = document.createElement("span");
+      this.bindText(span, labelKey);
+      const select = document.createElement("select");
+      select.dataset.testid = testId;
+      for (const optSpec of options) {
+        const opt = document.createElement("option");
+        opt.value = optSpec.value;
+        if (optSpec.labelKey) {
+          this.bindText(opt, optSpec.labelKey);
+        } else {
+          opt.textContent = optSpec.label ?? optSpec.value;
+        }
+        opt.selected = optSpec.value === selected;
+        select.append(opt);
+      }
+      select.addEventListener("change", () => onChange(select.value));
+      wrap.append(span, select);
+      grid.append(wrap);
+      return select;
+    };
+
+    const addNumberField = (
+      labelKey: string,
+      testId: string,
+      min: number,
+      max: number,
+      step: number,
+      initial: number,
+      onChange: (val: number) => void,
+    ): HTMLInputElement => {
+      const wrap = document.createElement("label");
+      wrap.className = "iso-field";
+      const span = document.createElement("span");
+      this.bindText(span, labelKey);
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      input.value = String(initial);
+      input.dataset.testid = testId;
+      const commit = (): void => {
+        const raw = Number(input.value);
+        if (!Number.isFinite(raw)) {
+          return;
+        }
+        const clamped = Math.max(min, Math.min(max, raw));
+        input.value = String(clamped);
+        onChange(clamped);
+      };
+      input.addEventListener("change", commit);
+      input.addEventListener("input", () => {
+        const raw = Number(input.value);
+        if (Number.isFinite(raw) && raw >= min && raw <= max) {
+          onChange(raw);
+        }
+      });
+      wrap.append(span, input);
+      grid.append(wrap);
+      return input;
+    };
+
+    addSelectField(
+      "ui.prefs.angle_unit",
+      "prefs-angle-unit",
+      [
+        { value: "deg", labelKey: "ui.prefs.angle_deg" },
+        { value: "rad", labelKey: "ui.prefs.angle_rad" },
+      ],
+      this.angleUnit,
+      (val) => {
+        this.angleUnit = val === "rad" ? "rad" : "deg";
+        this.syncAllFrameAxes();
+        this.setRulerState(this.lastRulerFirst, this.lastRulerMeasurement);
+        this.callbacks.onAngleUnitChange?.(this.angleUnit);
+      },
+    );
+
+    addSelectField(
+      "ui.prefs.cosmo_step",
+      "prefs-cosmo-step",
+      [
+        { value: "0.1", label: "×0.1" },
+        { value: "0.25", label: "×0.25" },
+        { value: "1", label: "×1" },
+        { value: "2", label: "×2" },
+        { value: "5", label: "×5" },
+        { value: "10", label: "×10" },
+      ],
+      String(this.cosmoStepFactor),
+      (val) => {
+        const parsed = Number(val);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          this.cosmoStepFactor = parsed;
+          this.syncCosmoSliderSteps();
+        }
+      },
+    );
+
+    addNumberField(
+      "ui.prefs.angle_step",
+      "prefs-angle-step",
+      0.05,
+      45,
+      0.05,
+      this.angleStepDeg,
+      (val) => {
+        this.angleStepDeg = val;
+        this.syncAllFrameAxes();
+      },
+    );
+
+    addNumberField(
+      "ui.prefs.zoom_step",
+      "prefs-zoom-step",
+      1.02,
+      2.5,
+      0.02,
+      this.zoomStep,
+      (val) => {
+        this.zoomStep = val;
+        this.callbacks.onZoomStepChange?.(val);
+      },
+    );
+
+    addSelectField(
+      "ui.prefs.display_cap",
+      "prefs-display-cap",
+      [
+        { value: "0", labelKey: "ui.prefs.display_cap_all" },
+        { value: "5000", label: "5 000" },
+        { value: "25000", label: "25 000" },
+        { value: "50000", label: "50 000" },
+        { value: "100000", label: "100 000" },
+        { value: "200000", label: "200 000" },
+      ],
+      String(this.displayCap),
+      (val) => {
+        const parsed = Math.max(0, Math.round(Number(val)));
+        if (Number.isFinite(parsed)) {
+          this.displayCap = parsed;
+          this.callbacks.onDisplayCapChange?.(parsed);
+        }
+      },
+    );
+
+    section.append(title, grid);
     return section;
   }
 
@@ -1105,20 +1327,17 @@ export class DomUniverseUiController implements UniverseUiController {
     let changed = false;
     if (!this.locks.ra && effRa !== 0) {
       this.frame.raDeg = wrapDeg360(this.frame.raDeg + effRa);
-      if (this.raInput) this.raInput.value = String(this.frame.raDeg);
-      if (this.raValEl) this.raValEl.textContent = this.frame.raDeg.toFixed(ANGLE_DECIMALS);
+      this.syncFrameAxis("ra");
       changed = true;
     }
     if (!this.locks.dec && effDec !== 0) {
       this.frame.decDeg = clampDecDeg(this.frame.decDeg + effDec);
-      if (this.decInput) this.decInput.value = String(this.frame.decDeg);
-      if (this.decValEl) this.decValEl.textContent = this.frame.decDeg.toFixed(ANGLE_DECIMALS);
+      this.syncFrameAxis("dec");
       changed = true;
     }
     if (!this.locks.beta && effBeta !== 0) {
       this.frame.betaDeg = wrapDeg360(this.frame.betaDeg + effBeta);
-      if (this.betaInput) this.betaInput.value = String(this.frame.betaDeg);
-      if (this.betaValEl) this.betaValEl.textContent = this.frame.betaDeg.toFixed(ANGLE_DECIMALS);
+      this.syncFrameAxis("beta");
       changed = true;
     }
     if (changed) {
@@ -1222,7 +1441,7 @@ export class DomUniverseUiController implements UniverseUiController {
       slider.type = "range";
       slider.min = String(spec.min);
       slider.max = String(spec.max);
-      slider.step = String(spec.step);
+      slider.step = String(spec.step * this.cosmoStepFactor);
       slider.value = String(spec.default_value);
 
       const numberInput = document.createElement("input");
@@ -1250,7 +1469,7 @@ export class DomUniverseUiController implements UniverseUiController {
       inputRow.append(slider, numberInput);
       row.append(header, inputRow);
       container.append(row);
-      this.paramControls[slot].set(spec.id, { slider, numberInput });
+      this.paramControls[slot].set(spec.id, { slider, numberInput, baseStep: spec.step });
     }
   }
 

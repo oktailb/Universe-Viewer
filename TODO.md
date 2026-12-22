@@ -75,7 +75,7 @@ Points identifiés lors de l'audit de V0 (`doc/index.txt`), V1 (`UniverseViewer 
   - Ajouter un export **SVG vectoriel** (et impression/export PDF propre) des projections 6 vues et des graphes diagnostiques incluant un cartouche de métadonnées (modèle, constantes cosmologiques, $(\alpha, \delta, \beta)$, nombre d'objets, inspiré de `write_ps_quasar.c`).
   - Ajouter un bouton d'export **VOTable XML** standard IVOA en complément de `.csv.gz` (catalogue complet ou sélection hypercube uniquement).
 
-- [ ] **Préférences de pas d'incrément, limite d'affichage et bascule degrés/radians** (`v3/web/src/ui/index.ts`, `v3/web/src/renderer/index.ts`, `v3/web/src/main.ts`, `v3/config/i18n/*.json`)
+- [x] **Préférences de pas d'incrément, limite d'affichage et bascule degrés/radians** (`v3/web/src/ui/index.ts`, `v3/web/src/renderer/index.ts`, `v3/web/src/main.ts`, `v3/config/i18n/*.json`)
   - Exposer un réglage du **pas d'incrément** (*Move steps*) pour les paramètres cosmologiques, les angles $(\alpha, \delta, \beta)$ et le facteur de zoom molette.
   - Ajouter une option optionnelle de **plafond d'objets affichés / sous-échantillonnage rapide** lors de l'exploration interactive de très gros catalogues (> 200k objets).
   - Ajouter une bascule **degrés / radians** pour l'affichage et la saisie de $(\alpha, \delta, \beta)$ et du résumé règle géodésique.

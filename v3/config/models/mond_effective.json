@@ -1,0 +1,39 @@
+{
+  "id": "mond_effective",
+  "name_key": "model.mond_effective.name",
+  "description_key": "model.mond_effective.description",
+  "signature": "flat",
+  "hubble_expr": "let y = (Ob0 * (1 + z)^3 + (1 - Ob0)) / (1 + mu_mond); sqrt(0.5 * (y + sqrt(y * y + 4 * mu_mond * y)))",
+  "parameters": [
+    {
+      "id": "H0",
+      "label": "param.h0.label",
+      "symbol": "H₀",
+      "unit": "unit.km_s_mpc",
+      "default_value": 70.0,
+      "min": 10.0,
+      "max": 200.0,
+      "step": 0.1
+    },
+    {
+      "id": "Ob0",
+      "label": "param.ob0.label",
+      "symbol": "Ω_b",
+      "unit": null,
+      "default_value": 0.049,
+      "min": 0.01,
+      "max": 1.0,
+      "step": 0.005
+    },
+    {
+      "id": "mu_mond",
+      "label": "param.mu_mond.label",
+      "symbol": "μ_M",
+      "unit": null,
+      "default_value": 0.65,
+      "min": 0.0,
+      "max": 3.0,
+      "step": 0.05
+    }
+  ]
+}

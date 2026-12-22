@@ -48,6 +48,9 @@ fn session_loads_catalog_and_computes_ab_positions_and_report() {
             "siv",
             "cosmography",
             "janus",
+            "vsl",
+            "bounce_torsion",
+            "mond_effective",
         ]
     );
     let models_info = session.list_models_info();
@@ -70,6 +73,9 @@ fn session_loads_catalog_and_computes_ab_positions_and_report() {
             ("siv", "model.siv.name"),
             ("cosmography", "model.cosmography.name"),
             ("janus", "model.janus.name"),
+            ("vsl", "model.vsl.name"),
+            ("bounce_torsion", "model.bounce_torsion.name"),
+            ("mond_effective", "model.mond_effective.name"),
         ]
     );
     assert_eq!(session.slot_model_id("A").unwrap(), "flrw_lcdm");

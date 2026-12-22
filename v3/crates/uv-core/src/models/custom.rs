@@ -60,6 +60,14 @@ pub const DEFAULT_COSMOGRAPHY_JSON: &str =
     include_str!("../../../../config/models/cosmography.json");
 /// Embedded Janus bimetric alternative preset loaded from `v3/config/models/janus.json`.
 pub const DEFAULT_JANUS_JSON: &str = include_str!("../../../../config/models/janus.json");
+/// Embedded Variable Speed of Light (VSL) preset loaded from `v3/config/models/vsl.json`.
+pub const DEFAULT_VSL_JSON: &str = include_str!("../../../../config/models/vsl.json");
+/// Embedded non-singular spin-torsion bounce preset loaded from `v3/config/models/bounce_torsion.json`.
+pub const DEFAULT_BOUNCE_TORSION_JSON: &str =
+    include_str!("../../../../config/models/bounce_torsion.json");
+/// Embedded effective MOND cosmology preset loaded from `v3/config/models/mond_effective.json`.
+pub const DEFAULT_MOND_EFFECTIVE_JSON: &str =
+    include_str!("../../../../config/models/mond_effective.json");
 
 /// Default identifier assigned when building a model directly via [`CustomEquationModel::from_program`].
 pub const SANDBOX_MODEL_ID: &str = "sandbox_custom";
@@ -269,6 +277,21 @@ impl CustomEquationModel {
     /// Instantiates the alternative bimetric Janus preset (D'Agostini & Petit 2018).
     pub fn janus() -> Self {
         Self::load_embedded_preset(DEFAULT_JANUS_JSON, "janus.json")
+    }
+
+    /// Instantiates the Variable Speed of Light $c(z) = c_0 (1+z)^{\alpha_c}$ preset.
+    pub fn vsl() -> Self {
+        Self::load_embedded_preset(DEFAULT_VSL_JSON, "vsl.json")
+    }
+
+    /// Instantiates the non-singular torsion bounce cosmology preset.
+    pub fn bounce_torsion() -> Self {
+        Self::load_embedded_preset(DEFAULT_BOUNCE_TORSION_JSON, "bounce_torsion.json")
+    }
+
+    /// Instantiates the effective MOND cosmological interpolation preset.
+    pub fn mond_effective() -> Self {
+        Self::load_embedded_preset(DEFAULT_MOND_EFFECTIVE_JSON, "mond_effective.json")
     }
 
     /// Returns the compiled equation program backing this model.

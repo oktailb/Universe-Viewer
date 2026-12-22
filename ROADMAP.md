@@ -44,6 +44,6 @@ Axes cosmographiques et géométriques fidèles à l'esprit historique CPT Marse
 
 ## 4. Priorité 3 — Compléments cosmologiques & mise à l'échelle
 
-- [ ] **Presets alternatifs complémentaires (`v3/config/models/`)** : modèles prêts à l'emploi pour constantes variables (VSL $c(z)$), cosmologie à rebond / torsion (type Poplawski) et paramétrisation MOND effective (déjà prototypables dès aujourd'hui dans le Sandbox).
+- [x] **Presets alternatifs complémentaires (`v3/config/models/`)** : modèles prêts à l'emploi pour constantes variables (VSL $c(z)$), cosmologie à rebond / torsion (type Poplawski) et paramétrisation MOND effective (`vsl.json`, `bounce_torsion.json`, `mond_effective.json`).
 - [ ] **Export JSON d'une sélection hypercube 4D** (en complément des exports CSV et VOTable déjà actifs).
 - [ ] **Web Worker pour très gros catalogues ($> 10^6$ objets)** : déport asynchrone de l'intégration/tabulation et du plongement 4D hors du thread principal.

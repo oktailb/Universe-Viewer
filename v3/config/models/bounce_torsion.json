@@ -1,0 +1,39 @@
+{
+  "id": "bounce_torsion",
+  "name_key": "model.bounce_torsion.name",
+  "description_key": "model.bounce_torsion.description",
+  "signature": "flat",
+  "hubble_expr": "sqrt(Om0 * (1 + z)^3 + (1 - Om0 + Otor0) - Otor0 * (1 + z)^6)",
+  "parameters": [
+    {
+      "id": "H0",
+      "label": "param.h0.label",
+      "symbol": "H₀",
+      "unit": "unit.km_s_mpc",
+      "default_value": 67.66,
+      "min": 10.0,
+      "max": 200.0,
+      "step": 0.1
+    },
+    {
+      "id": "Om0",
+      "label": "param.om0.label",
+      "symbol": "Ω_m",
+      "unit": null,
+      "default_value": 0.31,
+      "min": 0.05,
+      "max": 2.0,
+      "step": 0.01
+    },
+    {
+      "id": "Otor0",
+      "label": "param.otor0.label",
+      "symbol": "Ω_tor",
+      "unit": null,
+      "default_value": 0.002,
+      "min": 0.0,
+      "max": 0.2,
+      "step": 0.0005
+    }
+  ]
+}

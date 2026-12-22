@@ -277,6 +277,9 @@ impl ModelRegistry {
         registry.register(Box::new(CustomEquationModel::siv()));
         registry.register(Box::new(CustomEquationModel::cosmography()));
         registry.register(Box::new(CustomEquationModel::janus()));
+        registry.register(Box::new(CustomEquationModel::vsl()));
+        registry.register(Box::new(CustomEquationModel::bounce_torsion()));
+        registry.register(Box::new(CustomEquationModel::mond_effective()));
         registry
     }
 

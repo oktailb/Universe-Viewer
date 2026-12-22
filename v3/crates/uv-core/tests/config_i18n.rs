@@ -81,6 +81,9 @@ fn model_registry_registers_replaces_and_retrieves_models() {
             "siv",
             "cosmography",
             "janus",
+            "vsl",
+            "bounce_torsion",
+            "mond_effective",
         ]
     );
     for id in registry.list_ids() {
@@ -117,6 +120,9 @@ fn model_registry_registers_replaces_and_retrieves_models() {
             "siv",
             "cosmography",
             "janus",
+            "vsl",
+            "bounce_torsion",
+            "mond_effective",
         ]
     );
     for id in registry.list_ids() {

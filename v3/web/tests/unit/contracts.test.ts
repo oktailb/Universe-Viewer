@@ -102,6 +102,9 @@ describe("Frontend contracts", () => {
         expect(t("model.cosmography.name")).not.toBe("model.cosmography.name");
         expect(t("model.de_sitter.name")).not.toBe("model.de_sitter.name");
         expect(t("model.radiation.name")).not.toBe("model.radiation.name");
+        expect(t("model.vsl.name")).not.toBe("model.vsl.name");
+        expect(t("model.bounce_torsion.name")).not.toBe("model.bounce_torsion.name");
+        expect(t("model.mond_effective.name")).not.toBe("model.mond_effective.name");
         expect(t("ui.view.earth_marker")).not.toBe("ui.view.earth_marker");
         expect(t("ui.view.localize_zoom")).not.toBe("ui.view.localize_zoom");
         expect(t("ui.view.center_earth")).not.toBe("ui.view.center_earth");

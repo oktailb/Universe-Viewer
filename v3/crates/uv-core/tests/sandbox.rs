@@ -1317,7 +1317,53 @@ fn extended_builtin_presets_match_analytical_identities_and_export_templates() {
         "error.model.invalid_domain"
     );
 
-    // 7. Template roundtrip on default registry preserves distances (including FLRW & TiredLight).
+    // 7. VSL, Bounce Torsion & Effective MOND presets: E(0) == 1, GR limits & bounce domain boundary.
+    let mut vsl = CustomEquationModel::vsl();
+    assert_rel_close(
+        vsl.dimensionless_hubble_at(0.0).unwrap().unwrap(),
+        1.0,
+        ANALYTICAL_REL_TOL,
+        "VSL E(0) == 1",
+    );
+    vsl.set_parameter("alpha_vsl", 0.0).unwrap();
+    let e_vsl_flat = vsl.dimensionless_hubble_at(TEST_Z).unwrap().unwrap();
+    assert_rel_close(
+        e_vsl_flat,
+        (0.30 * (1.0 + TEST_Z).powi(3) + 0.70).sqrt(),
+        ANALYTICAL_REL_TOL,
+        "VSL alpha=0 == flat LCDM",
+    );
+
+    let bounce = CustomEquationModel::bounce_torsion();
+    assert_rel_close(
+        bounce.dimensionless_hubble_at(0.0).unwrap().unwrap(),
+        1.0,
+        ANALYTICAL_REL_TOL,
+        "Bounce E(0) == 1",
+    );
+    assert!(bounce.comoving_distance_at(2.0).unwrap().unwrap() > 0.0);
+    // Past z_bounce ~ (0.31 / 0.002)^(1/3) - 1 ~ 4.37, discriminant becomes negative -> InvalidDomain.
+    assert_eq!(
+        bounce.comoving_distance_at(5.5).unwrap_err().i18n_key(),
+        "error.model.invalid_domain"
+    );
+
+    let mut mond = CustomEquationModel::mond_effective();
+    assert_rel_close(
+        mond.dimensionless_hubble_at(0.0).unwrap().unwrap(),
+        1.0,
+        ANALYTICAL_REL_TOL,
+        "MOND E(0) == 1",
+    );
+    mond.set_parameter("mu_mond", 0.0).unwrap();
+    assert_rel_close(
+        mond.dimensionless_hubble_at(TEST_Z).unwrap().unwrap(),
+        (0.049 * (1.0 + TEST_Z).powi(3) + 0.951).sqrt(),
+        ANALYTICAL_REL_TOL,
+        "MOND mu=0 == baryon LCDM",
+    );
+
+    // 8. Template roundtrip on default registry preserves distances (including FLRW & TiredLight).
     let reg = uv_core::model::ModelRegistry::with_default_models();
     for id in reg.list_ids() {
         let m = reg.get(id).unwrap();

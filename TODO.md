@@ -42,10 +42,10 @@ Ce document détaille uniquement le travail d'ingénierie à réaliser par ordre
 
 ## 3. Priorité 3 — Presets alternatifs, export sélection JSON & Web Worker
 
-- [ ] **Presets externes (`v3/config/models/`)** :
-  - `vsl.json` : vitesse de la lumière variable $c(z)$ paramétrée via expression Sandbox validée.
-  - `bounce_torsion.json` : cosmologie à rebond analytique non singulière (ex. terme $-\Omega_{\mathrm{tor}}(1+z)^6$) testant aussi les bornes de domaine.
-  - `mond_effective.json` : paramétrisation effective de gravité modifiée à grand redshift.
+- [x] **Presets externes (`v3/config/models/`)** :
+  - [x] `vsl.json` : vitesse de la lumière variable $c(z)$ paramétrée via expression Sandbox validée.
+  - [x] `bounce_torsion.json` : cosmologie à rebond analytique non singulière (ex. terme $-\Omega_{\mathrm{tor}}(1+z)^6$) testant aussi les bornes de domaine.
+  - [x] `mond_effective.json` : paramétrisation effective de gravité modifiée à grand redshift.
 - [ ] **Export JSON d'une sélection hypercube 4D (`uv-wasm`, `ui/`)** :
   - Ajouter `export_catalog_json(mask)` exportant métadonnées du modèle actif + tableau d'objets sélectionnés (`id, ra_deg, dec_deg, redshift, magnitude`).
 - [ ] **Web Worker haute volumétrie ($> 10^6$ objets)** :

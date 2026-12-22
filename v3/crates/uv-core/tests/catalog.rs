@@ -1013,3 +1013,23 @@ fn export_votable_xml_roundtrips_with_xml_escaping_and_optional_fields() {
     assert!(parsed.objects[1].id.is_none());
     assert!(parsed.objects[1].magnitude.is_none());
 }
+
+#[test]
+fn parses_csv_beyond_one_million_objects() {
+    use std::fmt::Write as _;
+
+    const TARGET_COUNT: usize = 1_050_000;
+    let mut csv = String::with_capacity(TARGET_COUNT * 24 + 32);
+    csv.push_str("ra_deg,dec_deg,z\n");
+    for i in 0..TARGET_COUNT {
+        let ra = (i % 360) as f64 + 0.25;
+        let dec = ((i % 120) as i32 - 60) as f64 + 0.5;
+        let z = 0.05 + (i % 1000) as f64 * 0.002;
+        let _ = writeln!(csv, "{ra:.2},{dec:.1},{z:.3}");
+    }
+
+    let parsed = parse_catalog(&csv, CatalogFormat::Csv).unwrap();
+    assert_eq!(parsed.objects.len(), TARGET_COUNT);
+    assert!(parsed.objects[0].id.is_none());
+    assert!((parsed.objects[TARGET_COUNT - 1].redshift - (0.05 + 999.0 * 0.002)).abs() < 1e-6);
+}

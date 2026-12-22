@@ -1223,3 +1223,44 @@ fn session_supports_compact_flat_torus_and_poincare_s3_topologies() {
     assert_eq!(parsed["model"]["geometry"].as_str(), Some("closed"));
     assert_eq!(parsed["objects"][0]["id"].as_str(), Some("B"));
 }
+
+#[test]
+fn session_handles_over_one_million_objects() {
+    use std::fmt::Write as _;
+
+    const TARGET: usize = 1_050_000;
+    let mut csv = String::with_capacity(TARGET * 24 + 32);
+    csv.push_str("ra,dec,z\n");
+    for i in 0..TARGET {
+        let ra = (i % 360) as f64 + 0.1;
+        let dec = ((i % 100) as i32 - 50) as f64 + 0.2;
+        let z = 0.05 + (i % 500) as f64 * 0.004;
+        let _ = writeln!(csv, "{ra:.1},{dec:.1},{z:.3}");
+    }
+
+    let mut session = UniverseSession::new();
+    let count = session.load_catalog_key(&csv, "csv").unwrap();
+    drop(csv);
+    assert_eq!(count, TARGET);
+
+    let pos3d = session
+        .compute_positions_projected_xyz_key("A", "orthogonal")
+        .unwrap();
+    assert_eq!(pos3d.len(), TARGET * 3);
+    drop(pos3d);
+
+    let scalars = session.compute_object_scalars_key("A", "distance").unwrap();
+    assert_eq!(scalars.len(), TARGET);
+    assert!(scalars[0].is_finite() && scalars[0] > 0.0);
+    drop(scalars);
+
+    let summary = session
+        .select_hypercube_key(
+            "A", 0.0, 0.0, 0.0, -5000.0, -5000.0, -5000.0, -5000.0, 5000.0, 5000.0, 5000.0, 5000.0,
+        )
+        .unwrap();
+    assert_eq!(summary.total_count, TARGET);
+    assert!(summary.selected_count > TARGET / 2);
+
+    session.release_slot_cache_key("A").unwrap();
+}

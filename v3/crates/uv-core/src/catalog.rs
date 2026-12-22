@@ -9,13 +9,11 @@
 //! - ICRS / J2000 equatorial coordinate convention: $\alpha \in [0, 2\pi)\ \mathrm{rad}$,
 //!   $\delta \in [-\pi/2, +\pi/2]\ \mathrm{rad}$.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Minimum number of numeric tokens required on an `AsciiLegacy` row (`RA Dec z`).
-const ASCII_MIN_COLUMNS: usize = 3;
-/// Optional 4th numeric column index in `AsciiLegacy` rows (`magnitude`).
-const ASCII_MAG_COLUMN_INDEX: usize = 3;
 /// Column name constants emitted in [`CatalogError::MissingColumn`].
 const COL_RA: &str = "RA";
 const COL_DEC: &str = "Dec";
@@ -244,7 +242,13 @@ fn normalize_ra_rad(ra_rad: f64) -> f64 {
 
 /// Parses legacy whitespace-delimited ASCII rows: `ra_rad dec_rad z [mag]`.
 fn parse_ascii_legacy(input: &str) -> Result<Catalog, CatalogError> {
-    let mut objects = Vec::new();
+    let est_rows = input
+        .as_bytes()
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        .saturating_add(1);
+    let mut objects = Vec::with_capacity(est_rows);
     for (zero_idx, raw_line) in input.lines().enumerate() {
         let line_no = zero_idx + 1;
         let line = raw_line.trim();
@@ -252,27 +256,29 @@ fn parse_ascii_legacy(input: &str) -> Result<Catalog, CatalogError> {
             continue;
         }
 
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        if tokens.len() < ASCII_MIN_COLUMNS {
+        let mut tokens = line.split_whitespace();
+        let (Some(tok_ra), Some(tok_dec), Some(tok_z)) =
+            (tokens.next(), tokens.next(), tokens.next())
+        else {
             return Err(CatalogError::ParseLine {
                 line: line_no,
                 message: "error.catalog.invalid_format".to_string(),
             });
-        }
+        };
 
-        let ra_rad = parse_locale_f64(tokens[0]).ok_or_else(|| CatalogError::ParseLine {
+        let ra_rad = parse_locale_f64(tok_ra).ok_or_else(|| CatalogError::ParseLine {
             line: line_no,
             message: COL_RA.to_string(),
         })?;
-        let dec_rad = parse_locale_f64(tokens[1]).ok_or_else(|| CatalogError::ParseLine {
+        let dec_rad = parse_locale_f64(tok_dec).ok_or_else(|| CatalogError::ParseLine {
             line: line_no,
             message: COL_DEC.to_string(),
         })?;
-        let redshift = parse_locale_f64(tokens[2]).ok_or_else(|| CatalogError::ParseLine {
+        let redshift = parse_locale_f64(tok_z).ok_or_else(|| CatalogError::ParseLine {
             line: line_no,
             message: COL_REDSHIFT.to_string(),
         })?;
-        let magnitude = match tokens.get(ASCII_MAG_COLUMN_INDEX) {
+        let magnitude = match tokens.next() {
             Some(tok) => Some(
                 parse_locale_f64(tok).ok_or_else(|| CatalogError::ParseLine {
                     line: line_no,
@@ -290,6 +296,7 @@ fn parse_ascii_legacy(input: &str) -> Result<Catalog, CatalogError> {
             magnitude,
         });
     }
+    objects.shrink_to_fit();
 
     Ok(Catalog {
         name: FORMAT_NAME_ASCII.to_string(),
@@ -346,9 +353,17 @@ fn detect_csv_delimiter(header: &str) -> char {
     }
 }
 
-/// Splits a CSV line according to RFC 4180 (handles quoted fields and `""` escapes).
-fn split_csv_row(line: &str, delimiter: char) -> Result<Vec<String>, &'static str> {
-    let mut fields = Vec::new();
+/// Splits a CSV line into `fields`, borrowing unquoted lines with zero per-cell allocations.
+fn split_csv_row_into<'a>(
+    line: &'a str,
+    delimiter: char,
+    fields: &mut Vec<Cow<'a, str>>,
+) -> Result<(), &'static str> {
+    fields.clear();
+    if !line.contains('"') {
+        fields.extend(line.split(delimiter).map(|f| Cow::Borrowed(f.trim())));
+        return Ok(());
+    }
     let mut current = String::new();
     let mut in_quotes = false;
     let mut quoted_field = false;
@@ -371,7 +386,7 @@ fn split_csv_row(line: &str, delimiter: char) -> Result<Vec<String>, &'static st
             in_quotes = true;
             quoted_field = true;
         } else if c == delimiter {
-            fields.push(current.trim().to_string());
+            fields.push(Cow::Owned(current.trim().to_string()));
             current.clear();
             quoted_field = false;
         } else {
@@ -382,8 +397,15 @@ fn split_csv_row(line: &str, delimiter: char) -> Result<Vec<String>, &'static st
     if in_quotes {
         return Err("error.catalog.invalid_format");
     }
-    fields.push(current.trim().to_string());
-    Ok(fields)
+    fields.push(Cow::Owned(current.trim().to_string()));
+    Ok(())
+}
+
+/// Splits a CSV line according to RFC 4180 (handles quoted fields and `""` escapes).
+fn split_csv_row(line: &str, delimiter: char) -> Result<Vec<String>, &'static str> {
+    let mut fields = Vec::new();
+    split_csv_row_into(line, delimiter, &mut fields)?;
+    Ok(fields.into_iter().map(Cow::into_owned).collect())
 }
 
 fn is_ascii_rule_line(line: &str) -> bool {
@@ -460,15 +482,19 @@ fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
         id_idx,
     } = resolve_header_mapping(&headers)?;
 
-    let mut objects = Vec::new();
+    let est_rows = input.as_bytes().iter().filter(|&&b| b == b'\n').count();
+    let mut objects = Vec::with_capacity(est_rows);
+    let mut fields: Vec<Cow<'_, str>> = Vec::with_capacity(headers.len());
     for (zero_idx, raw_line) in lines {
         if is_ascii_rule_line(raw_line) {
             continue;
         }
         let line_no = zero_idx + 1;
-        let fields = split_csv_row(raw_line, delimiter).map_err(|msg| CatalogError::ParseLine {
-            line: line_no,
-            message: msg.to_string(),
+        split_csv_row_into(raw_line, delimiter, &mut fields).map_err(|msg| {
+            CatalogError::ParseLine {
+                line: line_no,
+                message: msg.to_string(),
+            }
         })?;
         let ra_raw = fields
             .get(ra_idx)
@@ -505,7 +531,7 @@ fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
         let id = id_idx
             .and_then(|idx| fields.get(idx))
             .filter(|s| !s.is_empty())
-            .cloned();
+            .map(|s| s.as_ref().to_string());
 
         objects.push(CatalogObject {
             id,
@@ -515,6 +541,7 @@ fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
             magnitude,
         });
     }
+    objects.shrink_to_fit();
 
     Ok(Catalog {
         name: FORMAT_NAME_CSV.to_string(),
@@ -768,7 +795,8 @@ fn parse_votable_xml(input: &str) -> Result<Catalog, CatalogError> {
     };
     let mut cursor = &table_body[..td_end];
 
-    let mut objects = Vec::new();
+    let mut objects = Vec::with_capacity(table_body.len() / 80);
+    let mut cells = Vec::with_capacity(fields.len());
     let mut row_no = 0usize;
     while let Some((_, tr_content_start, tr_self_closing)) = find_tag_open(cursor, XML_TAG_TR) {
         row_no += 1;
@@ -781,7 +809,7 @@ fn parse_votable_xml(input: &str) -> Result<Catalog, CatalogError> {
             };
             (&after_tr[..tr_end], &after_tr[after_close..])
         };
-        let cells = extract_td_cells(row_slice);
+        extract_tag_cells_into(row_slice, XML_TAG_TD, &mut cells);
 
         let ra_raw = cells
             .get(ra_idx)
@@ -829,6 +857,7 @@ fn parse_votable_xml(input: &str) -> Result<Catalog, CatalogError> {
 
         cursor = next_cursor;
     }
+    objects.shrink_to_fit();
 
     Ok(Catalog {
         name: FORMAT_NAME_VOTABLE.to_string(),
@@ -836,8 +865,8 @@ fn parse_votable_xml(input: &str) -> Result<Catalog, CatalogError> {
     })
 }
 
-fn extract_tag_cells<'a>(row: &'a str, tag_name: &str) -> Vec<&'a str> {
-    let mut cells = Vec::new();
+fn extract_tag_cells_into<'a>(row: &'a str, tag_name: &str, cells: &mut Vec<&'a str>) {
+    cells.clear();
     let mut cursor = row;
     while let Some((_, content_start, self_closing)) = find_tag_open(cursor, tag_name) {
         if self_closing {
@@ -852,11 +881,12 @@ fn extract_tag_cells<'a>(row: &'a str, tag_name: &str) -> Vec<&'a str> {
         cells.push(&after_open[..end]);
         cursor = &after_open[after_close..];
     }
-    cells
 }
 
-fn extract_td_cells(row: &str) -> Vec<&str> {
-    extract_tag_cells(row, XML_TAG_TD)
+fn extract_tag_cells<'a>(row: &'a str, tag_name: &str) -> Vec<&'a str> {
+    let mut cells = Vec::new();
+    extract_tag_cells_into(row, tag_name, &mut cells);
+    cells
 }
 
 fn strip_html_tags(raw: &str) -> String {

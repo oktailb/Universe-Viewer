@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
+use std::hash::{Hash as _, Hasher as _};
 
 use wasm_bindgen::prelude::*;
 
@@ -82,6 +83,22 @@ pub struct ModelInfo {
     pub description_key: String,
 }
 
+/// 128-bit double digest `(SipHash-1-3, FNV-1a-64)` for zero-allocation ID deduplication.
+fn digest_id_128(id: &str) -> (u64, u64) {
+    let mut sip = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut sip);
+    let h1 = sip.finish();
+
+    const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+    const FNV_PRIME: u64 = 0x100000001b3;
+    let mut h2 = FNV_OFFSET;
+    for &b in id.as_bytes() {
+        h2 ^= b as u64;
+        h2 = h2.wrapping_mul(FNV_PRIME);
+    }
+    (h1, h2)
+}
+
 /// Summary statistics for objects inside a 4D hypercube selection.
 #[derive(Debug, Clone, Serialize)]
 pub struct SelectionSummary {
@@ -105,6 +122,65 @@ pub struct SelectionSummary {
     pub centroid_xyz: Option<[f64; 3]>,
     /// Mean projected 4D coordinates `[px, py, pz, pt]` in observer basis, in Mpc (`None` if empty).
     pub centroid_proj_xyzt: Option<[f64; 4]>,
+}
+
+/// Selection metadata serialized to JS without copying the multi-megabyte binary mask buffer.
+#[derive(Debug, Clone, Serialize)]
+pub struct SelectionMetadata {
+    /// Number of selected objects.
+    pub selected_count: usize,
+    /// Total number of objects in the catalog.
+    pub total_count: usize,
+    /// Minimum redshift among selected objects (`None` if empty).
+    pub z_min: Option<f64>,
+    /// Maximum redshift among selected objects (`None` if empty).
+    pub z_max: Option<f64>,
+    /// Mean redshift among selected objects (`None` if empty).
+    pub z_mean: Option<f64>,
+    /// Right ascension of the mean unit direction vector, in degrees (`None` if empty).
+    pub centroid_ra_deg: Option<f64>,
+    /// Declination of the mean unit direction vector, in degrees (`None` if empty).
+    pub centroid_dec_deg: Option<f64>,
+    /// Mean 3D spatial position `[x, y, z]` in Mpc (`None` if empty).
+    pub centroid_xyz: Option<[f64; 3]>,
+    /// Mean projected 4D coordinates `[px, py, pz, pt]` in observer basis, in Mpc (`None` if empty).
+    pub centroid_proj_xyzt: Option<[f64; 4]>,
+}
+
+impl SelectionMetadata {
+    fn from_summary(s: &SelectionSummary) -> Self {
+        Self {
+            selected_count: s.selected_count,
+            total_count: s.total_count,
+            z_min: s.z_min,
+            z_max: s.z_max,
+            z_mean: s.z_mean,
+            centroid_ra_deg: s.centroid_ra_deg,
+            centroid_dec_deg: s.centroid_dec_deg,
+            centroid_xyz: s.centroid_xyz,
+            centroid_proj_xyzt: s.centroid_proj_xyzt,
+        }
+    }
+}
+
+/// High-volume selection handle returning small JSON metadata alongside a zero-boxing `Uint8Array` mask.
+#[wasm_bindgen]
+pub struct SelectionResult {
+    mask: Vec<u8>,
+    meta: SelectionMetadata,
+}
+
+#[wasm_bindgen]
+impl SelectionResult {
+    /// Returns `{ selected_count, total_count, z_min, ... }` without the binary mask array.
+    pub fn meta(&self) -> Result<JsValue, JsValue> {
+        serde_wasm_bindgen::to_value(&self.meta).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Takes ownership of the binary mask as a raw JS `Uint8Array`.
+    pub fn take_mask(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.mask)
+    }
 }
 
 /// Observer Earth `(z = 0)` coordinates in both 3D viewport space and 4D observer-basis space.
@@ -1299,27 +1375,31 @@ impl UniverseSession {
         let Some(existing) = self.catalog.as_mut() else {
             return self.store_catalog(incoming);
         };
-        let mut seen_ids: HashSet<String> = existing
-            .objects
-            .iter()
-            .filter_map(|o| {
-                o.id.as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            })
-            .collect();
+        let mut seen_digests: HashSet<(u64, u64)> = HashSet::with_capacity(existing.objects.len());
+        for obj in &existing.objects {
+            if let Some(id_str) = obj.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                seen_digests.insert(digest_id_128(id_str));
+            }
+        }
+        existing.objects.reserve(incoming.objects.len());
         for obj in incoming.objects {
             if let Some(id_str) = obj.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                && !seen_ids.insert(id_str.to_string())
+                && !seen_digests.insert(digest_id_128(id_str))
             {
                 continue;
             }
             existing.objects.push(obj);
         }
+        existing.objects.shrink_to_fit();
         let total = existing.objects.len();
         self.invalidate_all_caches();
         total
+    }
+
+    /// Drops cached distances, lookback times, and 4D embeddings for `slot` to reclaim WASM RAM.
+    pub fn release_slot_cache_key(&self, slot: &str) -> Result<(), &'static str> {
+        self.slot_cache(slot)?.borrow_mut().invalidate();
+        Ok(())
     }
 
     /// Parses and stores a catalog in session memory (native-testable core).
@@ -2755,6 +2835,41 @@ impl UniverseSession {
             )
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&summary).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// High-volume 4D hypercube selection returning lightweight metadata and a typed `Uint8Array` mask.
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_hypercube_fast(
+        &self,
+        slot: &str,
+        ra_rad: f64,
+        dec_rad: f64,
+        beta_rad: f64,
+        min_x: f64,
+        min_y: f64,
+        min_z: f64,
+        min_t: f64,
+        max_x: f64,
+        max_y: f64,
+        max_z: f64,
+        max_t: f64,
+    ) -> Result<SelectionResult, JsValue> {
+        let summary = self
+            .select_hypercube_key(
+                slot, ra_rad, dec_rad, beta_rad, min_x, min_y, min_z, min_t, max_x, max_y, max_z,
+                max_t,
+            )
+            .map_err(JsValue::from_str)?;
+        let meta = SelectionMetadata::from_summary(&summary);
+        Ok(SelectionResult {
+            mask: summary.mask,
+            meta,
+        })
+    }
+
+    /// Frees cached distances, lookback times, and 4D embeddings for `slot` (`"A"` or `"B"`).
+    pub fn release_slot_cache(&self, slot: &str) -> Result<(), JsValue> {
+        self.release_slot_cache_key(slot).map_err(JsValue::from_str)
     }
 
     /// Returns flat `[x, y, z, ...]` positions (Mpc) as a `Float32Array` buffer for GPU rendering.

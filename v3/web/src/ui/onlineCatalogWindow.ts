@@ -21,7 +21,7 @@ import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow
 
 export interface OnlineCatalogCallbacks {
   getLoadedCount: () => number;
-  onLoadCsvSlice: (csv: string, isFirstSlice: boolean, dedup?: boolean) => number;
+  onLoadCsvSlice: (csv: string, isFirstSlice: boolean, dedup?: boolean) => number | Promise<number>;
   onPersistCache?: (syncState: OnlineSyncState) => Promise<void>;
 }
 

@@ -1,0 +1,793 @@
+/**
+ * Typed asynchronous client for the `uv-wasm` `UniverseSession`, running inside
+ * a dedicated ES Module Web Worker with zero-copy `Transferable` typed arrays
+ * and cached lightweight metadata for instant synchronous UI reads.
+ */
+
+import type { ReportMetadataDto } from "./reportExport.js";
+import type {
+  CatalogObjectInfoDto,
+  ComparisonReportDto,
+  GeodesicMeasurementDto,
+  ModelOptionDto,
+  ModelSlot,
+  ParameterSpecDto,
+  SelectionSummaryDto,
+  SlotDomainStatusDto,
+  TopologyStatusDto,
+} from "./ui/index.js";
+import type {
+  Correlation2DReportDto,
+  CorrelationReportDto,
+  RadialHomogeneityReportDto,
+  RedshiftHistogramDto,
+} from "./ui/diagnosticsWindow.js";
+import type { Curve2DDto, OmegaPlaneCurvesDto } from "./ui/omegaPlane.js";
+import type {
+  SerializedWorkerError,
+  WorkerRequestMessage,
+  WorkerResponseMessage,
+} from "./wasmWorker.js";
+
+export interface RawSelectionHandle {
+  meta(): Omit<SelectionSummaryDto, "mask">;
+  take_mask(): Uint8Array;
+  free(): void;
+}
+
+export interface WasmSessionHandle {
+  list_model_ids(): string[];
+  list_models?(): ModelOptionDto[];
+  get_slot_model_id(slot: string): string;
+  get_slot_geometry(slot: string): string;
+  set_slot_model(slot: string, modelId: string): void;
+  get_report_metadata(): ReportMetadataDto;
+  get_model_parameters(slot: string): ParameterSpecDto[];
+  get_model_parameter(slot: string, paramId: string): number;
+  set_model_parameter(slot: string, paramId: string, value: number): void;
+  load_catalog(raw: string, format: string): number;
+  append_catalog(raw: string, format: string): number;
+  append_catalog_dedup(raw: string, format: string): number;
+  export_catalog_csv(mask: Uint8Array): string;
+  export_catalog_votable_xml(mask: Uint8Array): string;
+  export_catalog_json(mask: Uint8Array): string;
+  load_catalog_bytes(bytes: Uint8Array, format: string): number;
+  set_sandbox_model(
+    slot: string,
+    hubbleExpr: string | undefined,
+    distanceExpr: string | undefined,
+    h0: number,
+  ): void;
+  set_sandbox_config_json(slot: string, configJson: string): void;
+  get_sandbox_config_json(): string | null | undefined;
+  get_sandbox_config_json_for(slot: string): string | undefined;
+  export_model_template_json(modelId: string): string;
+  get_slot_equation_config_json(slot: string): string;
+  object_count(): number;
+  compute_positions_f32(slot: string): Float32Array;
+  compute_positions_projected_f32(slot: string, projection: string): Float32Array;
+  compute_positions_4d_f32(slot: string): Float32Array;
+  compute_observer_basis_f32(
+    slot: string,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+  ): Float32Array;
+  compute_six_projections_f32(
+    slot: string,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+  ): Float32Array;
+  compute_object_scalars_f32(slot: string, metric: string): Float32Array;
+  generate_isotropic_cone_f32(
+    slot: string,
+    count: number,
+    zMin: number,
+    zMax: number,
+    centerRaRad: number,
+    centerDecRad: number,
+    halfAngleRad: number,
+    seed: bigint,
+    sigmaVKmS?: number,
+  ): Float32Array;
+  generate_isotropic_cone_projected_f32(
+    slot: string,
+    count: number,
+    zMin: number,
+    zMax: number,
+    centerRaRad: number,
+    centerDecRad: number,
+    halfAngleRad: number,
+    seed: bigint,
+    projection: string,
+    sigmaVKmS?: number,
+  ): Float32Array;
+  generate_isotropic_six_projections_f32(
+    slot: string,
+    count: number,
+    zMin: number,
+    zMax: number,
+    centerRaRad: number,
+    centerDecRad: number,
+    halfAngleRad: number,
+    seed: bigint,
+    obsRaRad: number,
+    obsDecRad: number,
+    obsBetaRad: number,
+    sigmaVKmS?: number,
+  ): Float32Array;
+  compute_distance_curve(slot: string, zMax: number, samples: number): Curve2DDto;
+  compute_volume_distortion_curve(zMax: number, samples: number): Curve2DDto;
+  compute_lookback_curve(slot: string, zMax: number, samples: number): Curve2DDto;
+  compute_spacetime_curve(slot: string, zMax: number, samples: number): Curve2DDto;
+  compute_scale_factor_curve(slot: string, aMax: number, samples: number): Curve2DDto;
+  compute_integrand_curve(slot: string, aMin: number, aMax: number, samples: number): Curve2DDto;
+  set_radial_mode(mode: string): void;
+  get_radial_mode(): string;
+  compute_lookback_times_f32(slot: string): Float32Array;
+  get_present_age_gyr(slot: string): number | undefined;
+  compute_iso_age_curve(
+    omMax: number,
+    targetAgeGyr: number,
+    h0: number,
+    samples: number,
+  ): Curve2DDto;
+  compute_causal_cells(om0: number, ol0: number, zDec: number): number;
+  compute_iso_causal_cells_curve(
+    omMax: number,
+    targetCells: number,
+    zDec: number,
+    samples: number,
+  ): Curve2DDto;
+  get_earth_marker(
+    slot: string,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+    projection: string,
+  ): { xyz: [number, number, number]; proj_xyzt: [number, number, number, number] };
+  compute_omega_plane_curves(omMax: number, samples: number): OmegaPlaneCurvesDto;
+  get_object_info(index: number): CatalogObjectInfoDto;
+  measure_geodesic(
+    indexA: number,
+    indexB: number,
+    includeB: boolean,
+  ): GeodesicMeasurementDto;
+  compute_redshift_histogram(
+    mask: Uint8Array,
+    bins: number,
+    includeB: boolean,
+  ): RedshiftHistogramDto;
+  compute_radial_homogeneity(
+    mask: Uint8Array,
+    bins: number,
+    includeB: boolean,
+  ): RadialHomogeneityReportDto;
+  compute_correlation_xi(
+    mask: Uint8Array,
+    bins: number,
+    rMaxMpc: number,
+    includeB: boolean,
+  ): CorrelationReportDto;
+  compute_correlation_xi_2d(
+    mask: Uint8Array,
+    binsPerp: number,
+    binsPara: number,
+    rMaxMpc: number,
+    includeB: boolean,
+  ): Correlation2DReportDto;
+  select_hypercube(
+    slot: string,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+    minX: number,
+    minY: number,
+    minZ: number,
+    minT: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number,
+    maxT: number,
+  ): SelectionSummaryDto;
+  select_hypercube_fast?(
+    slot: string,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+    minX: number,
+    minY: number,
+    minZ: number,
+    minT: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number,
+    maxT: number,
+  ): RawSelectionHandle;
+  release_slot_cache?(slot: string): void;
+  compare_ab(): ComparisonReportDto;
+  get_slot_domain_status(slot: string): SlotDomainStatusDto;
+  get_slot_oob_mask_u8(slot: string): Uint8Array;
+  set_topology_config(mode: string, lxMpc: number, lyMpc: number, lzMpc: number): void;
+  get_topology_status(slot: string): TopologyStatusDto;
+  get_topology_wireframe_3d_f32(slot: string, projection: string): Float32Array;
+  get_topology_wireframe_4d_f32(slot: string): Float32Array;
+  compute_topology_replicas_3d_f32(
+    slot: string,
+    projection: string,
+    maxTotalPoints: number,
+  ): Float32Array;
+  compute_topology_replicas_4d_f32(slot: string, maxTotalPoints: number): Float32Array;
+}
+
+type WasmModule = {
+  default: () => Promise<unknown>;
+  crate_version: () => string;
+  UniverseSession: new () => WasmSessionHandle;
+};
+
+export interface FastSelectionOutput {
+  summary: Omit<SelectionSummaryDto, "mask">;
+  mask: Uint8Array;
+}
+
+function deserializeWorkerError(err: SerializedWorkerError): Error {
+  const error = new Error(err.message) as Error & {
+    key?: string;
+    params?: Record<string, string | number>;
+  };
+  if (err.key) {
+    error.key = err.key;
+  }
+  if (err.params) {
+    error.params = err.params;
+  }
+  return error;
+}
+
+/**
+ * Asynchronous RPC wrapper for `UniverseSession` backed by a Web Worker when
+ * supported (with transparent direct in-thread fallback otherwise).
+ */
+export class WasmSessionClient {
+  private worker: Worker | null = null;
+  private directSession: WasmSessionHandle | null = null;
+  private nextId = 1;
+  private readonly pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (reason?: unknown) => void }
+  >();
+  private version = "";
+  private cachedCount = 0;
+  private cachedModelIds: string[] = [];
+  private cachedModels: ModelOptionDto[] = [];
+  private readonly cachedSlotModel: Record<ModelSlot, string> = {
+    A: "flrw_lcdm",
+    B: "tired_light",
+  };
+  private readonly cachedSlotGeom: Record<ModelSlot, string> = {
+    A: "flat",
+    B: "flat",
+  };
+  private readonly cachedSlotH0: Record<ModelSlot, number> = {
+    A: 67.66,
+    B: 67.66,
+  };
+
+  /** Initializes WASM in the background Worker (or direct fallback) and warms snapshot state. */
+  async init(): Promise<{ ready: boolean; version: string; usingWorker: boolean }> {
+    if (typeof Worker !== "undefined") {
+      try {
+        const worker = new Worker(new URL("./wasmWorker.ts", import.meta.url), {
+          type: "module",
+        });
+        worker.addEventListener("message", (event: MessageEvent<WorkerResponseMessage>) => {
+          const msg = event.data;
+          const entry = this.pending.get(msg.id);
+          if (!entry) {
+            return;
+          }
+          this.pending.delete(msg.id);
+          if (msg.ok) {
+            entry.resolve(msg.result);
+          } else {
+            entry.reject(deserializeWorkerError(msg.error));
+          }
+        });
+        worker.addEventListener("error", (err) => {
+          for (const entry of this.pending.values()) {
+            entry.reject(new Error(err.message || "error.wasm.worker_failure"));
+          }
+          this.pending.clear();
+        });
+        this.worker = worker;
+        const res = await this.rpc<{ ready: boolean; version: string }>("__init__", []);
+        if (!res.ready) {
+          this.dispose();
+          return { ready: false, version: "", usingWorker: false };
+        }
+        this.version = res.version;
+        await this.refreshSnapshots();
+        return { ready: true, version: res.version, usingWorker: true };
+      } catch {
+        this.dispose();
+      }
+    }
+
+    const wasmModules = import.meta.glob<WasmModule>("./wasm/uv_wasm.js");
+    const loader = wasmModules["./wasm/uv_wasm.js"];
+    if (!loader) {
+      return { ready: false, version: "", usingWorker: false };
+    }
+    const mod = await loader();
+    await mod.default();
+    this.version = mod.crate_version();
+    this.directSession = new mod.UniverseSession();
+    await this.refreshSnapshots();
+    return { ready: true, version: this.version, usingWorker: false };
+  }
+
+  /** Terminates the underlying Worker and rejects any in-flight requests cleanly. */
+  dispose(): void {
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
+    this.directSession = null;
+    for (const entry of this.pending.values()) {
+      entry.reject(new Error("error.wasm.disposed"));
+    }
+    this.pending.clear();
+  }
+
+  isWorkerActive(): boolean {
+    return this.worker !== null;
+  }
+
+  crateVersion(): string {
+    return this.version;
+  }
+
+  /** Instantaneous cached catalog size kept synchronized after every load/append. */
+  objectCount(): number {
+    return this.cachedCount;
+  }
+
+  slotModelId(slot: ModelSlot): string {
+    return this.cachedSlotModel[slot];
+  }
+
+  slotGeometry(slot: ModelSlot): string {
+    return this.cachedSlotGeom[slot];
+  }
+
+  slotH0(slot: ModelSlot): number {
+    return this.cachedSlotH0[slot];
+  }
+
+  modelIds(): string[] {
+    return this.cachedModelIds;
+  }
+
+  models(): ModelOptionDto[] {
+    return this.cachedModels;
+  }
+
+  async refreshSnapshots(): Promise<void> {
+    this.cachedModelIds = await this.rpc<string[]>("list_model_ids", []);
+    try {
+      this.cachedModels = await this.rpc<ModelOptionDto[]>("list_models", []);
+    } catch {
+      this.cachedModels = [];
+    }
+    await Promise.all([this.refreshSlotSnapshot("A"), this.refreshSlotSnapshot("B")]);
+    this.cachedCount = await this.rpc<number>("object_count", []);
+  }
+
+  async refreshSlotSnapshot(slot: ModelSlot): Promise<void> {
+    this.cachedSlotModel[slot] = await this.rpc<string>("get_slot_model_id", [slot]);
+    this.cachedSlotGeom[slot] = await this.rpc<string>("get_slot_geometry", [slot]);
+    try {
+      this.cachedSlotH0[slot] = await this.rpc<number>("get_model_parameter", [slot, "H0"]);
+    } catch {
+      this.cachedSlotH0[slot] = 67.66;
+    }
+  }
+
+  private rpc<T>(method: string, args: unknown[], transfer: Transferable[] = []): Promise<T> {
+    if (this.worker) {
+      return new Promise<T>((resolve, reject) => {
+        const id = this.nextId++;
+        this.pending.set(id, {
+          resolve: resolve as (v: unknown) => void,
+          reject,
+        });
+        const msg: WorkerRequestMessage = { id, method, args };
+        this.worker?.postMessage(msg, transfer);
+      });
+    }
+    if (!this.directSession) {
+      return Promise.reject(new Error("error.wasm.not_initialized"));
+    }
+    try {
+      if (
+        method === "select_hypercube_fast" &&
+        typeof this.directSession.select_hypercube_fast === "function"
+      ) {
+        const handle = this.directSession.select_hypercube_fast(
+          ...(args as Parameters<NonNullable<WasmSessionHandle["select_hypercube_fast"]>>),
+        );
+        try {
+          const meta = handle.meta();
+          const mask = handle.take_mask();
+          return Promise.resolve({ meta, mask } as T);
+        } finally {
+          handle.free();
+        }
+      }
+      const fn = (this.directSession as unknown as Record<string, (...a: unknown[]) => unknown>)[
+        method
+      ];
+      if (typeof fn !== "function") {
+        return Promise.reject(new Error(`error.wasm.unknown_method:${method}`));
+      }
+      return Promise.resolve(fn.apply(this.directSession, args) as T);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+
+  async setSlotModel(slot: ModelSlot, modelId: string): Promise<void> {
+    await this.rpc<void>("set_slot_model", [slot, modelId]);
+    await this.refreshSlotSnapshot(slot);
+  }
+
+  async setModelParameter(slot: ModelSlot, paramId: string, value: number): Promise<void> {
+    await this.rpc<void>("set_model_parameter", [slot, paramId, value]);
+    this.cachedSlotGeom[slot] = await this.rpc<string>("get_slot_geometry", [slot]);
+    if (paramId === "H0") {
+      this.cachedSlotH0[slot] = value;
+    }
+  }
+
+  getModelParameters(slot: ModelSlot): Promise<ParameterSpecDto[]> {
+    return this.rpc("get_model_parameters", [slot]);
+  }
+
+  getModelParameter(slot: ModelSlot, paramId: string): Promise<number> {
+    return this.rpc("get_model_parameter", [slot, paramId]);
+  }
+
+  async setSandboxConfigJson(slot: ModelSlot, json: string): Promise<void> {
+    await this.rpc<void>("set_sandbox_config_json", [slot, json]);
+    await this.refreshSnapshots();
+  }
+
+  getSandboxConfigJsonFor(slot: ModelSlot): Promise<string | undefined> {
+    return this.rpc("get_sandbox_config_json_for", [slot]);
+  }
+
+  exportModelTemplateJson(modelId: string): Promise<string> {
+    return this.rpc("export_model_template_json", [modelId]);
+  }
+
+  getSlotEquationConfigJson(slot: ModelSlot): Promise<string> {
+    return this.rpc("get_slot_equation_config_json", [slot]);
+  }
+
+  async loadCatalog(raw: string, format: string): Promise<number> {
+    const count = await this.rpc<number>("load_catalog", [raw, format]);
+    this.cachedCount = count;
+    return count;
+  }
+
+  async appendCatalog(raw: string, format: string): Promise<number> {
+    const count = await this.rpc<number>("append_catalog", [raw, format]);
+    this.cachedCount = count;
+    return count;
+  }
+
+  async appendCatalogDedup(raw: string, format: string): Promise<number> {
+    const count = await this.rpc<number>("append_catalog_dedup", [raw, format]);
+    this.cachedCount = count;
+    return count;
+  }
+
+  /** Transfers `bytes.buffer` zero-copy to the Worker when `transferBuffer` is `true`. */
+  async loadCatalogBytes(
+    bytes: Uint8Array,
+    format: string,
+    transferBuffer = true,
+  ): Promise<number> {
+    const transfer =
+      transferBuffer && bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0
+        ? [bytes.buffer]
+        : [];
+    const count = await this.rpc<number>("load_catalog_bytes", [bytes, format], transfer);
+    this.cachedCount = count;
+    return count;
+  }
+
+  exportCatalogCsv(mask: Uint8Array): Promise<string> {
+    return this.rpc("export_catalog_csv", [mask]);
+  }
+
+  exportCatalogVotableXml(mask: Uint8Array): Promise<string> {
+    return this.rpc("export_catalog_votable_xml", [mask]);
+  }
+
+  exportCatalogJson(mask: Uint8Array): Promise<string> {
+    return this.rpc("export_catalog_json", [mask]);
+  }
+
+  computePositionsProjectedF32(slot: ModelSlot, projection: string): Promise<Float32Array> {
+    return this.rpc("compute_positions_projected_f32", [slot, projection]);
+  }
+
+  computePositions4dF32(slot: ModelSlot): Promise<Float32Array> {
+    return this.rpc("compute_positions_4d_f32", [slot]);
+  }
+
+  computeObserverBasisF32(
+    slot: ModelSlot,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+  ): Promise<Float32Array> {
+    return this.rpc("compute_observer_basis_f32", [slot, raRad, decRad, betaRad]);
+  }
+
+  computeObjectScalarsF32(slot: ModelSlot, metric: string): Promise<Float32Array> {
+    return this.rpc("compute_object_scalars_f32", [slot, metric]);
+  }
+
+  computeLookbackTimesF32(slot: ModelSlot): Promise<Float32Array> {
+    return this.rpc("compute_lookback_times_f32", [slot]);
+  }
+
+  getPresentAgeGyr(slot: ModelSlot): Promise<number | undefined> {
+    return this.rpc("get_present_age_gyr", [slot]);
+  }
+
+  generateIsotropicConeProjectedF32(
+    slot: ModelSlot,
+    count: number,
+    zMin: number,
+    zMax: number,
+    centerRaRad: number,
+    centerDecRad: number,
+    halfAngleRad: number,
+    seed: bigint,
+    projection: string,
+    sigmaVKmS: number,
+  ): Promise<Float32Array> {
+    return this.rpc("generate_isotropic_cone_projected_f32", [
+      slot,
+      count,
+      zMin,
+      zMax,
+      centerRaRad,
+      centerDecRad,
+      halfAngleRad,
+      seed,
+      projection,
+      sigmaVKmS,
+    ]);
+  }
+
+  generateIsotropicSixProjectionsF32(
+    slot: ModelSlot,
+    count: number,
+    zMin: number,
+    zMax: number,
+    centerRaRad: number,
+    centerDecRad: number,
+    halfAngleRad: number,
+    seed: bigint,
+    obsRaRad: number,
+    obsDecRad: number,
+    obsBetaRad: number,
+    sigmaVKmS: number,
+  ): Promise<Float32Array> {
+    return this.rpc("generate_isotropic_six_projections_f32", [
+      slot,
+      count,
+      zMin,
+      zMax,
+      centerRaRad,
+      centerDecRad,
+      halfAngleRad,
+      seed,
+      obsRaRad,
+      obsDecRad,
+      obsBetaRad,
+      sigmaVKmS,
+    ]);
+  }
+
+  getSlotDomainStatus(slot: ModelSlot): Promise<SlotDomainStatusDto> {
+    return this.rpc("get_slot_domain_status", [slot]);
+  }
+
+  getSlotOobMaskU8(slot: ModelSlot): Promise<Uint8Array> {
+    return this.rpc("get_slot_oob_mask_u8", [slot]);
+  }
+
+  getEarthMarker(
+    slot: ModelSlot,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+    projection: string,
+  ): Promise<{ xyz: [number, number, number]; proj_xyzt: [number, number, number, number] }> {
+    return this.rpc("get_earth_marker", [slot, raRad, decRad, betaRad, projection]);
+  }
+
+  getObjectInfo(index: number): Promise<CatalogObjectInfoDto> {
+    return this.rpc("get_object_info", [index]);
+  }
+
+  measureGeodesic(
+    indexA: number,
+    indexB: number,
+    includeB: boolean,
+  ): Promise<GeodesicMeasurementDto> {
+    return this.rpc("measure_geodesic", [indexA, indexB, includeB]);
+  }
+
+  async selectHypercubeFast(
+    slot: ModelSlot,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+    minX: number,
+    minY: number,
+    minZ: number,
+    minT: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number,
+    maxT: number,
+  ): Promise<FastSelectionOutput> {
+    const res = await this.rpc<{ meta: Omit<SelectionSummaryDto, "mask">; mask: Uint8Array }>(
+      "select_hypercube_fast",
+      [slot, raRad, decRad, betaRad, minX, minY, minZ, minT, maxX, maxY, maxZ, maxT],
+    );
+    return { summary: res.meta, mask: res.mask };
+  }
+
+  releaseSlotCache(slot: ModelSlot): Promise<void> {
+    return this.rpc("release_slot_cache", [slot]);
+  }
+
+  setRadialMode(mode: string): Promise<void> {
+    return this.rpc("set_radial_mode", [mode]);
+  }
+
+  setTopologyConfig(mode: string, lxMpc: number, lyMpc: number, lzMpc: number): Promise<void> {
+    return this.rpc("set_topology_config", [mode, lxMpc, lyMpc, lzMpc]);
+  }
+
+  getTopologyStatus(slot: ModelSlot): Promise<TopologyStatusDto> {
+    return this.rpc("get_topology_status", [slot]);
+  }
+
+  getTopologyWireframe3dF32(slot: ModelSlot, projection: string): Promise<Float32Array> {
+    return this.rpc("get_topology_wireframe_3d_f32", [slot, projection]);
+  }
+
+  getTopologyWireframe4dF32(slot: ModelSlot): Promise<Float32Array> {
+    return this.rpc("get_topology_wireframe_4d_f32", [slot]);
+  }
+
+  computeTopologyReplicas3dF32(
+    slot: ModelSlot,
+    projection: string,
+    maxTotalPoints: number,
+  ): Promise<Float32Array> {
+    return this.rpc("compute_topology_replicas_3d_f32", [slot, projection, maxTotalPoints]);
+  }
+
+  computeTopologyReplicas4dF32(slot: ModelSlot, maxTotalPoints: number): Promise<Float32Array> {
+    return this.rpc("compute_topology_replicas_4d_f32", [slot, maxTotalPoints]);
+  }
+
+  compareAb(): Promise<ComparisonReportDto> {
+    return this.rpc("compare_ab", []);
+  }
+
+  getReportMetadata(): Promise<ReportMetadataDto> {
+    return this.rpc("get_report_metadata", []);
+  }
+
+  computeOmegaPlaneCurves(omMax: number, samples: number): Promise<OmegaPlaneCurvesDto> {
+    return this.rpc("compute_omega_plane_curves", [omMax, samples]);
+  }
+
+  computeCausalCells(om0: number, ol0: number, zDec: number): Promise<number> {
+    return this.rpc("compute_causal_cells", [om0, ol0, zDec]);
+  }
+
+  computeIsoAgeCurve(
+    omMax: number,
+    targetAgeGyr: number,
+    h0: number,
+    samples: number,
+  ): Promise<Curve2DDto> {
+    return this.rpc("compute_iso_age_curve", [omMax, targetAgeGyr, h0, samples]);
+  }
+
+  computeIsoCausalCellsCurve(
+    omMax: number,
+    targetCells: number,
+    zDec: number,
+    samples: number,
+  ): Promise<Curve2DDto> {
+    return this.rpc("compute_iso_causal_cells_curve", [omMax, targetCells, zDec, samples]);
+  }
+
+  computeDistanceCurve(slot: ModelSlot, zMax: number, samples: number): Promise<Curve2DDto> {
+    return this.rpc("compute_distance_curve", [slot, zMax, samples]);
+  }
+
+  computeLookbackCurve(slot: ModelSlot, zMax: number, samples: number): Promise<Curve2DDto> {
+    return this.rpc("compute_lookback_curve", [slot, zMax, samples]);
+  }
+
+  computeSpacetimeCurve(slot: ModelSlot, zMax: number, samples: number): Promise<Curve2DDto> {
+    return this.rpc("compute_spacetime_curve", [slot, zMax, samples]);
+  }
+
+  computeScaleFactorCurve(slot: ModelSlot, aMax: number, samples: number): Promise<Curve2DDto> {
+    return this.rpc("compute_scale_factor_curve", [slot, aMax, samples]);
+  }
+
+  computeIntegrandCurve(
+    slot: ModelSlot,
+    aMin: number,
+    aMax: number,
+    samples: number,
+  ): Promise<Curve2DDto> {
+    return this.rpc("compute_integrand_curve", [slot, aMin, aMax, samples]);
+  }
+
+  computeVolumeDistortionCurve(zMax: number, samples: number): Promise<Curve2DDto> {
+    return this.rpc("compute_volume_distortion_curve", [zMax, samples]);
+  }
+
+  computeRedshiftHistogram(
+    mask: Uint8Array,
+    bins: number,
+    includeB: boolean,
+  ): Promise<RedshiftHistogramDto> {
+    return this.rpc("compute_redshift_histogram", [mask, bins, includeB]);
+  }
+
+  computeRadialHomogeneity(
+    mask: Uint8Array,
+    bins: number,
+    includeB: boolean,
+  ): Promise<RadialHomogeneityReportDto> {
+    return this.rpc("compute_radial_homogeneity", [mask, bins, includeB]);
+  }
+
+  computeCorrelationXi(
+    mask: Uint8Array,
+    bins: number,
+    rMaxMpc: number,
+    includeB: boolean,
+  ): Promise<CorrelationReportDto> {
+    return this.rpc("compute_correlation_xi", [mask, bins, rMaxMpc, includeB]);
+  }
+
+  computeCorrelationXi2d(
+    mask: Uint8Array,
+    binsPerp: number,
+    binsPara: number,
+    rMaxMpc: number,
+    includeB: boolean,
+  ): Promise<Correlation2DReportDto> {
+    return this.rpc("compute_correlation_xi_2d", [mask, binsPerp, binsPara, rMaxMpc, includeB]);
+  }
+}

@@ -263,10 +263,11 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
       };
     });
     await page.getByTestId("export-pdf-btn").click();
-    const printCalls = await page.evaluate(
-      () => (window as unknown as { __uvPrintCount?: number }).__uvPrintCount ?? 0,
-    );
-    expect(printCalls).toBe(1);
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { __uvPrintCount?: number }).__uvPrintCount ?? 0),
+      )
+      .toBe(1);
     await expect(page.locator("#print-export-sheet [data-testid='complete-report-doc']")).toHaveCount(1);
     await expect(page.locator("#print-export-sheet figure > svg")).toHaveCount(3);
     await expect(page.locator("#print-export-sheet")).toContainText("299792.458");
@@ -279,7 +280,14 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.locator("[data-testid='model-select-A'] option[value='janus']")).toHaveCount(1);
     await expect(page.locator("[data-testid='model-select-A'] option[value='dgp']")).toHaveCount(1);
     await page.getByTestId("model-select-A").selectOption("janus");
+    await expect(page.getByTestId("model-params-A")).toContainText("q₀");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
     await page.getByTestId("export-pdf-btn").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { __uvPrintCount?: number }).__uvPrintCount ?? 0),
+      )
+      .toBe(2);
     await expect(page.locator("#print-export-sheet")).toContainText("D'Agostini");
     await expect(page.locator("#print-export-sheet .eq-block .math-sqrt")).toHaveCount(1);
 
@@ -356,6 +364,7 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("ab-toggle")).toBeChecked();
     await expect(page.getByTestId("model-select-A")).toHaveValue("flrw_lcdm");
     await expect(page.getByTestId("model-select-B")).toHaveValue("sandbox_custom_b");
+    await expect(page.getByTestId("model-params-B")).toContainText("H₀");
 
     // Cloner un modèle de la liste principale (DGP) dans le Sandbox comme template et exporter en JSON.
     await page.getByTestId("sandbox-template-select").selectOption("dgp");
@@ -669,6 +678,7 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("tab-view").click();
     await page.getByTestId("view-mode-select").selectOption("six");
     await expect(page.getByTestId("six-views")).toBeVisible();
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
 
     const tile0 = page.getByTestId("six-view-0");
     const tile1 = page.getByTestId("six-view-1");
@@ -745,6 +755,7 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("omega-causal-target").fill("500");
     await page.getByTestId("omega-causal-target").dispatchEvent("change");
     await expect(readout).toContainText("1090");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
 
     // Zoom molette, pan Ctrl+glisser et réinitialisation double-clic sur le plan (Ω_m, Ω_Λ).
     const omegaCanvas = page.getByTestId("omega-plane-canvas");
@@ -785,13 +796,15 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("tab-view").click();
     await page.getByTestId("view-mode-select").selectOption("six");
     await expect(page.getByTestId("six-views")).toBeVisible();
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
 
     const tile0 = page.getByTestId("six-view-0");
     const tile1 = page.getByTestId("six-view-1");
     const beforeEarth = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
     await page.getByTestId("earth-marker-toggle").check();
-    const withEarth = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
-    expect(withEarth).not.toBe(beforeEarth);
+    await expect
+      .poll(() => tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL()))
+      .not.toBe(beforeEarth);
 
     const beforeLocalize = await tile1.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
     await page.getByTestId("localize-zoom-toggle").check();
@@ -910,11 +923,13 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("tab-view").click();
     await page.getByTestId("view-mode-select").selectOption("six");
     await expect(page.getByTestId("six-views")).toBeVisible();
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
     const tile0 = page.getByTestId("six-view-0");
     const imgComoving = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
     await page.getByTestId("radial-mode-select").selectOption("angular_diameter");
-    const imgAngular = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
-    expect(imgAngular).not.toBe(imgComoving);
+    await expect
+      .poll(() => tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL()))
+      .not.toBe(imgComoving);
 
     // Filtre d'époque t_L non destructif (conserve le catalogue complet, met à jour le compteur).
     await page.getByTestId("tab-analysis").click();
@@ -974,6 +989,43 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("topology-poincare-hint")).toBeHidden();
     await page.getByTestId("topology-mode-select").selectOption("poincare_s3");
     await expect(page.getByTestId("topology-status")).toContainText("12");
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("exécute uv-wasm dans un Web Worker dédié et charge un catalogue volumineux sans blocage", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    const wasmStatus = page.getByTestId("wasm-status");
+    await expect(wasmStatus).toHaveAttribute("data-state", "ready");
+    await expect(wasmStatus).toHaveAttribute("data-worker", "1");
+
+    // 100 000 objets synthétiques transférés vers le Web Worker puis projetés + sélectionnés.
+    const rows = ["ra_deg,dec_deg,z,mag"];
+    for (let i = 0; i < 100_000; i += 1) {
+      const ra = (i % 360) + 0.15;
+      const dec = ((i % 100) - 50) + 0.25;
+      const z = (0.05 + (i % 400) * 0.005).toFixed(3);
+      rows.push(`${ra.toFixed(2)},${dec.toFixed(2)},${z},19.2`);
+    }
+    await page.getByTestId("catalog-file-input").setInputFiles({
+      name: "large_100k.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(`${rows.join("\n")}\n`, "utf-8"),
+    });
+
+    await expect(page.getByTestId("catalog-status")).toContainText("100000");
+    await expect(wasmStatus).toHaveAttribute("data-state", "ready");
+
+    await page.getByTestId("tab-view").click();
+    await expect(page.getByTestId("prefs-display-cap")).toContainText("1 000 000");
+    await page.getByTestId("view-mode-select").selectOption("six");
+    await expect(page.getByTestId("six-views")).toBeVisible();
+    await expect(page.getByTestId("catalog-status")).toContainText("100000");
 
     expect(pageErrors).toEqual([]);
   });

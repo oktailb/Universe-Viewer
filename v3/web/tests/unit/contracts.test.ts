@@ -40,6 +40,7 @@ import { DEFAULT_ISOTROPIC_PARAMS, type ModelSlot, type ParameterSpecDto } from 
 import { SixViewsGridRenderer, projectXyztToBasis } from "../../src/renderer/sixViews.js";
 import type { DiagnosticCurveKind } from "../../src/ui/diagnosticsWindow.js";
 import { parseMathAst } from "../../src/ui/mathPreview.js";
+import { collectTransferables, serializeWorkerError } from "../../src/wasmWorker.js";
 
 describe("Frontend contracts", () => {
   it("supports A/B model slots and declarative parameter specs", () => {
@@ -497,5 +498,32 @@ describe("Frontend contracts", () => {
 
     expect(formatErrorMessage({ key: "error.sandbox.eval", params: { detail: "div0" } })).not.toContain("{detail}");
     expect(formatErrorMessage({ key: "error.sandbox.eval", params: { detail: "div0" } })).toContain("div0");
+    expect(t("ui.wasm.status.busy", { version: "0.1.3" })).toContain("0.1.3");
+  });
+
+  it("extracts unique transferable ArrayBuffers and serializes Worker errors cleanly", () => {
+    const pos = new Float32Array([1, 2, 3]);
+    const mask = new Uint8Array([1, 0, 1]);
+    const payload = { meta: { selected_count: 2 }, pos, dup: pos, mask };
+    const transfers = collectTransferables(payload);
+    expect(transfers).toHaveLength(2);
+    expect(transfers).toContain(pos.buffer);
+    expect(transfers).toContain(mask.buffer);
+    expect(collectTransferables(null)).toEqual([]);
+
+    expect(serializeWorkerError("error.wasm.no_catalog")).toEqual({
+      message: "error.wasm.no_catalog",
+      key: "error.wasm.no_catalog",
+    });
+    const structured = serializeWorkerError({
+      message: "error.catalog.invalid_format",
+      key: "error.catalog.invalid_format",
+      params: { detail: "fits" },
+    });
+    expect(structured).toEqual({
+      message: "error.catalog.invalid_format",
+      key: "error.catalog.invalid_format",
+      params: { detail: "fits" },
+    });
   });
 });

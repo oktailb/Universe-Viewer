@@ -493,7 +493,7 @@ async function fetchSliceCsvWithRetry(
 export async function fetchOnlineCatalogChunked(
   raw: OnlineQueryParams,
   handlers: {
-    onSliceCsv: (csv: string, isFirstSlice: boolean, dedup?: boolean) => number;
+    onSliceCsv: (csv: string, isFirstSlice: boolean, dedup?: boolean) => number | Promise<number>;
     onProgress?: (event: ChunkProgressEvent) => void;
   },
   signal?: AbortSignal,
@@ -547,7 +547,7 @@ export async function fetchOnlineCatalogChunked(
       const csv = await fetchSliceCsvWithRetry(spec, timeoutMs, params.delayMs, signal);
       const rowCount = countCsvDataRows(csv);
       if (rowCount > 0) {
-        loadedObjects = handlers.onSliceCsv(csv, isFirstLoaded, mergeMode);
+        loadedObjects = await handlers.onSliceCsv(csv, isFirstLoaded, mergeMode);
         isFirstLoaded = false;
       }
       slicesCompleted = i + 1;

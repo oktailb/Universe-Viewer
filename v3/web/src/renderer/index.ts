@@ -282,6 +282,7 @@ export interface CosmographyRenderer {
   setObserverFrame(raRad: number, decRad: number, betaRad: number): void;
   setOnFrameDrag?(cb: FrameDragCallback | null): void;
   setViewMode(mode: ViewMode): void;
+  setAbEnabled?(enabled: boolean): void;
   setMorphFactor(alpha: number): void;
   setPalette(palette: DisplayPalette): void;
   setAppearance(appearance: RenderAppearance): void;
@@ -616,6 +617,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private earthPosA: [number, number, number] = [0, 0, 0];
   private earthPosB: [number, number, number] = [0, 0, 0];
   private isoVisible = false;
+  private abEnabled = false;
   private viewMode: ViewMode = "morph";
   private morph = 0;
   private colorA: [number, number, number] = [...COLOR_MODEL_A];
@@ -1181,7 +1183,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   setPositionsA(positions: Float32Array): void {
     this.posA = positions;
     this.syncDisplaySlot("A");
-    if (this.posB.length === 0) {
+    if (this.abEnabled && this.posB.length === 0) {
       this.posB = positions;
       this.syncDisplaySlot("B");
     }
@@ -1189,6 +1191,26 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.rebuildOutOfDomainBuffers();
     this.rebuildRulerBuffers();
     this.render();
+  }
+
+  setAbEnabled(enabled: boolean): void {
+    if (this.abEnabled === enabled) {
+      return;
+    }
+    this.abEnabled = enabled;
+    if (!enabled) {
+      this.posB = new Float32Array(0);
+      this.scalarsB = new Float32Array(0);
+      this.renderPosB = new Float32Array(0);
+      this.renderScalarsB = new Float32Array(0);
+      this.dimPosB = new Float32Array(0);
+      this.scalarSelB = new Float32Array(0);
+      this.uploadBuffer(this.bufB, this.renderPosB);
+      this.uploadBuffer(this.bufScalarB, this.renderScalarsB);
+      this.uploadBuffer(this.bufDimB, this.dimPosB);
+      this.uploadBuffer(this.bufScalarSelB, this.scalarSelB);
+      this.render();
+    }
   }
 
   setPositionsB(positions: Float32Array): void {

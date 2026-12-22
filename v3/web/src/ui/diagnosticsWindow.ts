@@ -122,23 +122,26 @@ export interface DiagnosticsCallbacks {
       | "correlation_xi_2d"
     >,
     zMax: number,
-  ): Curve2DDto | null;
-  fetchVolumeDistortion(zMax: number): Curve2DDto | null;
-  fetchRedshiftHistogram(bins: number, selectionOnly: boolean): RedshiftHistogramDto | null;
+  ): Curve2DDto | null | Promise<Curve2DDto | null>;
+  fetchVolumeDistortion(zMax: number): Curve2DDto | null | Promise<Curve2DDto | null>;
+  fetchRedshiftHistogram(
+    bins: number,
+    selectionOnly: boolean,
+  ): RedshiftHistogramDto | null | Promise<RedshiftHistogramDto | null>;
   fetchRadialHomogeneity(
     bins: number,
     selectionOnly: boolean,
-  ): RadialHomogeneityReportDto | null;
+  ): RadialHomogeneityReportDto | null | Promise<RadialHomogeneityReportDto | null>;
   fetchCorrelationXi(
     bins: number,
     rMaxMpc: number,
     selectionOnly: boolean,
-  ): CorrelationReportDto | null;
+  ): CorrelationReportDto | null | Promise<CorrelationReportDto | null>;
   fetchCorrelationXi2d(
     bins: number,
     rMaxMpc: number,
     selectionOnly: boolean,
-  ): Correlation2DReportDto | null;
+  ): Correlation2DReportDto | null | Promise<Correlation2DReportDto | null>;
   getExportMetadata?: () => ExportMetadataHeader;
 }
 
@@ -252,6 +255,8 @@ export class DiagnosticsWindow {
   private legendObsItem: HTMLElement | null = null;
   private legendBItem: HTMLElement | null = null;
   private lastSnapshots: DiagnosticPanelSnapshot[] = [];
+  private refreshSeq = 0;
+  private pendingRefresh: Promise<void> | null = null;
 
   mount(root: HTMLElement, onClose: () => void, callbacks: DiagnosticsCallbacks): void {
     this.callbacks = callbacks;
@@ -469,10 +474,12 @@ export class DiagnosticsWindow {
     exportPngBtn.dataset.testid = "diagnostics-export-png-btn";
     bindText(exportPngBtn, "ui.export_png");
     exportPngBtn.addEventListener("click", () => {
-      const url = this.capturePngDataUrl();
-      if (url) {
-        triggerDataUrlDownload(url, `universe_diagnostic_${this.exportSlug()}.png`);
-      }
+      void (this.pendingRefresh ?? Promise.resolve()).then(() => {
+        const url = this.capturePngDataUrl();
+        if (url) {
+          triggerDataUrlDownload(url, `universe_diagnostic_${this.exportSlug()}.png`);
+        }
+      });
     });
 
     const exportSvgBtn = document.createElement("button");
@@ -481,14 +488,16 @@ export class DiagnosticsWindow {
     exportSvgBtn.dataset.testid = "diagnostics-export-svg-btn";
     bindText(exportSvgBtn, "ui.export_svg");
     exportSvgBtn.addEventListener("click", () => {
-      const svg = this.exportSvg();
-      if (svg) {
-        triggerBlobDownload(
-          new TextEncoder().encode(svg),
-          `universe_diagnostic_${this.exportSlug()}.svg`,
-          "image/svg+xml;charset=utf-8",
-        );
-      }
+      void (this.pendingRefresh ?? Promise.resolve()).then(() => {
+        const svg = this.exportSvg();
+        if (svg) {
+          triggerBlobDownload(
+            new TextEncoder().encode(svg),
+            `universe_diagnostic_${this.exportSlug()}.svg`,
+            "image/svg+xml;charset=utf-8",
+          );
+        }
+      });
     });
 
     exportRow.append(exportPngBtn, exportSvgBtn);
@@ -536,18 +545,20 @@ export class DiagnosticsWindow {
   }
 
   /** Computes and serializes a multi-panel diagnostic SVG grid (used by the complete PDF thesis report). */
-  exportSuiteSvg(
+  async exportSuiteSvg(
     kinds: DiagnosticCurveKind[],
     zMax = DEFAULT_Z_MAX,
     bins = DEFAULT_HIST_BINS,
     rMax = DEFAULT_CORR_RMAX_MPC,
     selOnly = false,
     theme: SvgTheme = "light",
-  ): string | null {
+  ): Promise<string | null> {
     if (!this.callbacks || kinds.length === 0) {
       return null;
     }
-    const snaps = kinds.map((kind) => this.fetchSnapshot(kind, zMax, bins, rMax, selOnly));
+    const snaps = await Promise.all(
+      kinds.map((kind) => this.fetchSnapshot(kind, zMax, bins, rMax, selOnly)),
+    );
     return this.buildSvgFromSnapshots(snaps, snaps.length > 1, theme, true);
   }
 
@@ -609,33 +620,33 @@ export class DiagnosticsWindow {
     return out.join("\n");
   }
 
-  private fetchSnapshot(
+  private async fetchSnapshot(
     kind: DiagnosticCurveKind,
     zMax: number,
     bins: number,
     rMax: number,
     selOnly: boolean,
-  ): DiagnosticPanelSnapshot {
+  ): Promise<DiagnosticPanelSnapshot> {
     const labelKey = CURVE_LABEL_KEY_BY_KIND.get(kind) ?? "ui.diagnostics.title";
     if (kind === "redshift_hist") {
       return {
         kind,
         labelKey,
-        histogram: this.callbacks?.fetchRedshiftHistogram(bins, selOnly) ?? null,
+        histogram: (await this.callbacks?.fetchRedshiftHistogram(bins, selOnly)) ?? null,
       };
     }
     if (kind === "radial_homogeneity") {
       return {
         kind,
         labelKey,
-        radial: this.callbacks?.fetchRadialHomogeneity(bins, selOnly) ?? null,
+        radial: (await this.callbacks?.fetchRadialHomogeneity(bins, selOnly)) ?? null,
       };
     }
     if (kind === "volume_distortion") {
       return {
         kind,
         labelKey,
-        curveA: this.callbacks?.fetchVolumeDistortion(zMax) ?? null,
+        curveA: (await this.callbacks?.fetchVolumeDistortion(zMax)) ?? null,
         curveB: null,
       };
     }
@@ -643,7 +654,7 @@ export class DiagnosticsWindow {
       return {
         kind,
         labelKey,
-        correlation: this.callbacks?.fetchCorrelationXi(bins, rMax, selOnly) ?? null,
+        correlation: (await this.callbacks?.fetchCorrelationXi(bins, rMax, selOnly)) ?? null,
       };
     }
     if (kind === "correlation_xi_2d") {
@@ -657,11 +668,16 @@ export class DiagnosticsWindow {
       return {
         kind,
         labelKey,
-        correlation2d: this.callbacks?.fetchCorrelationXi2d(gridBins, rMax, selOnly) ?? null,
+        correlation2d:
+          (await this.callbacks?.fetchCorrelationXi2d(gridBins, rMax, selOnly)) ?? null,
       };
     }
-    const curveA = this.callbacks?.fetchCurve("A", kind, zMax) ?? null;
-    const curveB = this.abEnabled ? (this.callbacks?.fetchCurve("B", kind, zMax) ?? null) : null;
+    const [curveA, curveB] = await Promise.all([
+      Promise.resolve(this.callbacks?.fetchCurve("A", kind, zMax) ?? null),
+      this.abEnabled
+        ? Promise.resolve(this.callbacks?.fetchCurve("B", kind, zMax) ?? null)
+        : Promise.resolve(null),
+    ]);
     return { kind, labelKey, curveA, curveB };
   }
 
@@ -754,6 +770,7 @@ export class DiagnosticsWindow {
     if (!this.callbacks || !this.canvas || !this.ctx || !this.kindSelect || !this.zMaxInput) {
       return;
     }
+    const seq = ++this.refreshSeq;
     const kinds = this.activeKinds();
     const hasHist = kinds.includes("redshift_hist") || kinds.includes("radial_homogeneity");
     const hasCorr = kinds.includes("correlation_xi") || kinds.includes("correlation_xi_2d");
@@ -781,39 +798,44 @@ export class DiagnosticsWindow {
     const rMax = Math.max(0, Number(this.rMaxInput?.value) || DEFAULT_CORR_RMAX_MPC);
     const selOnly = Boolean(this.hasSelection && this.selectionOnlyBox?.checked);
 
-    const snapshots: DiagnosticPanelSnapshot[] = kinds.map((kind) =>
-      this.fetchSnapshot(kind, zMax, bins, rMax, selOnly),
-    );
-    this.lastSnapshots = snapshots;
+    const run = Promise.all(
+      kinds.map((kind) => this.fetchSnapshot(kind, zMax, bins, rMax, selOnly)),
+    ).then((snapshots) => {
+      if (seq !== this.refreshSeq || !this.canvas || !this.ctx) {
+        return;
+      }
+      this.lastSnapshots = snapshots;
 
-    const ctx = this.ctx;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    ctx.fillStyle = BG_COLOR;
-    ctx.fillRect(0, 0, w, h);
+      const ctx = this.ctx;
+      const w = this.canvas.width;
+      const h = this.canvas.height;
+      ctx.fillStyle = BG_COLOR;
+      ctx.fillRect(0, 0, w, h);
 
-    const isMulti = this.multiMode && snapshots.length > 1;
-    const cols = isMulti ? 2 : 1;
-    const rows = Math.ceil(snapshots.length / cols);
-    const gap = isMulti ? MULTI_GAP_PX : 0;
-    const cellW = Math.floor((w - gap * (cols - 1)) / cols);
-    const cellH = Math.floor((h - gap * (rows - 1)) / rows);
+      const isMulti = this.multiMode && snapshots.length > 1;
+      const cols = isMulti ? 2 : 1;
+      const rows = Math.ceil(snapshots.length / cols);
+      const gap = isMulti ? MULTI_GAP_PX : 0;
+      const cellW = Math.floor((w - gap * (cols - 1)) / cols);
+      const cellH = Math.floor((h - gap * (rows - 1)) / rows);
 
-    const notes: string[] = [];
-    snapshots.forEach((snap, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      const rx = col * (cellW + gap);
-      const ry = row * (cellH + gap);
-      const note = this.drawPanelOnCanvasRect(ctx, rx, ry, cellW, cellH, snap, isMulti);
-      if (note) {
-        notes.push(note);
+      const notes: string[] = [];
+      snapshots.forEach((snap, idx) => {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const rx = col * (cellW + gap);
+        const ry = row * (cellH + gap);
+        const note = this.drawPanelOnCanvasRect(ctx, rx, ry, cellW, cellH, snap, isMulti);
+        if (note) {
+          notes.push(note);
+        }
+      });
+
+      if (this.statusEl) {
+        this.statusEl.textContent = isMulti ? notes.join(" · ") : (notes[0] ?? "");
       }
     });
-
-    if (this.statusEl) {
-      this.statusEl.textContent = isMulti ? notes.join(" · ") : (notes[0] ?? "");
-    }
+    this.pendingRefresh = run;
   }
 
   private drawPlotFrame(

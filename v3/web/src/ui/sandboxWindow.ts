@@ -62,9 +62,9 @@ export interface CustomModelConfigDto {
 }
 
 export interface SandboxWindowCallbacks {
-  onApplyConfigJson(slot: ModelSlot, json: string): void;
-  onRequestExportJson(slot: ModelSlot): string | null;
-  onLoadTemplateModel?(modelId: string): string | null;
+  onApplyConfigJson(slot: ModelSlot, json: string): void | Promise<void>;
+  onRequestExportJson(slot: ModelSlot): string | null | Promise<string | null>;
+  onLoadTemplateModel?(modelId: string): string | null | Promise<string | null>;
   getCurrentH0(slot: ModelSlot): number;
 }
 
@@ -829,13 +829,14 @@ export function mountSandboxWindow(
   }
   const currentTargetSlot = (): ModelSlot => (targetSlotSelect.value === "B" ? "B" : "A");
 
-  const tryApply = (json: string): void => {
+  const tryApply = async (json: string): Promise<void> => {
+    formDirtySinceApply = false;
     try {
-      callbacks.onApplyConfigJson(currentTargetSlot(), json);
-      formDirtySinceApply = false;
+      await callbacks.onApplyConfigJson(currentTargetSlot(), json);
       errorEl.hidden = true;
       errorEl.textContent = "";
     } catch (err) {
+      formDirtySinceApply = true;
       errorEl.textContent = formatErrorMessage(err);
       errorEl.hidden = false;
     }
@@ -845,22 +846,23 @@ export function mountSandboxWindow(
   templateLoadBtn.addEventListener("click", () => {
     const modelId = templateSelect.value;
     if (!modelId || !callbacks.onLoadTemplateModel) return;
-    try {
-      const rawJson = callbacks.onLoadTemplateModel(modelId);
-      if (!rawJson) return;
-      const parsed = JSON.parse(rawJson) as CustomModelConfigDto;
-      parsed.id = "sandbox_custom";
-      parsed.name_key = "model.sandbox.name";
-      parsed.description_key = "model.sandbox.description";
-      loadConfigIntoForm(parsed);
-      formDirtySinceApply = true;
-      jsonArea.value = JSON.stringify(parsed, null, 2);
-      errorEl.hidden = true;
-      errorEl.textContent = "";
-    } catch (err) {
-      errorEl.textContent = t("error.config.parse", { detail: String(err) });
-      errorEl.hidden = false;
-    }
+    void Promise.resolve(callbacks.onLoadTemplateModel(modelId))
+      .then((rawJson) => {
+        if (!rawJson) return;
+        const parsed = JSON.parse(rawJson) as CustomModelConfigDto;
+        parsed.id = "sandbox_custom";
+        parsed.name_key = "model.sandbox.name";
+        parsed.description_key = "model.sandbox.description";
+        loadConfigIntoForm(parsed);
+        formDirtySinceApply = true;
+        jsonArea.value = JSON.stringify(parsed, null, 2);
+        errorEl.hidden = true;
+        errorEl.textContent = "";
+      })
+      .catch((err) => {
+        errorEl.textContent = t("error.config.parse", { detail: String(err) });
+        errorEl.hidden = false;
+      });
   });
 
   for (const preset of SANDBOX_PRESETS) {
@@ -871,7 +873,7 @@ export function mountSandboxWindow(
     btn.addEventListener("click", () => {
       loadConfigIntoForm(preset.config);
       jsonArea.value = JSON.stringify(preset.config, null, 2);
-      tryApply(JSON.stringify(preset.config));
+      void tryApply(JSON.stringify(preset.config));
     });
     presetRow.append(btn);
   }
@@ -887,11 +889,12 @@ export function mountSandboxWindow(
   jsonArea.rows = 6;
   jsonArea.dataset.testid = "sandbox-json";
 
-  const resolveExportJson = (): string => {
+  const resolveExportJson = async (): Promise<string> => {
     if (formDirtySinceApply) {
       return JSON.stringify(buildConfig(), null, 2);
     }
-    return callbacks.onRequestExportJson(currentTargetSlot()) ?? JSON.stringify(buildConfig(), null, 2);
+    const exported = await callbacks.onRequestExportJson(currentTargetSlot());
+    return exported ?? JSON.stringify(buildConfig(), null, 2);
   };
 
   const jsonActions = document.createElement("div");
@@ -901,7 +904,9 @@ export function mountSandboxWindow(
   exportBtn.className = "header-btn sandbox-mini-btn";
   bindText(exportBtn, "ui.sandbox.json.export");
   exportBtn.addEventListener("click", () => {
-    jsonArea.value = resolveExportJson();
+    void resolveExportJson().then((raw) => {
+      jsonArea.value = raw;
+    });
   });
 
   const importBtn = document.createElement("button");
@@ -912,7 +917,7 @@ export function mountSandboxWindow(
     try {
       const parsed = JSON.parse(jsonArea.value) as CustomModelConfigDto;
       loadConfigIntoForm(parsed);
-      tryApply(jsonArea.value);
+      void tryApply(jsonArea.value);
     } catch (err) {
       errorEl.textContent = t("error.config.parse", { detail: String(err) });
       errorEl.hidden = false;
@@ -920,15 +925,16 @@ export function mountSandboxWindow(
   });
 
   const triggerJsonDownload = (): void => {
-    const content = resolveExportJson();
-    jsonArea.value = content;
-    const blob = new Blob([content], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "sandbox_model.json";
-    a.click();
-    URL.revokeObjectURL(url);
+    void resolveExportJson().then((content) => {
+      jsonArea.value = content;
+      const blob = new Blob([content], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "sandbox_model.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    });
   };
 
   const downloadBtn = document.createElement("button");

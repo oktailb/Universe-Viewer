@@ -73,7 +73,7 @@ export interface ObserverLocks {
 }
 
 export interface SelectionSummaryDto {
-  mask: number[];
+  mask?: number[];
   selected_count: number;
   total_count: number;
   z_min: number | null;
@@ -1787,6 +1787,8 @@ export class DomUniverseUiController implements UniverseUiController {
         { value: "50000", label: "50 000" },
         { value: "100000", label: "100 000" },
         { value: "200000", label: "200 000" },
+        { value: "500000", label: "500 000" },
+        { value: "1000000", label: "1 000 000" },
       ],
       String(this.displayCap),
       (val) => {

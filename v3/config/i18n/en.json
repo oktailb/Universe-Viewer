@@ -110,6 +110,7 @@
     "ui.locale.de": "DE · Deutsch",
     "ui.wasm.status.loading": "Initializing…",
     "ui.wasm.status.ready": "uv-wasm v{version} engine ready.",
+    "ui.wasm.status.busy": "Computing (uv-wasm v{version})…",
     "ui.wasm.status.missing": "WASM module not built (run `npm run build:wasm`).",
     "ui.wasm.status.error": "WASM initialization error: {detail}",
     "ui.catalog.import.label": "Load catalog (ASCII / CSV / TSV / JSON / VOTable / HTML / FITS / .gz)",

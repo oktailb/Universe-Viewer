@@ -2,9 +2,18 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   base: process.env.BASE_PATH ?? "/",
+  worker: {
+    format: "es",
+  },
+  optimizeDeps: {
+    exclude: ["./src/wasm/uv_wasm.js"],
+  },
   server: {
     port: 5173,
     strictPort: true,
+    warmup: {
+      clientFiles: ["./src/main.ts", "./src/wasmWorker.ts"],
+    },
     fs: {
       allow: [".."],
     },

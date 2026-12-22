@@ -96,6 +96,7 @@ import {
   triggerBlobDownload,
   triggerDataUrlDownload,
 } from "./catalogStorage.js";
+import { WasmSessionClient } from "./wasmClient.js";
 
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -113,183 +114,6 @@ const DIAGNOSTIC_A_MAX = 1.0;
 const DIAGNOSTIC_MIN_A_MIN = 0.01;
 const DIAGNOSTIC_MAX_A_MIN = 0.95;
 const INITIAL_OBSERVER_FRAME_DEG: ObserverFrameDeg = { raDeg: 35, decDeg: 20, betaDeg: 0 };
-
-interface WasmSessionHandle {
-  list_model_ids(): string[];
-  list_models?(): ModelOptionDto[];
-  get_slot_model_id(slot: string): string;
-  get_slot_geometry(slot: string): string;
-  set_slot_model(slot: string, modelId: string): void;
-  get_report_metadata(): ReportMetadataDto;
-  get_model_parameters(slot: string): ParameterSpecDto[];
-  get_model_parameter(slot: string, paramId: string): number;
-  set_model_parameter(slot: string, paramId: string, value: number): void;
-  load_catalog(raw: string, format: string): number;
-  append_catalog(raw: string, format: string): number;
-  append_catalog_dedup(raw: string, format: string): number;
-  export_catalog_csv(mask: Uint8Array): string;
-  export_catalog_votable_xml(mask: Uint8Array): string;
-  export_catalog_json(mask: Uint8Array): string;
-  load_catalog_bytes(bytes: Uint8Array, format: string): number;
-  set_sandbox_model(
-    slot: string,
-    hubbleExpr: string | undefined,
-    distanceExpr: string | undefined,
-    h0: number,
-  ): void;
-  set_sandbox_config_json(slot: string, configJson: string): void;
-  get_sandbox_config_json(): string | null | undefined;
-  get_sandbox_config_json_for(slot: string): string | undefined;
-  export_model_template_json(modelId: string): string;
-  get_slot_equation_config_json(slot: string): string;
-  object_count(): number;
-  compute_positions_f32(slot: string): Float32Array;
-  compute_positions_projected_f32(slot: string, projection: string): Float32Array;
-  compute_positions_4d_f32(slot: string): Float32Array;
-  compute_observer_basis_f32(
-    slot: string,
-    raRad: number,
-    decRad: number,
-    betaRad: number,
-  ): Float32Array;
-  compute_six_projections_f32(
-    slot: string,
-    raRad: number,
-    decRad: number,
-    betaRad: number,
-  ): Float32Array;
-  compute_object_scalars_f32(slot: string, metric: string): Float32Array;
-  generate_isotropic_cone_f32(
-    slot: string,
-    count: number,
-    zMin: number,
-    zMax: number,
-    centerRaRad: number,
-    centerDecRad: number,
-    halfAngleRad: number,
-    seed: bigint,
-    sigmaVKmS?: number,
-  ): Float32Array;
-  generate_isotropic_cone_projected_f32(
-    slot: string,
-    count: number,
-    zMin: number,
-    zMax: number,
-    centerRaRad: number,
-    centerDecRad: number,
-    halfAngleRad: number,
-    seed: bigint,
-    projection: string,
-    sigmaVKmS?: number,
-  ): Float32Array;
-  generate_isotropic_six_projections_f32(
-    slot: string,
-    count: number,
-    zMin: number,
-    zMax: number,
-    centerRaRad: number,
-    centerDecRad: number,
-    halfAngleRad: number,
-    seed: bigint,
-    obsRaRad: number,
-    obsDecRad: number,
-    obsBetaRad: number,
-    sigmaVKmS?: number,
-  ): Float32Array;
-  compute_distance_curve(slot: string, zMax: number, samples: number): Curve2DDto;
-  compute_volume_distortion_curve(zMax: number, samples: number): Curve2DDto;
-  compute_lookback_curve(slot: string, zMax: number, samples: number): Curve2DDto;
-  compute_spacetime_curve(slot: string, zMax: number, samples: number): Curve2DDto;
-  compute_scale_factor_curve(slot: string, aMax: number, samples: number): Curve2DDto;
-  compute_integrand_curve(slot: string, aMin: number, aMax: number, samples: number): Curve2DDto;
-  set_radial_mode(mode: string): void;
-  get_radial_mode(): string;
-  compute_lookback_times_f32(slot: string): Float32Array;
-  get_present_age_gyr(slot: string): number | undefined;
-  compute_iso_age_curve(
-    omMax: number,
-    targetAgeGyr: number,
-    h0: number,
-    samples: number,
-  ): Curve2DDto;
-  compute_causal_cells(om0: number, ol0: number, zDec: number): number;
-  compute_iso_causal_cells_curve(
-    omMax: number,
-    targetCells: number,
-    zDec: number,
-    samples: number,
-  ): Curve2DDto;
-  get_earth_marker(
-    slot: string,
-    raRad: number,
-    decRad: number,
-    betaRad: number,
-    projection: string,
-  ): { xyz: [number, number, number]; proj_xyzt: [number, number, number, number] };
-  compute_omega_plane_curves(omMax: number, samples: number): OmegaPlaneCurvesDto;
-  get_object_info(index: number): CatalogObjectInfoDto;
-  measure_geodesic(
-    indexA: number,
-    indexB: number,
-    includeB: boolean,
-  ): GeodesicMeasurementDto;
-  compute_redshift_histogram(
-    mask: Uint8Array,
-    bins: number,
-    includeB: boolean,
-  ): RedshiftHistogramDto;
-  compute_radial_homogeneity(
-    mask: Uint8Array,
-    bins: number,
-    includeB: boolean,
-  ): RadialHomogeneityReportDto;
-  compute_correlation_xi(
-    mask: Uint8Array,
-    bins: number,
-    rMaxMpc: number,
-    includeB: boolean,
-  ): CorrelationReportDto;
-  compute_correlation_xi_2d(
-    mask: Uint8Array,
-    binsPerp: number,
-    binsPara: number,
-    rMaxMpc: number,
-    includeB: boolean,
-  ): Correlation2DReportDto;
-  select_hypercube(
-    slot: string,
-    raRad: number,
-    decRad: number,
-    betaRad: number,
-    minX: number,
-    minY: number,
-    minZ: number,
-    minT: number,
-    maxX: number,
-    maxY: number,
-    maxZ: number,
-    maxT: number,
-  ): SelectionSummaryDto;
-  compare_ab(): ComparisonReportDto;
-  get_slot_domain_status(slot: string): SlotDomainStatusDto;
-  get_slot_oob_mask_u8(slot: string): Uint8Array;
-  set_topology_config(mode: string, lxMpc: number, lyMpc: number, lzMpc: number): void;
-  get_topology_status(slot: string): TopologyStatusDto;
-  get_topology_wireframe_3d_f32(slot: string, projection: string): Float32Array;
-  get_topology_wireframe_4d_f32(slot: string): Float32Array;
-  compute_topology_replicas_3d_f32(
-    slot: string,
-    projection: string,
-    maxTotalPoints: number,
-  ): Float32Array;
-  compute_topology_replicas_4d_f32(slot: string, maxTotalPoints: number): Float32Array;
-}
-
-type WasmModule = {
-  default: () => Promise<unknown>;
-  crate_version: () => string;
-  UniverseSession: new () => WasmSessionHandle;
-};
 
 /** Infers the catalog format token expected by `uv-wasm` from a filename extension. */
 export function inferCatalogFormat(filename: string): string {
@@ -342,17 +166,6 @@ export async function readCatalogFileBytes(file: File): Promise<Uint8Array> {
   }
   const stream = file.stream().pipeThrough(new DecompressionStream("gzip"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-
-async function tryLoadWasm(): Promise<WasmModule | null> {
-  const wasmModules = import.meta.glob<WasmModule>("./wasm/uv_wasm.js");
-  const loader = wasmModules["./wasm/uv_wasm.js"];
-  if (!loader) {
-    return null;
-  }
-  const mod = await loader();
-  await mod.default();
-  return mod;
 }
 
 export async function bootstrap(): Promise<void> {
@@ -410,8 +223,18 @@ export async function bootstrap(): Promise<void> {
     renderer.attach(canvas);
   }
 
-  let session: WasmSessionHandle | null = null;
+  let session: WasmSessionClient | null = null;
   let wasmVersion = "";
+  const setStatusBusy = (): void => {
+    if (!wasmVersion) return;
+    statusEl.dataset.state = "busy";
+    statusEl.textContent = t("ui.wasm.status.busy", { version: wasmVersion });
+  };
+  const setStatusReady = (): void => {
+    if (!wasmVersion) return;
+    statusEl.dataset.state = "ready";
+    statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
+  };
   let ui: DomUniverseUiController | null = null;
   let colorsController: ColorsWindowController | null = null;
   let sandboxController: SandboxWindowController | null = null;
@@ -445,6 +268,7 @@ export async function bootstrap(): Promise<void> {
   let frameDeg: ObserverFrameDeg = { ...INITIAL_OBSERVER_FRAME_DEG };
   let activeAngleUnit: AngleUnit = "deg";
   const paramSpecs: Record<ModelSlot, ParameterSpecDto[]> = { A: [], B: [] };
+  const cachedParamValues: Record<ModelSlot, Record<string, number>> = { A: {}, B: {} };
 
   // Dirty flags prevent redundant WASM recomputation when only one slot or the view mode changes.
   let dirtyA = true;
@@ -474,6 +298,9 @@ export async function bootstrap(): Promise<void> {
   let domainStatusA: SlotDomainStatusDto | null = null;
   let domainStatusB: SlotDomainStatusDto | null = null;
   let rafHandle: number | null = null;
+  let flushInFlight = false;
+  let flushQueued = false;
+  let selectionSeq = 0;
 
   const updateDomainBanner = (): void => {
     if (!domainWarningBannerEl) {
@@ -495,7 +322,7 @@ export async function bootstrap(): Promise<void> {
           : ds.boundary_radius_mpc;
       text.textContent = t("ui.domain.warning_slot", {
         slot: t(slot === "A" ? "ui.slot.a.label" : "ui.slot.b.label"),
-        model: session.get_slot_model_id(slot),
+        model: session.slotModelId(slot),
         oob: ds.out_of_domain_count,
         total: ds.total_count,
         zMin: ds.oob_min_z !== null ? ds.oob_min_z.toFixed(2) : t("ui.ab.na"),
@@ -532,15 +359,19 @@ export async function bootstrap(): Promise<void> {
   };
   let rulerIndices: [number | null, number | null] = [null, null];
 
-  const updateEarthMarkers = (ra: number, dec: number, beta: number): void => {
+  const updateEarthMarkers = async (ra: number, dec: number, beta: number): Promise<void> => {
     if (!session) {
       return;
     }
     try {
-      earthMarkerA = session.get_earth_marker("A", ra, dec, beta, projection3dMode);
-      earthMarkerB = abEnabled
-        ? session.get_earth_marker("B", ra, dec, beta, projection3dMode)
-        : earthMarkerA;
+      const [mA, mB] = await Promise.all([
+        session.getEarthMarker("A", ra, dec, beta, projection3dMode),
+        abEnabled
+          ? session.getEarthMarker("B", ra, dec, beta, projection3dMode)
+          : Promise.resolve(null),
+      ]);
+      earthMarkerA = mA;
+      earthMarkerB = mB ?? mA;
       renderer.setEarthPositions(earthMarkerA.xyz, earthMarkerB.xyz);
       sixViews.setEarthProjected(earthMarkerA.proj_xyzt, earthMarkerB.proj_xyzt);
     } catch {
@@ -555,16 +386,16 @@ export async function bootstrap(): Promise<void> {
     ui?.setRulerState(null, null);
   };
 
-  const refreshRulerMeasurement = (): void => {
+  const refreshRulerMeasurement = async (): Promise<void> => {
     const [idxA, idxB] = rulerIndices;
-    if (!session || !ui || session.object_count() === 0 || idxA === null) {
+    if (!session || !ui || session.objectCount() === 0 || idxA === null) {
       return;
     }
     try {
       if (idxB === null) {
-        ui.setRulerState(session.get_object_info(idxA), null);
+        ui.setRulerState(await session.getObjectInfo(idxA), null);
       } else {
-        ui.setRulerState(null, session.measure_geodesic(idxA, idxB, abEnabled));
+        ui.setRulerState(null, await session.measureGeodesic(idxA, idxB, abEnabled));
       }
     } catch {
       clearRulerState();
@@ -572,7 +403,7 @@ export async function bootstrap(): Promise<void> {
   };
 
   const handleRulerPick = (index: number): void => {
-    if (!session || !ui || index < 0 || index >= session.object_count()) {
+    if (!session || !ui || index < 0 || index >= session.objectCount()) {
       return;
     }
     const [idxA, idxB] = rulerIndices;
@@ -583,10 +414,11 @@ export async function bootstrap(): Promise<void> {
     }
     renderer.setRulerIndices(rulerIndices[0], rulerIndices[1]);
     sixViews.setRulerIndices(rulerIndices[0], rulerIndices[1]);
-    refreshRulerMeasurement();
+    void refreshRulerMeasurement();
   };
 
   const clearSelectionState = (): void => {
+    selectionSeq += 1;
     activeCube = null;
     cubeFrameRad = null;
     lastSelection = null;
@@ -600,13 +432,14 @@ export async function bootstrap(): Promise<void> {
     ui?.setSelectionSummary(null);
   };
 
-  const evaluateSelection = (): void => {
-    if (!session || !ui || !activeCube || !cubeFrameRad || session.object_count() === 0) {
+  const evaluateSelection = async (): Promise<void> => {
+    if (!session || !ui || !activeCube || !cubeFrameRad || session.objectCount() === 0) {
       clearSelectionState();
       return;
     }
+    const seq = ++selectionSeq;
     const evalSlot: ModelSlot = abEnabled && currentMorph > 0.5 ? "B" : "A";
-    const summary = session.select_hypercube(
+    const { summary, mask } = await session.selectHypercubeFast(
       evalSlot,
       cubeFrameRad.ra,
       cubeFrameRad.dec,
@@ -620,8 +453,11 @@ export async function bootstrap(): Promise<void> {
       activeCube.z[1],
       activeCube.t[1],
     );
+    if (seq !== selectionSeq) {
+      return;
+    }
     lastSelection = summary;
-    selectionLockedMask = new Uint8Array(summary.mask);
+    selectionLockedMask = mask;
     if (summary.selected_count === 0) {
       renderer.setIsolateSelection(false);
       sixViews.setIsolateSelection(false);
@@ -633,7 +469,7 @@ export async function bootstrap(): Promise<void> {
   };
 
   const applyBoxSelection = (box: AxisBoxSelection): void => {
-    if (!session || session.object_count() === 0) {
+    if (!session || session.objectCount() === 0) {
       return;
     }
     const ra = frameDeg.raDeg * DEG_TO_RAD;
@@ -659,15 +495,15 @@ export async function bootstrap(): Promise<void> {
     }
     activeCube[box.axisX] = [box.minX, box.maxX];
     activeCube[box.axisY] = [box.minY, box.maxY];
-    evaluateSelection();
+    void evaluateSelection();
   };
 
   const syncCurvatureBadge = (): void => {
     if (!session || !ui) {
       return;
     }
-    const geomA = session.get_slot_geometry("A");
-    const geomB = session.get_slot_geometry("B");
+    const geomA = session.slotGeometry("A");
+    const geomB = session.slotGeometry("B");
     if (abEnabled) {
       ui.setCurvatureInfo(geomA, geomB);
       ui.setProjection3dCurvedActive(geomA !== "flat" || geomB !== "flat");
@@ -677,58 +513,57 @@ export async function bootstrap(): Promise<void> {
     }
   };
 
-  const syncSlotValues = (slot: ModelSlot): void => {
+  const syncSlotValues = async (slot: ModelSlot): Promise<void> => {
     if (!session || !ui) {
       return;
     }
+    const entries = await Promise.all(
+      paramSpecs[slot].map(async (spec) => {
+        const val = await session!.getModelParameter(slot, spec.id);
+        return [spec.id, val] as const;
+      }),
+    );
     const values: Record<string, number> = {};
-    for (const spec of paramSpecs[slot]) {
-      values[spec.id] = session.get_model_parameter(slot, spec.id);
+    for (const [k, v] of entries) {
+      values[k] = v;
     }
+    cachedParamValues[slot] = values;
     ui.syncParameterValues(slot, values);
     if (slot === "A" && values.Om0 !== undefined && values.Ode0 !== undefined) {
       ui.setOmegaPlanePoint(values.Om0, values.Ode0);
-      updateOmegaCausalReadout(values.Om0, values.Ode0);
+      void updateOmegaCausalReadout(values.Om0, values.Ode0);
     } else if (slot === "A") {
       ui.setOmegaPlaneCausalCount(null);
     }
   };
 
-  const updateOmegaCausalReadout = (om0?: number, ol0?: number): void => {
+  const updateOmegaCausalReadout = async (om0?: number, ol0?: number): Promise<void> => {
     if (!session || !ui) {
       return;
     }
-    let om = om0;
-    let ol = ol0;
+    let om = om0 ?? cachedParamValues.A.Om0;
+    let ol = ol0 ?? cachedParamValues.A.Ode0;
     if (om === undefined || ol === undefined) {
       try {
-        om = session.get_model_parameter("A", "Om0");
-        ol = session.get_model_parameter("A", "Ode0");
+        om = await session.getModelParameter("A", "Om0");
+        ol = await session.getModelParameter("A", "Ode0");
       } catch {
         ui.setOmegaPlaneCausalCount(null);
         return;
       }
     }
     try {
-      const cells = session.compute_causal_cells(om, ol, omegaPlaneParams.zDecoupling);
+      const cells = await session.computeCausalCells(om, ol, omegaPlaneParams.zDecoupling);
       ui.setOmegaPlaneCausalCount(cells);
     } catch {
       ui.setOmegaPlaneCausalCount(null);
     }
   };
 
-  const readSlotH0 = (slot: ModelSlot): number => {
-    if (!session) {
-      return DEFAULT_H0_GYR;
-    }
-    try {
-      return session.get_model_parameter(slot, "H0");
-    } catch {
-      return DEFAULT_H0_GYR;
-    }
-  };
+  const readSlotH0 = (slot: ModelSlot): number =>
+    cachedParamValues[slot]?.H0 ?? session?.slotH0(slot) ?? DEFAULT_H0_GYR;
 
-  const updateIsoAgeCurves = (): void => {
+  const updateIsoAgeCurves = async (): Promise<void> => {
     if (!session || !ui) {
       return;
     }
@@ -737,10 +572,10 @@ export async function bootstrap(): Promise<void> {
     const causalKey = `${omegaPlaneParams.zDecoupling}|${omegaPlaneParams.targetCausalCells}`;
     if (ageKey !== lastAgeKey) {
       lastAgeKey = ageKey;
-      const safeIso = (targetGyr: number): Curve2DDto | null => {
+      const safeIso = async (targetGyr: number): Promise<Curve2DDto | null> => {
         if (!session || targetGyr <= 0) return null;
         try {
-          return session.compute_iso_age_curve(
+          return await session.computeIsoAgeCurve(
             OMEGA_PLANE_OM_MAX,
             targetGyr,
             h0,
@@ -753,17 +588,18 @@ export async function bootstrap(): Promise<void> {
       const lowTarget = omegaPlaneParams.targetAgeGyr - omegaPlaneParams.deltaAgeGyr;
       const highTarget = omegaPlaneParams.targetAgeGyr + omegaPlaneParams.deltaAgeGyr;
       const hasBand = omegaPlaneParams.deltaAgeGyr > 0;
-      ui.setOmegaPlaneIsoAgeBand(
+      const [centerCurve, lowCurve, highCurve] = await Promise.all([
         safeIso(omegaPlaneParams.targetAgeGyr),
-        hasBand ? safeIso(lowTarget) : null,
-        hasBand ? safeIso(highTarget) : null,
-      );
+        hasBand ? safeIso(lowTarget) : Promise.resolve(null),
+        hasBand ? safeIso(highTarget) : Promise.resolve(null),
+      ]);
+      ui.setOmegaPlaneIsoAgeBand(centerCurve, lowCurve, highCurve);
     }
     if (causalKey !== lastCausalKey) {
       lastCausalKey = causalKey;
       let causalCurve: Curve2DDto | null = null;
       try {
-        causalCurve = session.compute_iso_causal_cells_curve(
+        causalCurve = await session.computeIsoCausalCellsCurve(
           OMEGA_PLANE_OM_MAX,
           omegaPlaneParams.targetCausalCells,
           omegaPlaneParams.zDecoupling,
@@ -773,15 +609,15 @@ export async function bootstrap(): Promise<void> {
         causalCurve = null;
       }
       ui.setOmegaPlaneCausalCurve(causalCurve);
-      updateOmegaCausalReadout();
+      await updateOmegaCausalReadout();
     }
   };
 
-  const syncEpochSliceFilter = (): void => {
+  const syncEpochSliceFilter = async (): Promise<void> => {
     if (!session || !ui) {
       return;
     }
-    const count = session.object_count();
+    const count = session.objectCount();
     if (!epochSlice.enabled || count === 0) {
       renderer.setEpochMask?.(null, false);
       sixViews.setEpochMask(null, false);
@@ -789,8 +625,11 @@ export async function bootstrap(): Promise<void> {
       return;
     }
     if (dirtyLookback || cachedLookbackA.length !== count) {
-      cachedLookbackA = session.compute_lookback_times_f32("A");
-      const age0 = session.get_present_age_gyr("A");
+      const [lb, age0] = await Promise.all([
+        session.computeLookbackTimesF32("A"),
+        session.getPresentAgeGyr("A"),
+      ]);
+      cachedLookbackA = lb;
       let maxFinite = 0;
       for (let i = 0; i < cachedLookbackA.length; i += 1) {
         const v = cachedLookbackA[i];
@@ -827,14 +666,20 @@ export async function bootstrap(): Promise<void> {
     ui.setEpochBounds?.(cachedPresentAgeA, matched, count);
   };
 
-  const flushScene = (): void => {
+  const flushScene = async (): Promise<void> => {
     rafHandle = null;
     if (!session || !ui) {
       return;
     }
+    if (flushInFlight) {
+      flushQueued = true;
+      return;
+    }
+    flushInFlight = true;
+    setStatusBusy();
     syncCurvatureBadge();
-    updateIsoAgeCurves();
-    const count = session.object_count();
+    void updateIsoAgeCurves();
+    const count = session.objectCount();
     ui.setCatalogCount(count);
 
     try {
@@ -851,7 +696,7 @@ export async function bootstrap(): Promise<void> {
         );
         const isoSeed = BigInt(Math.max(0, Math.round(isoParams.seed)));
         if (activeViewMode === "six" && dirtyIsoSix) {
-          const isoSix = session.generate_isotropic_six_projections_f32(
+          const isoSix = await session.generateIsotropicSixProjectionsF32(
             "A",
             isoParams.count,
             isoParams.zMin,
@@ -868,7 +713,7 @@ export async function bootstrap(): Promise<void> {
           sixViews.setIsotropicProjections(isoSix);
           dirtyIsoSix = false;
         } else if (activeViewMode !== "six" && dirtyIso) {
-          const isoPositions = session.generate_isotropic_cone_projected_f32(
+          const isoPositions = await session.generateIsotropicConeProjectedF32(
             "A",
             isoParams.count,
             isoParams.zMin,
@@ -906,13 +751,13 @@ export async function bootstrap(): Promise<void> {
       } else {
         const refreshSlotDomain = dirtyA || dirtySixA || dirtyB || dirtySixB;
         if (refreshSlotDomain) {
-          domainStatusA = session.get_slot_domain_status("A");
+          domainStatusA = await session.getSlotDomainStatus("A");
           cachedOobMaskA =
-            domainStatusA.out_of_domain_count > 0 ? session.get_slot_oob_mask_u8("A") : null;
+            domainStatusA.out_of_domain_count > 0 ? await session.getSlotOobMaskU8("A") : null;
           if (abEnabled) {
-            domainStatusB = session.get_slot_domain_status("B");
+            domainStatusB = await session.getSlotDomainStatus("B");
             cachedOobMaskB =
-              domainStatusB.out_of_domain_count > 0 ? session.get_slot_oob_mask_u8("B") : null;
+              domainStatusB.out_of_domain_count > 0 ? await session.getSlotOobMaskU8("B") : null;
           } else {
             domainStatusB = null;
             cachedOobMaskB = null;
@@ -931,13 +776,13 @@ export async function bootstrap(): Promise<void> {
           updateDomainBanner();
         }
         if (epochSlice.enabled || dirtyLookback) {
-          syncEpochSliceFilter();
+          await syncEpochSliceFilter();
         }
         if (appearance.colorBy !== "solid" && (dirtyScalarsA || (abEnabled && dirtyScalarsB))) {
           const metric = appearance.colorBy;
           const catalogOnlyMetric = metric === "redshift" || metric === "magnitude";
           if (dirtyScalarsA) {
-            cachedScalarsA = session.compute_object_scalars_f32("A", metric);
+            cachedScalarsA = await session.computeObjectScalarsF32("A", metric);
             renderer.setScalarsA(cachedScalarsA);
             dirtyScalarsA = false;
           }
@@ -945,7 +790,7 @@ export async function bootstrap(): Promise<void> {
             cachedScalarsB =
               catalogOnlyMetric || metric === "ab_diff"
                 ? cachedScalarsA
-                : session.compute_object_scalars_f32("B", metric);
+                : await session.computeObjectScalarsF32("B", metric);
             renderer.setScalarsB(cachedScalarsB);
             dirtyScalarsB = false;
           }
@@ -960,31 +805,46 @@ export async function bootstrap(): Promise<void> {
           const dataChanged = dirtySixA || (abEnabled && dirtySixB);
           if (dataChanged) {
             if (dirtySixA) {
-              cached4dA = session.compute_positions_4d_f32("A");
+              cached4dA = await session.computePositions4dF32("A");
               dirtySixA = false;
             }
             if (abEnabled && dirtySixB) {
-              cached4dB = session.compute_positions_4d_f32("B");
+              cached4dB = await session.computePositions4dF32("B");
               dirtySixB = false;
             }
             dirtySixBasis = true;
             dirtyTopology = true;
           }
           if (dirtyTopology) {
-            const topoStatus = session.get_topology_status("A");
+            const topoStatus = await session.getTopologyStatus("A");
             ui.setTopologyStatus?.(topoStatus);
             const active = topoStatus.mode !== "none";
-            const wireA = active && topologyState.showWireframe ? session.get_topology_wireframe_4d_f32("A") : new Float32Array(0);
-            const repA = active && topologyState.showReplicas ? session.compute_topology_replicas_4d_f32("A", MAX_TOPOLOGY_REPLICA_POINTS) : new Float32Array(0);
-            const wireB = abEnabled && active && topologyState.showWireframe ? session.get_topology_wireframe_4d_f32("B") : wireA;
-            const repB = abEnabled && active && topologyState.showReplicas ? session.compute_topology_replicas_4d_f32("B", MAX_TOPOLOGY_REPLICA_POINTS) : repA;
-            sixViews.setTopology4d(repA, repB, wireA, wireB);
+            const [wireA, repA, wireB, repB] = await Promise.all([
+              active && topologyState.showWireframe
+                ? session.getTopologyWireframe4dF32("A")
+                : Promise.resolve(new Float32Array(0)),
+              active && topologyState.showReplicas
+                ? session.computeTopologyReplicas4dF32("A", MAX_TOPOLOGY_REPLICA_POINTS)
+                : Promise.resolve(new Float32Array(0)),
+              abEnabled && active && topologyState.showWireframe
+                ? session.getTopologyWireframe4dF32("B")
+                : Promise.resolve(new Float32Array(0)),
+              abEnabled && active && topologyState.showReplicas
+                ? session.computeTopologyReplicas4dF32("B", MAX_TOPOLOGY_REPLICA_POINTS)
+                : Promise.resolve(new Float32Array(0)),
+            ]);
+            sixViews.setTopology4d(
+              repA,
+              abEnabled ? repB : repA,
+              wireA,
+              abEnabled ? wireB : wireA,
+            );
             dirtyTopology = false;
           }
           if (dirtySixBasis) {
-            cachedBasisA = session.compute_observer_basis_f32("A", ra, dec, beta);
+            cachedBasisA = await session.computeObserverBasisF32("A", ra, dec, beta);
             cachedBasisB = abEnabled
-              ? session.compute_observer_basis_f32("B", ra, dec, beta)
+              ? await session.computeObserverBasisF32("B", ra, dec, beta)
               : cachedBasisA;
             dirtySixBasis = false;
             if (dataChanged) {
@@ -1001,37 +861,60 @@ export async function bootstrap(): Promise<void> {
         } else {
           if (dirtyA) {
             renderer.setPositionsA(
-              session.compute_positions_projected_f32("A", projection3dMode),
+              await session.computePositionsProjectedF32("A", projection3dMode),
             );
             dirtyA = false;
             dirtyTopology = true;
           }
           if (abEnabled && dirtyB) {
             renderer.setPositionsB(
-              session.compute_positions_projected_f32("B", projection3dMode),
+              await session.computePositionsProjectedF32("B", projection3dMode),
             );
             dirtyB = false;
             dirtyTopology = true;
           }
           if (dirtyTopology) {
-            const topoStatus = session.get_topology_status("A");
+            const topoStatus = await session.getTopologyStatus("A");
             ui.setTopologyStatus?.(topoStatus);
             const active = topoStatus.mode !== "none";
-            const wireA = active && topologyState.showWireframe ? session.get_topology_wireframe_3d_f32("A", projection3dMode) : new Float32Array(0);
-            const repA = active && topologyState.showReplicas ? session.compute_topology_replicas_3d_f32("A", projection3dMode, MAX_TOPOLOGY_REPLICA_POINTS) : new Float32Array(0);
-            const wireB = abEnabled && active && topologyState.showWireframe ? session.get_topology_wireframe_3d_f32("B", projection3dMode) : wireA;
-            const repB = abEnabled && active && topologyState.showReplicas ? session.compute_topology_replicas_3d_f32("B", projection3dMode, MAX_TOPOLOGY_REPLICA_POINTS) : repA;
-            renderer.setTopologyGeometry?.(repA, repB, wireA, wireB);
+            const [wireA, repA, wireB, repB] = await Promise.all([
+              active && topologyState.showWireframe
+                ? session.getTopologyWireframe3dF32("A", projection3dMode)
+                : Promise.resolve(new Float32Array(0)),
+              active && topologyState.showReplicas
+                ? session.computeTopologyReplicas3dF32(
+                    "A",
+                    projection3dMode,
+                    MAX_TOPOLOGY_REPLICA_POINTS,
+                  )
+                : Promise.resolve(new Float32Array(0)),
+              abEnabled && active && topologyState.showWireframe
+                ? session.getTopologyWireframe3dF32("B", projection3dMode)
+                : Promise.resolve(new Float32Array(0)),
+              abEnabled && active && topologyState.showReplicas
+                ? session.computeTopologyReplicas3dF32(
+                    "B",
+                    projection3dMode,
+                    MAX_TOPOLOGY_REPLICA_POINTS,
+                  )
+                : Promise.resolve(new Float32Array(0)),
+            ]);
+            renderer.setTopologyGeometry?.(
+              repA,
+              abEnabled ? repB : repA,
+              wireA,
+              abEnabled ? wireB : wireA,
+            );
             dirtyTopology = false;
           }
         }
 
         if (abEnabled && dirtyCompare) {
-          ui.setComparisonReport(session.compare_ab());
+          ui.setComparisonReport(await session.compareAb());
           dirtyCompare = false;
         }
 
-        updateEarthMarkers(ra, dec, beta);
+        await updateEarthMarkers(ra, dec, beta);
 
         // Preserve the selected object identities when cosmological parameters change
         // (their Mpc coordinates move across models, so re-applying the old box would drop them).
@@ -1044,31 +927,42 @@ export async function bootstrap(): Promise<void> {
       if (diagnosticsWindowEl && !diagnosticsWindowEl.hidden) {
         diagnosticsWindow.refresh();
       }
-      refreshRulerMeasurement();
-      statusEl.dataset.state = "ready";
-      statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
+      await refreshRulerMeasurement();
+      setStatusReady();
     } catch (err) {
       statusEl.dataset.state = "error";
       statusEl.textContent = formatErrorMessage(err);
+    } finally {
+      flushInFlight = false;
+      if (flushQueued) {
+        flushQueued = false;
+        scheduleRefresh();
+      }
     }
   };
 
   // Coalesce high-frequency slider/drag events to at most one WASM recomputation per animation frame.
   const scheduleRefresh = (): void => {
+    if (flushInFlight) {
+      flushQueued = true;
+      return;
+    }
     if (rafHandle !== null) {
       return;
     }
-    rafHandle = window.requestAnimationFrame(flushScene);
+    rafHandle = window.requestAnimationFrame(() => {
+      void flushScene();
+    });
   };
 
-  const syncSlotParameters = (slot: ModelSlot): void => {
+  const syncSlotParameters = async (slot: ModelSlot): Promise<void> => {
     if (!session || !ui) {
       return;
     }
-    const specs = session.get_model_parameters(slot);
+    const specs = await session.getModelParameters(slot);
     paramSpecs[slot] = specs;
     ui.setModelParameters(slot, specs);
-    syncSlotValues(slot);
+    await syncSlotValues(slot);
   };
 
   const isModelDependentColor = (): boolean =>
@@ -1115,15 +1009,16 @@ export async function bootstrap(): Promise<void> {
     if (!session) {
       return;
     }
+    setStatusBusy();
     void readCatalogFileBytes(file)
-      .then((bytes) => {
+      .then(async (bytes) => {
         if (!session) {
           return;
         }
         const format = inferCatalogFormat(file.name);
-        session.load_catalog_bytes(bytes, format);
         const headerText =
           format !== FORMAT_FITS ? new TextDecoder().decode(bytes.subarray(0, 4096)) : "";
+        await session.loadCatalogBytes(bytes, format, true);
         updateSyncState(headerText ? extractSyncStateFromText(headerText) : null);
         markCatalogLoaded();
       })
@@ -1196,11 +1091,12 @@ export async function bootstrap(): Promise<void> {
           }
           return resp.text();
         })
-        .then((raw) => {
+        .then(async (raw) => {
           if (!session) {
             return;
           }
-          session.load_catalog(raw, FORMAT_ASCII);
+          setStatusBusy();
+          await session.loadCatalog(raw, FORMAT_ASCII);
           updateSyncState(null);
           markCatalogLoaded();
         })
@@ -1219,16 +1115,19 @@ export async function bootstrap(): Promise<void> {
       }
     },
     onExportCatalog: () => {
-      if (!session || session.object_count() === 0) {
+      if (!session || session.objectCount() === 0) {
         return;
       }
-      const rawCsv = session.export_catalog_csv(new Uint8Array(0));
-      const count = session.object_count();
-      const csv = activeSyncState
-        ? `${serializeSyncHeader({ ...activeSyncState, loadedObjects: count })}${rawCsv}`
-        : rawCsv;
-      void compressCatalogCsv(csv)
-        .then(({ bytes, compressed }) => {
+      setStatusBusy();
+      void session
+        .exportCatalogCsv(new Uint8Array(0))
+        .then(async (rawCsv) => {
+          if (!session) return;
+          const count = session.objectCount();
+          const csv = activeSyncState
+            ? `${serializeSyncHeader({ ...activeSyncState, loadedObjects: count })}${rawCsv}`
+            : rawCsv;
+          const { bytes, compressed } = await compressCatalogCsv(csv);
           const filename = compressed
             ? `universe_catalog_${count}.csv.gz`
             : `universe_catalog_${count}.csv`;
@@ -1237,6 +1136,7 @@ export async function bootstrap(): Promise<void> {
             filename,
             compressed ? "application/gzip" : "text/csv;charset=utf-8",
           );
+          setStatusReady();
         })
         .catch((err) => {
           statusEl.textContent = formatErrorMessage(err);
@@ -1244,70 +1144,80 @@ export async function bootstrap(): Promise<void> {
         });
     },
     onExportVotable: () => {
-      if (!session || session.object_count() === 0) {
+      if (!session || session.objectCount() === 0) {
         return;
       }
-      try {
-        const hasSelection =
-          Boolean(selectionLockedMask) && (lastSelection?.selected_count ?? 0) > 0;
-        const mask =
-          hasSelection && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
-        const xml = session.export_catalog_votable_xml(mask);
-        const count =
-          hasSelection && lastSelection ? lastSelection.selected_count : session.object_count();
-        const filename = hasSelection
-          ? `universe_catalog_selection_${count}.vot`
-          : `universe_catalog_${count}.vot`;
-        triggerBlobDownload(
-          new TextEncoder().encode(xml),
-          filename,
-          "application/x-votable+xml;charset=utf-8",
-        );
-      } catch (err) {
-        statusEl.textContent = formatErrorMessage(err);
-        statusEl.dataset.state = "error";
-      }
+      setStatusBusy();
+      const hasSelection =
+        Boolean(selectionLockedMask) && (lastSelection?.selected_count ?? 0) > 0;
+      const mask =
+        hasSelection && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
+      const count =
+        hasSelection && lastSelection ? lastSelection.selected_count : session.objectCount();
+      void session
+        .exportCatalogVotableXml(mask)
+        .then((xml) => {
+          const filename = hasSelection
+            ? `universe_catalog_selection_${count}.vot`
+            : `universe_catalog_${count}.vot`;
+          triggerBlobDownload(
+            new TextEncoder().encode(xml),
+            filename,
+            "application/x-votable+xml;charset=utf-8",
+          );
+          setStatusReady();
+        })
+        .catch((err) => {
+          statusEl.textContent = formatErrorMessage(err);
+          statusEl.dataset.state = "error";
+        });
     },
     onExportJson: () => {
-      if (!session || session.object_count() === 0) {
+      if (!session || session.objectCount() === 0) {
         return;
       }
-      try {
-        const hasSelection =
-          Boolean(selectionLockedMask) && (lastSelection?.selected_count ?? 0) > 0;
-        const mask =
-          hasSelection && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
-        const json = session.export_catalog_json(mask);
-        const count =
-          hasSelection && lastSelection ? lastSelection.selected_count : session.object_count();
-        const filename = hasSelection
-          ? `universe_catalog_selection_${count}.json`
-          : `universe_catalog_${count}.json`;
-        triggerBlobDownload(
-          new TextEncoder().encode(json),
-          filename,
-          "application/json;charset=utf-8",
-        );
-      } catch (err) {
-        statusEl.textContent = formatErrorMessage(err);
-        statusEl.dataset.state = "error";
-      }
+      setStatusBusy();
+      const hasSelection =
+        Boolean(selectionLockedMask) && (lastSelection?.selected_count ?? 0) > 0;
+      const mask =
+        hasSelection && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
+      const count =
+        hasSelection && lastSelection ? lastSelection.selected_count : session.objectCount();
+      void session
+        .exportCatalogJson(mask)
+        .then((json) => {
+          const filename = hasSelection
+            ? `universe_catalog_selection_${count}.json`
+            : `universe_catalog_${count}.json`;
+          triggerBlobDownload(
+            new TextEncoder().encode(json),
+            filename,
+            "application/json;charset=utf-8",
+          );
+          setStatusReady();
+        })
+        .catch((err) => {
+          statusEl.textContent = formatErrorMessage(err);
+          statusEl.dataset.state = "error";
+        });
     },
     onRestoreCache: () => {
       if (!session || !ui) {
         return;
       }
+      setStatusBusy();
       void loadCachedCatalog()
         .then(async (entry) => {
           if (!entry || !session) {
+            setStatusReady();
             return;
           }
           const bytes = entry.filename.endsWith(".gz")
             ? await decompressGzipBytes(entry.bytes)
             : entry.bytes;
-          const count = session.load_catalog_bytes(bytes, entry.format);
           const headerText =
             entry.format !== FORMAT_FITS ? new TextDecoder().decode(bytes.subarray(0, 4096)) : "";
+          const count = await session.loadCatalogBytes(bytes, entry.format, true);
           const restoredSync =
             entry.syncState ?? (headerText ? extractSyncStateFromText(headerText) : null);
           updateSyncState(restoredSync);
@@ -1324,24 +1234,33 @@ export async function bootstrap(): Promise<void> {
       if (!session) {
         return;
       }
-      session.set_slot_model(slot, modelId);
-      syncSlotParameters(slot);
-      markSlotModelDirty(slot);
+      void session
+        .setSlotModel(slot, modelId)
+        .then(async () => {
+          await syncSlotParameters(slot);
+          markSlotModelDirty(slot);
+        })
+        .catch((err) => {
+          statusEl.dataset.state = "error";
+          statusEl.textContent = formatErrorMessage(err);
+        });
     },
     onParameterChange: (slot: ModelSlot, paramId: string, value: number) => {
       if (!session) {
         return;
       }
-      try {
-        session.set_model_parameter(slot, paramId, value);
-        // Keep linked closure parameters (e.g. Ω_k, Ω_Λ) synchronized with WASM state.
-        syncSlotValues(slot);
-        markSlotModelDirty(slot);
-      } catch (err) {
-        syncSlotValues(slot);
-        statusEl.dataset.state = "error";
-        statusEl.textContent = formatErrorMessage(err);
-      }
+      void session
+        .setModelParameter(slot, paramId, value)
+        .then(async () => {
+          // Keep linked closure parameters (e.g. Ω_k, Ω_Λ) synchronized with WASM state.
+          await syncSlotValues(slot);
+          markSlotModelDirty(slot);
+        })
+        .catch((err) => {
+          void syncSlotValues(slot);
+          statusEl.dataset.state = "error";
+          statusEl.textContent = formatErrorMessage(err);
+        });
     },
     onMorphChange: (alpha: number) => {
       currentMorph = alpha;
@@ -1372,6 +1291,7 @@ export async function bootstrap(): Promise<void> {
     },
     onAbToggle: (enabled: boolean) => {
       abEnabled = enabled;
+      renderer.setAbEnabled?.(enabled);
       diagnosticsWindow.setAbEnabled(enabled);
       if (!enabled) {
         currentMorph = 0;
@@ -1380,6 +1300,9 @@ export async function bootstrap(): Promise<void> {
         ui?.setComparisonReport(null);
         domainStatusB = null;
         cachedOobMaskB = null;
+        cached4dB = new Float32Array(0);
+        cachedScalarsB = new Float32Array(0);
+        void session?.releaseSlotCache("B").catch(() => {});
         renderer.setOutOfDomainMasks(
           cachedOobMaskA,
           null,
@@ -1432,20 +1355,23 @@ export async function bootstrap(): Promise<void> {
       if (!session) {
         return;
       }
-      try {
-        session.set_model_parameter("A", "Om0", om0);
-        session.set_model_parameter("A", "Ode0", ode0);
-        syncSlotValues("A");
-        markSlotModelDirty("A");
-      } catch {
-        // Ignore clicks on models that do not expose Om0 / Ode0 (e.g. tired light).
-      }
+      void session
+        .setModelParameter("A", "Om0", om0)
+        .then(() => session!.setModelParameter("A", "Ode0", ode0))
+        .then(async () => {
+          await syncSlotValues("A");
+          markSlotModelDirty("A");
+        })
+        .catch(() => {
+          // Ignore clicks on models that do not expose Om0 / Ode0 (e.g. tired light).
+        });
     },
     onOmegaPlaneParamsChange: (nextParams: OmegaPlaneParams) => {
       omegaPlaneParams = nextParams;
       lastAgeKey = "";
       lastCausalKey = "";
-      updateIsoAgeCurves();
+      setStatusBusy();
+      void updateIsoAgeCurves().finally(setStatusReady);
     },
     onEarthMarkerToggle: (visible: boolean) => {
       renderer.setEarthMarkerVisible(visible);
@@ -1462,17 +1388,18 @@ export async function bootstrap(): Promise<void> {
       }
     },
     onCenterEarth: () => {
-      updateEarthMarkers(
+      void updateEarthMarkers(
         frameDeg.raDeg * DEG_TO_RAD,
         frameDeg.decDeg * DEG_TO_RAD,
         frameDeg.betaDeg * DEG_TO_RAD,
-      );
-      const marker = abEnabled && currentMorph > 0.5 ? earthMarkerB : earthMarkerA;
-      if (activeViewMode === "six") {
-        sixViews.focusTarget(marker.proj_xyzt);
-      } else {
-        renderer.focusTarget(marker.xyz);
-      }
+      ).then(() => {
+        const marker = abEnabled && currentMorph > 0.5 ? earthMarkerB : earthMarkerA;
+        if (activeViewMode === "six") {
+          sixViews.focusTarget(marker.proj_xyzt);
+        } else {
+          renderer.focusTarget(marker.xyz);
+        }
+      });
     },
     onCenterSelectionCamera: () => {
       if (!lastSelection || lastSelection.selected_count === 0) {
@@ -1535,41 +1462,43 @@ export async function bootstrap(): Promise<void> {
     onRadialModeChange: (mode: RadialMode) => {
       if (!session || radialMode === mode) return;
       radialMode = mode;
-      session.set_radial_mode(mode);
-      dirtyA = true;
-      dirtySixA = true;
-      dirtyB = abEnabled;
-      dirtySixB = abEnabled;
-      dirtyTopology = true;
-      dirtyIso = isoEnabled;
-      dirtyIsoSix = isoEnabled;
-      scheduleRefresh();
+      void session.setRadialMode(mode).then(() => {
+        dirtyA = true;
+        dirtySixA = true;
+        dirtyB = abEnabled;
+        dirtySixB = abEnabled;
+        dirtyTopology = true;
+        dirtyIso = isoEnabled;
+        dirtyIsoSix = isoEnabled;
+        scheduleRefresh();
+      });
     },
     onTopologyChange: (nextTopo: TopologyState) => {
       topologyState = nextTopo;
       if (!session) return;
-      try {
-        session.set_topology_config(nextTopo.mode, nextTopo.lxMpc, nextTopo.lyMpc, nextTopo.lzMpc);
-      } catch (err) {
-        statusEl.dataset.state = "error";
-        statusEl.textContent = formatErrorMessage(err);
-        if (nextTopo.mode === "poincare_s3") {
-          topologyState = { ...nextTopo, mode: "none" };
-          session.set_topology_config("none", nextTopo.lxMpc, nextTopo.lyMpc, nextTopo.lzMpc);
-          ui?.setTopologyStatus?.(session.get_topology_status("A"));
-        }
-        return;
-      }
-      dirtyA = true;
-      dirtySixA = true;
-      dirtyB = abEnabled;
-      dirtySixB = abEnabled;
-      dirtyTopology = true;
-      scheduleRefresh();
+      void session
+        .setTopologyConfig(nextTopo.mode, nextTopo.lxMpc, nextTopo.lyMpc, nextTopo.lzMpc)
+        .then(() => {
+          dirtyA = true;
+          dirtySixA = true;
+          dirtyB = abEnabled;
+          dirtySixB = abEnabled;
+          dirtyTopology = true;
+          scheduleRefresh();
+        })
+        .catch(async (err) => {
+          statusEl.dataset.state = "error";
+          statusEl.textContent = formatErrorMessage(err);
+          if (nextTopo.mode === "poincare_s3" && session) {
+            topologyState = { ...nextTopo, mode: "none" };
+            await session.setTopologyConfig("none", nextTopo.lxMpc, nextTopo.lyMpc, nextTopo.lzMpc);
+            ui?.setTopologyStatus?.(await session.getTopologyStatus("A"));
+          }
+        });
     },
     onEpochSliceChange: (slice: EpochSliceState) => {
       epochSlice = slice;
-      syncEpochSliceFilter();
+      void syncEpochSliceFilter();
     },
   });
 
@@ -1687,29 +1616,31 @@ export async function bootstrap(): Promise<void> {
       },
       {
         getCurrentH0: (slot: ModelSlot) => readSlotH0(slot),
-        onApplyConfigJson: (slot: ModelSlot, json: string) => {
+        onApplyConfigJson: async (slot: ModelSlot, json: string) => {
           if (!session || !ui) return;
-          session.set_sandbox_config_json(slot, json);
+          await session.setSandboxConfigJson(slot, json);
           if (slot === "B" && !abEnabled) {
             abEnabled = true;
+            renderer.setAbEnabled?.(true);
             ui.setAbEnabled(true);
             diagnosticsWindow.setAbEnabled(true);
           }
+          const models = session.models();
           ui.setAvailableModels(
-            session.list_models?.() ?? session.list_model_ids(),
-            session.get_slot_model_id("A"),
-            session.get_slot_model_id("B"),
+            models.length > 0 ? models : session.modelIds(),
+            session.slotModelId("A"),
+            session.slotModelId("B"),
           );
-          syncSlotParameters(slot);
+          await syncSlotParameters(slot);
           markSlotModelDirty(slot);
         },
-        onRequestExportJson: (slot: ModelSlot) => {
+        onRequestExportJson: async (slot: ModelSlot) => {
           if (!session) return null;
-          return session.get_sandbox_config_json_for(slot) ?? null;
+          return (await session.getSandboxConfigJsonFor(slot)) ?? null;
         },
-        onLoadTemplateModel: (modelId: string) => {
+        onLoadTemplateModel: async (modelId: string) => {
           if (!session) return null;
-          return session.export_model_template_json(modelId);
+          return session.exportModelTemplateJson(modelId);
         },
       },
     );
@@ -1726,7 +1657,7 @@ export async function bootstrap(): Promise<void> {
         diagnosticsToggle.classList.remove("active");
       },
       {
-        fetchCurve: (
+        fetchCurve: async (
           slot: ModelSlot,
           kind: Exclude<
             DiagnosticCurveKind,
@@ -1737,7 +1668,7 @@ export async function bootstrap(): Promise<void> {
             | "correlation_xi_2d"
           >,
           zMax: number,
-        ): Curve2DDto | null => {
+        ): Promise<Curve2DDto | null> => {
           if (!session) return null;
           const aMin = Math.max(
             DIAGNOSTIC_MIN_A_MIN,
@@ -1746,19 +1677,19 @@ export async function bootstrap(): Promise<void> {
           try {
             switch (kind) {
               case "distance":
-                return session.compute_distance_curve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
+                return await session.computeDistanceCurve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
               case "lookback":
-                return session.compute_lookback_curve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
+                return await session.computeLookbackCurve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
               case "spacetime":
-                return session.compute_spacetime_curve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
+                return await session.computeSpacetimeCurve(slot, zMax, DIAGNOSTIC_CURVE_SAMPLES);
               case "scale_factor":
-                return session.compute_scale_factor_curve(
+                return await session.computeScaleFactorCurve(
                   slot,
                   DIAGNOSTIC_A_MAX,
                   DIAGNOSTIC_CURVE_SAMPLES,
                 );
               case "integrand":
-                return session.compute_integrand_curve(
+                return await session.computeIntegrandCurve(
                   slot,
                   aMin,
                   DIAGNOSTIC_A_MAX,
@@ -1769,57 +1700,60 @@ export async function bootstrap(): Promise<void> {
             return null;
           }
         },
-        fetchVolumeDistortion: (zMax: number): Curve2DDto | null => {
+        fetchVolumeDistortion: async (zMax: number): Promise<Curve2DDto | null> => {
           if (!session) return null;
           try {
-            return session.compute_volume_distortion_curve(zMax, DIAGNOSTIC_CURVE_SAMPLES);
+            return await session.computeVolumeDistortionCurve(zMax, DIAGNOSTIC_CURVE_SAMPLES);
           } catch {
             return null;
           }
         },
-        fetchRedshiftHistogram: (bins: number, selectionOnly: boolean): RedshiftHistogramDto | null => {
-          if (!session || session.object_count() === 0) return null;
-          const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
-          try {
-            return session.compute_redshift_histogram(mask, bins, abEnabled);
-          } catch {
-            return null;
-          }
-        },
-        fetchRadialHomogeneity: (
+        fetchRedshiftHistogram: async (
           bins: number,
           selectionOnly: boolean,
-        ): RadialHomogeneityReportDto | null => {
-          if (!session || session.object_count() < 2) return null;
+        ): Promise<RedshiftHistogramDto | null> => {
+          if (!session || session.objectCount() === 0) return null;
           const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
           try {
-            return session.compute_radial_homogeneity(mask, bins, abEnabled);
+            return await session.computeRedshiftHistogram(mask, bins, abEnabled);
           } catch {
             return null;
           }
         },
-        fetchCorrelationXi: (
+        fetchRadialHomogeneity: async (
           bins: number,
-          rMaxMpc: number,
           selectionOnly: boolean,
-        ): CorrelationReportDto | null => {
-          if (!session || session.object_count() < 2) return null;
+        ): Promise<RadialHomogeneityReportDto | null> => {
+          if (!session || session.objectCount() < 2) return null;
           const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
           try {
-            return session.compute_correlation_xi(mask, bins, rMaxMpc, abEnabled);
+            return await session.computeRadialHomogeneity(mask, bins, abEnabled);
           } catch {
             return null;
           }
         },
-        fetchCorrelationXi2d: (
+        fetchCorrelationXi: async (
           bins: number,
           rMaxMpc: number,
           selectionOnly: boolean,
-        ): Correlation2DReportDto | null => {
-          if (!session || session.object_count() < 2) return null;
+        ): Promise<CorrelationReportDto | null> => {
+          if (!session || session.objectCount() < 2) return null;
           const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
           try {
-            return session.compute_correlation_xi_2d(mask, bins, bins, rMaxMpc, abEnabled);
+            return await session.computeCorrelationXi(mask, bins, rMaxMpc, abEnabled);
+          } catch {
+            return null;
+          }
+        },
+        fetchCorrelationXi2d: async (
+          bins: number,
+          rMaxMpc: number,
+          selectionOnly: boolean,
+        ): Promise<Correlation2DReportDto | null> => {
+          if (!session || session.objectCount() < 2) return null;
+          const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
+          try {
+            return await session.computeCorrelationXi2d(mask, bins, bins, rMaxMpc, abEnabled);
           } catch {
             return null;
           }
@@ -1840,31 +1774,36 @@ export async function bootstrap(): Promise<void> {
         onlineWindowEl.hidden = true;
       },
       {
-        getLoadedCount: (): number => session?.object_count() ?? 0,
-        onLoadCsvSlice: (csv: string, isFirstSlice: boolean, dedup = false): number => {
+        getLoadedCount: (): number => session?.objectCount() ?? 0,
+        onLoadCsvSlice: async (
+          csv: string,
+          isFirstSlice: boolean,
+          dedup = false,
+        ): Promise<number> => {
           if (!session) {
             return 0;
           }
           const count = isFirstSlice
-            ? session.load_catalog(csv, FORMAT_CSV)
+            ? await session.loadCatalog(csv, FORMAT_CSV)
             : dedup
-              ? session.append_catalog_dedup(csv, FORMAT_CSV)
-              : session.append_catalog(csv, FORMAT_CSV);
+              ? await session.appendCatalogDedup(csv, FORMAT_CSV)
+              : await session.appendCatalog(csv, FORMAT_CSV);
           markCatalogLoaded();
           return count;
         },
         onPersistCache: async (syncState) => {
           updateSyncState(syncState);
-          if (!session || !ui || session.object_count() === 0) {
+          if (!session || !ui || session.objectCount() === 0) {
             return;
           }
-          const count = session.object_count();
+          const count = session.objectCount();
           const persistedSync: OnlineSyncState = {
             ...syncState,
             loadedObjects: count,
           };
           updateSyncState(persistedSync);
-          const csv = `${serializeSyncHeader(persistedSync)}${session.export_catalog_csv(new Uint8Array(0))}`;
+          const rawCsv = await session.exportCatalogCsv(new Uint8Array(0));
+          const csv = `${serializeSyncHeader(persistedSync)}${rawCsv}`;
           const { bytes, compressed } = await compressCatalogCsv(csv);
           const sourceId = syncState.params.source;
           const filename = compressed ? `${sourceId}_${count}.csv.gz` : `${sourceId}_${count}.csv`;
@@ -1927,16 +1866,12 @@ export async function bootstrap(): Promise<void> {
     const params = paramSpecs[activeSlot]
       .slice(0, 5)
       .map((spec) => {
-        try {
-          const val = session?.get_model_parameter(activeSlot, spec.id);
-          return val !== undefined ? `${spec.symbol}=${Number(val.toPrecision(4))}` : "";
-        } catch {
-          return "";
-        }
+        const val = cachedParamValues[activeSlot]?.[spec.id] ?? spec.default_value;
+        return Number.isFinite(val) ? `${spec.symbol}=${Number(val.toPrecision(4))}` : "";
       })
       .filter((s) => s.length > 0)
       .join(" · ");
-    const total = session?.object_count() ?? 0;
+    const total = session?.objectCount() ?? 0;
     const selCount = lastSelection?.selected_count ?? 0;
     const frameStr =
       activeAngleUnit === "rad"
@@ -2016,155 +1951,170 @@ export async function bootstrap(): Promise<void> {
       if (!session || !ui) {
         return;
       }
-      const metaHeader = buildExportMetadataHeader();
-      const metadata = session.get_report_metadata();
+      setStatusBusy();
+      void (async () => {
+        if (!session || !ui) return;
+        const metaHeader = buildExportMetadataHeader();
+        const metadata = await session.getReportMetadata();
 
-      const buildSlotData = (slot: ModelSlot): ReportModelSlotData => {
-        if (!session) {
+        const buildSlotData = async (slot: ModelSlot): Promise<ReportModelSlotData> => {
+          if (!session) {
+            return {
+              slot,
+              modelId: "flrw_lcdm",
+              modelName: "FLRW",
+              geometry: "flat",
+              parameters: [],
+              causalCells: null,
+            };
+          }
+          const modelId = session.slotModelId(slot);
+          const sel = document.querySelector<HTMLSelectElement>(
+            `[data-testid='model-select-${slot}']`,
+          );
+          const modelName = sel?.selectedOptions[0]?.textContent?.trim() || modelId;
+          const geometry = session.slotGeometry(slot);
+          const parameters = paramSpecs[slot].map((spec) => {
+            const val = cachedParamValues[slot]?.[spec.id] ?? spec.default_value;
+            return {
+              id: spec.id,
+              symbol: spec.symbol,
+              label: t(spec.label),
+              value: val,
+              unit: spec.unit ? t(spec.unit) : "",
+            };
+          });
+          let causalCells: number | null = null;
+          try {
+            const om0 = await session.getModelParameter(slot, "Om0");
+            const ol0 = await session.getModelParameter(slot, "Ode0");
+            const rawCells = await session.computeCausalCells(
+              om0,
+              ol0,
+              omegaPlaneParams.zDecoupling,
+            );
+            causalCells = Number.isFinite(rawCells) ? rawCells : null;
+          } catch {
+            causalCells = null;
+          }
+          let sandboxConfig: SandboxFormulaSnapshot | null = null;
+          try {
+            const rawJson =
+              (await session.getSlotEquationConfigJson(slot)) ||
+              (await session.getSandboxConfigJsonFor(slot));
+            if (rawJson) {
+              sandboxConfig = JSON.parse(rawJson) as SandboxFormulaSnapshot;
+            }
+          } catch {
+            sandboxConfig = null;
+          }
           return {
             slot,
-            modelId: "flrw_lcdm",
-            modelName: "FLRW",
-            geometry: "flat",
-            parameters: [],
-            causalCells: null,
+            modelId,
+            modelName,
+            geometry,
+            parameters,
+            causalCells,
+            sandboxConfig,
+            domainStatus: slot === "A" ? domainStatusA : domainStatusB,
           };
-        }
-        const modelId = session.get_slot_model_id(slot);
-        const sel = document.querySelector<HTMLSelectElement>(`[data-testid='model-select-${slot}']`);
-        const modelName = sel?.selectedOptions[0]?.textContent?.trim() || modelId;
-        const geometry = session.get_slot_geometry(slot);
-        const parameters = paramSpecs[slot].map((spec) => {
-          let value = spec.default_value;
-          try {
-            value = session?.get_model_parameter(slot, spec.id) ?? value;
-          } catch {
-            // Keep spec default if parameter cannot be read.
-          }
-          return {
-            id: spec.id,
-            symbol: spec.symbol,
-            label: t(spec.label),
-            value,
-            unit: spec.unit ? t(spec.unit) : "",
-          };
-        });
-        let causalCells: number | null = null;
-        try {
-          const om0 = session.get_model_parameter(slot, "Om0");
-          const ol0 = session.get_model_parameter(slot, "Ode0");
-          const rawCells = session.compute_causal_cells(om0, ol0, omegaPlaneParams.zDecoupling);
-          causalCells = Number.isFinite(rawCells) ? rawCells : null;
-        } catch {
-          causalCells = null;
-        }
-        let sandboxConfig: SandboxFormulaSnapshot | null = null;
-        try {
-          const rawJson =
-            session.get_slot_equation_config_json(slot) || session.get_sandbox_config_json_for(slot);
-          if (rawJson) {
-            sandboxConfig = JSON.parse(rawJson) as SandboxFormulaSnapshot;
-          }
-        } catch {
-          sandboxConfig = null;
-        }
-        return {
-          slot,
-          modelId,
-          modelName,
-          geometry,
-          parameters,
-          causalCells,
-          sandboxConfig,
-          domainStatus: slot === "A" ? domainStatusA : domainStatusB,
         };
-      };
 
-      const mainSvg =
-        activeViewMode === "six"
-          ? sixViews.exportSvg(metaHeader, "light", true)
-          : renderer.captureSvgDocument(metaHeader, buildColorbarLegend(), "light", true);
+        const mainSvg =
+          activeViewMode === "six"
+            ? sixViews.exportSvg(metaHeader, "light", true)
+            : renderer.captureSvgDocument(metaHeader, buildColorbarLegend(), "light", true);
 
-      const diagKinds: DiagnosticCurveKind[] = [
-        "distance",
-        "lookback",
-        "scale_factor",
-        "integrand",
-      ];
-      if (abEnabled) {
-        diagKinds.push("volume_distortion");
-      }
-      if (session.object_count() > 0) {
-        diagKinds.push("redshift_hist");
-      }
-      if (session.object_count() >= 2) {
-        diagKinds.push("radial_homogeneity", "correlation_xi", "correlation_xi_2d");
-      }
-      const diagnosticsSvg = diagnosticsWindow.exportSuiteSvg(
-        diagKinds,
-        undefined,
-        undefined,
-        undefined,
-        false,
-        "light",
-      );
-      const omegaPlaneSvg = ui.exportOmegaPlaneSvg("light");
-
-      let comparisonReport: ComparisonReportDto | null = null;
-      if (abEnabled && session.object_count() > 0) {
-        try {
-          comparisonReport = session.compare_ab();
-        } catch {
-          comparisonReport = null;
+        const diagKinds: DiagnosticCurveKind[] = [
+          "distance",
+          "lookback",
+          "scale_factor",
+          "integrand",
+        ];
+        if (abEnabled) {
+          diagKinds.push("volume_distortion");
         }
-      }
-
-      let rulerMeasurement: GeodesicMeasurementDto | null = null;
-      if (rulerIndices[0] !== null && rulerIndices[1] !== null && session.object_count() > 0) {
-        try {
-          rulerMeasurement = session.measure_geodesic(
-            rulerIndices[0],
-            rulerIndices[1],
-            abEnabled,
-          );
-        } catch {
-          rulerMeasurement = null;
+        if (session.objectCount() > 0) {
+          diagKinds.push("redshift_hist");
         }
-      }
-
-      let radialHomogeneity: RadialHomogeneityReportDto | null = null;
-      if (session.object_count() >= 2) {
-        try {
-          radialHomogeneity = session.compute_radial_homogeneity(
-            selectionLockedMask ?? new Uint8Array(0),
-            16,
-            abEnabled,
-          );
-        } catch {
-          radialHomogeneity = null;
+        if (session.objectCount() >= 2) {
+          diagKinds.push("radial_homogeneity", "correlation_xi", "correlation_xi_2d");
         }
-      }
+        const diagnosticsSvg = await diagnosticsWindow.exportSuiteSvg(
+          diagKinds,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          "light",
+        );
+        const omegaPlaneSvg = ui.exportOmegaPlaneSvg("light");
 
-      printCompleteReport({
-        metadata,
-        viewMode: activeViewMode,
-        projection3dMode,
-        angleUnit: activeAngleUnit,
-        frameDeg,
-        isoParams,
-        selection: lastSelection,
-        rulerMeasurement,
-        abEnabled,
-        comparison: comparisonReport,
-        radialHomogeneity,
-        omegaParams: omegaPlaneParams,
-        slotA: buildSlotData("A"),
-        slotB: abEnabled ? buildSlotData("B") : null,
-        figures: {
-          mainSvg,
-          diagnosticsSvg,
-          omegaPlaneSvg,
-        },
+        let comparisonReport: ComparisonReportDto | null = null;
+        if (abEnabled && session.objectCount() > 0) {
+          try {
+            comparisonReport = await session.compareAb();
+          } catch {
+            comparisonReport = null;
+          }
+        }
+
+        let rulerMeasurement: GeodesicMeasurementDto | null = null;
+        if (rulerIndices[0] !== null && rulerIndices[1] !== null && session.objectCount() > 0) {
+          try {
+            rulerMeasurement = await session.measureGeodesic(
+              rulerIndices[0],
+              rulerIndices[1],
+              abEnabled,
+            );
+          } catch {
+            rulerMeasurement = null;
+          }
+        }
+
+        let radialHomogeneity: RadialHomogeneityReportDto | null = null;
+        if (session.objectCount() >= 2) {
+          try {
+            radialHomogeneity = await session.computeRadialHomogeneity(
+              selectionLockedMask ?? new Uint8Array(0),
+              16,
+              abEnabled,
+            );
+          } catch {
+            radialHomogeneity = null;
+          }
+        }
+
+        const [slotA, slotB] = await Promise.all([
+          buildSlotData("A"),
+          abEnabled ? buildSlotData("B") : Promise.resolve(null),
+        ]);
+
+        printCompleteReport({
+          metadata,
+          viewMode: activeViewMode,
+          projection3dMode,
+          angleUnit: activeAngleUnit,
+          frameDeg,
+          isoParams,
+          selection: lastSelection,
+          rulerMeasurement,
+          abEnabled,
+          comparison: comparisonReport,
+          radialHomogeneity,
+          omegaParams: omegaPlaneParams,
+          slotA,
+          slotB,
+          figures: {
+            mainSvg,
+            diagnosticsSvg,
+            omegaPlaneSvg,
+          },
+        });
+        setStatusReady();
+      })().catch((err) => {
+        statusEl.dataset.state = "error";
+        statusEl.textContent = formatErrorMessage(err);
       });
     });
   }
@@ -2219,57 +2169,49 @@ export async function bootstrap(): Promise<void> {
   });
 
   try {
-    const mod = await tryLoadWasm();
-    if (!mod) {
+    const client = new WasmSessionClient();
+    const initRes = await client.init();
+    if (!initRes.ready) {
       statusEl.textContent = t("ui.wasm.status.missing");
       statusEl.dataset.state = "missing-wasm";
       return;
     }
 
-    session = new mod.UniverseSession();
-    wasmVersion = mod.crate_version();
+    session = client;
+    wasmVersion = initRes.version;
+    statusEl.dataset.worker = initRes.usingWorker ? "1" : "0";
     aboutController?.refresh();
-    statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
-    statusEl.dataset.state = "ready";
+    setStatusReady();
 
-    const readSlotParamsMap = (slot: ModelSlot): Record<string, number> => {
-      if (!session) return {};
-      const out: Record<string, number> = {};
-      for (const spec of paramSpecs[slot]) {
-        try {
-          out[spec.id] = session.get_model_parameter(slot, spec.id);
-        } catch {
-          // Ignore unreadable parameter.
-        }
-      }
-      return out;
-    };
+    const readSlotParamsMap = (slot: ModelSlot): Record<string, number> => ({
+      ...(cachedParamValues[slot] ?? {}),
+    });
 
     const sharedScene = decodeSceneHash(window.location.hash);
     if (sharedScene) {
       if (sharedScene.loc) {
         setLocale(sharedScene.loc);
       }
-      const availableIds = new Set(session.list_model_ids());
+      const availableIds = new Set(session.modelIds());
       if (sharedScene.mA && availableIds.has(sharedScene.mA)) {
-        session.set_slot_model("A", sharedScene.mA);
+        await session.setSlotModel("A", sharedScene.mA);
       }
       if (sharedScene.pA) {
         for (const [k, v] of Object.entries(sharedScene.pA)) {
           try {
-            session.set_model_parameter("A", k, v);
+            await session.setModelParameter("A", k, v);
           } catch {
             // Ignore stale or out-of-range shared parameters.
           }
         }
       }
       if (sharedScene.mB && availableIds.has(sharedScene.mB)) {
-        session.set_slot_model("B", sharedScene.mB);
+        await session.setSlotModel("B", sharedScene.mB);
       }
       if (sharedScene.pB) {
         for (const [k, v] of Object.entries(sharedScene.pB)) {
           try {
-            session.set_model_parameter("B", k, v);
+            await session.setModelParameter("B", k, v);
           } catch {
             // Ignore stale or out-of-range shared parameters.
           }
@@ -2277,6 +2219,7 @@ export async function bootstrap(): Promise<void> {
       }
       if (sharedScene.ab !== undefined) {
         abEnabled = sharedScene.ab;
+        renderer.setAbEnabled?.(abEnabled);
         ui.setAbEnabled(abEnabled);
         diagnosticsWindow.setAbEnabled(abEnabled);
       }
@@ -2331,9 +2274,9 @@ export async function bootstrap(): Promise<void> {
           v: 1,
           loc: activeLocale(),
           ab: abEnabled,
-          mA: session.get_slot_model_id("A"),
+          mA: session.slotModelId("A"),
           pA: readSlotParamsMap("A"),
-          mB: session.get_slot_model_id("B"),
+          mB: session.slotModelId("B"),
           pB: readSlotParamsMap("B"),
           view: activeViewMode,
           proj: projection3dMode,
@@ -2359,23 +2302,20 @@ export async function bootstrap(): Promise<void> {
       });
     }
 
-    const initialModels = session.list_models?.() ?? session.list_model_ids();
+    const initialModels = session.models();
+    const fallbackIds = session.modelIds();
     ui.setAvailableModels(
-      initialModels,
-      session.get_slot_model_id("A"),
-      session.get_slot_model_id("B"),
+      initialModels.length > 0 ? initialModels : fallbackIds,
+      session.slotModelId("A"),
+      session.slotModelId("B"),
     );
-    sandboxController?.setTemplateModels(
-      Array.isArray(initialModels) && initialModels.every((m) => typeof m !== "string")
-        ? initialModels
-        : [],
-    );
-    syncSlotParameters("A");
-    syncSlotParameters("B");
+    sandboxController?.setTemplateModels(initialModels);
+    await syncSlotParameters("A");
+    await syncSlotParameters("B");
     ui.setOmegaPlaneCurves(
-      session.compute_omega_plane_curves(OMEGA_PLANE_OM_MAX, OMEGA_PLANE_SAMPLES),
+      await session.computeOmegaPlaneCurves(OMEGA_PLANE_OM_MAX, OMEGA_PLANE_SAMPLES),
     );
-    updateIsoAgeCurves();
+    await updateIsoAgeCurves();
     syncCurvatureBadge();
     diagnosticsWindow.refresh();
     scheduleRefresh();

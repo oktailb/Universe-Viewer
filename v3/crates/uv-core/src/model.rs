@@ -160,6 +160,19 @@ pub trait CosmologyModel: Send + Sync {
         Ok(self.observables_at(z)?.comoving_distance_mpc)
     }
 
+    /// Evaluates the angular diameter distance $D_A(z)$ (in Mpc) given a precomputed
+    /// radial comoving distance $D_C(z)$ (in Mpc) at redshift $z \ge 0$.
+    ///
+    /// Models with closed-form or precomputed $D_M(D_C)$ relations should override this
+    /// to run in $O(1)$ per object across large catalogs.
+    fn angular_diameter_distance_from_comoving(
+        &self,
+        z: f64,
+        _comoving_distance_mpc: f64,
+    ) -> Result<Option<f64>, ModelError> {
+        Ok(self.observables_at(z)?.angular_diameter_distance_mpc)
+    }
+
     /// Evaluates only the full-sky cumulative comoving volume $V_C(z)$ (in $\mathrm{Mpc}^3$).
     fn comoving_volume_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
         Ok(self.observables_at(z)?.comoving_volume_mpc3)

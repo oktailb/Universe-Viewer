@@ -48,6 +48,8 @@ const LABEL_LOOKBACK_CURVE: &str = "diagnostic.curve.lookback_time";
 const LABEL_INTEGRAND_CURVE: &str = "diagnostic.curve.integrand";
 /// i18n key identifying the cosmic scale-factor trajectory $a(t)$.
 const LABEL_SCALE_FACTOR_CURVE: &str = "diagnostic.curve.scale_factor";
+/// i18n key identifying the past-light-cone spacetime curve $(d_C(z), t_L(z))$.
+const LABEL_SPACETIME_CURVE: &str = "diagnostic.curve.spacetime";
 /// i18n key identifying the A/B differential comoving-volume distortion $(dV_B/dz) / (dV_A/dz)$.
 const LABEL_VOLUME_DISTORTION_CURVE: &str = "diagnostic.curve.volume_distortion";
 /// i18n keys for the $(\Omega_m, \Omega_\Lambda)$ parameter-plane boundary curves.
@@ -133,8 +135,8 @@ fn validate_curve_args(z_max: f64, samples: usize) -> Result<(), ModelError> {
     Ok(())
 }
 
-/// Uniformly samples a scalar observable over $[0, z_{\max}]$ into a [`Curve2D`].
-fn sample_curve<F>(
+/// Uniformly samples a 2D curve over $z \in [0, z_{\max}]$ into a [`Curve2D`].
+fn sample_xy_curve<F>(
     label: &str,
     z_max: f64,
     samples: usize,
@@ -142,7 +144,7 @@ fn sample_curve<F>(
     clip_on_domain: bool,
 ) -> Result<Curve2D, ModelError>
 where
-    F: FnMut(f64) -> Result<f64, ModelError>,
+    F: FnMut(f64) -> Result<Point2D, ModelError>,
 {
     validate_curve_args(z_max, samples)?;
     let mut points = Vec::with_capacity(samples);
@@ -155,8 +157,8 @@ where
             z_max * (i as f64 / last_idx as f64)
         };
         match eval(z) {
-            Ok(y) => {
-                points.push(Point2D { x: z, y });
+            Ok(pt) => {
+                points.push(pt);
                 prev_z = z;
             }
             Err(ModelError::InvalidDomain) if clip_on_domain && !points.is_empty() => {
@@ -167,9 +169,9 @@ where
                 for _ in 0..20 {
                     let mid = 0.5 * (lo + hi);
                     match eval(mid) {
-                        Ok(y) if y.is_finite() => {
+                        Ok(pt) if pt.x.is_finite() && pt.y.is_finite() => {
                             lo = mid;
-                            best = Some(Point2D { x: mid, y });
+                            best = Some(pt);
                         }
                         _ => hi = mid,
                     }
@@ -186,6 +188,26 @@ where
         label: label.to_string(),
         points,
     })
+}
+
+/// Uniformly samples a scalar observable over $[0, z_{\max}]$ into a [`Curve2D`].
+fn sample_curve<F>(
+    label: &str,
+    z_max: f64,
+    samples: usize,
+    mut eval: F,
+    clip_on_domain: bool,
+) -> Result<Curve2D, ModelError>
+where
+    F: FnMut(f64) -> Result<f64, ModelError>,
+{
+    sample_xy_curve(
+        label,
+        z_max,
+        samples,
+        |z| Ok(Point2D { x: z, y: eval(z)? }),
+        clip_on_domain,
+    )
 }
 
 /// Samples the comoving distance curve $d(z)$ (in Mpc) uniformly over $[0, z_{\max}]$.
@@ -236,6 +258,40 @@ pub fn compute_lookback_curve(
             })
         },
         false,
+    )
+}
+
+/// Samples the past-light-cone spacetime trajectory $(d_C(z), t_L(z))$ in (Mpc, Julian Gyr)
+/// uniformly in redshift over $[0, z_{\max}]$.
+///
+/// Clips cleanly at finite-domain horizons and returns `error.diagnostics.missing_lookback_time`
+/// for static models lacking an expansion history.
+pub fn compute_spacetime_curve(
+    model: &dyn CosmologyModel,
+    z_max: f64,
+    samples: usize,
+) -> Result<Curve2D, ModelError> {
+    sample_xy_curve(
+        LABEL_SPACETIME_CURVE,
+        z_max,
+        samples,
+        |z| {
+            let obs = model.observables_at(z)?;
+            let d_c = obs.comoving_distance_mpc.ok_or_else(|| {
+                ModelError::numerical_with(
+                    "error.diagnostics.missing_distance",
+                    vec![("model_id", model.id().to_string())],
+                )
+            })?;
+            let t_l = obs.lookback_time_gyr.ok_or_else(|| {
+                ModelError::numerical_with(
+                    "error.diagnostics.missing_lookback_time",
+                    vec![("model_id", model.id().to_string())],
+                )
+            })?;
+            Ok(Point2D { x: d_c, y: t_l })
+        },
+        true,
     )
 }
 
@@ -365,6 +421,41 @@ pub fn compute_scale_factor_curve(
         label: LABEL_SCALE_FACTOR_CURVE.to_string(),
         points,
     })
+}
+
+/// Evaluates the present-day cosmic age $t_0 = \int_0^1 \frac{da}{a H(a)}$ in Julian Gyr
+/// for expanding Big Bang models exposing $E(z)$ and $t_H$.
+///
+/// Returns `Ok(None)` for static models without an expansion rate or bounce/loitering models
+/// whose expansion function leaves the real domain before $a \to 0$.
+pub fn compute_present_age_gyr(model: &dyn CosmologyModel) -> Result<Option<f64>, ModelError> {
+    let Some(t_h) = model.hubble_time_gyr_opt() else {
+        return Ok(None);
+    };
+    if model.dimensionless_hubble_at(0.0)?.is_none() {
+        return Ok(None);
+    }
+    let numerics = NumericsConfig::default_preset()?;
+    // Substitute a = u² (da = 2u du) so √a cusps near the Big Bang become smooth.
+    match integrate(
+        |u| {
+            if u <= SCALE_FACTOR_U_ZERO {
+                return Ok(0.0);
+            }
+            let z = 1.0 / (u * u) - 1.0;
+            let e_z = model
+                .dimensionless_hubble_at(z)?
+                .ok_or(ModelError::InvalidDomain)?;
+            Ok(2.0 / (u * e_z))
+        },
+        SCALE_FACTOR_U_ZERO,
+        1.0,
+        numerics.quadrature,
+    ) {
+        Ok(integral) if integral.is_finite() && integral >= 0.0 => Ok(Some(t_h * integral)),
+        Ok(_) | Err(ModelError::InvalidDomain) => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 fn dust_lambda_age_gyr(

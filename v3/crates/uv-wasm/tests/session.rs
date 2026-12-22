@@ -1072,3 +1072,83 @@ fn session_computes_volume_distortion_and_radial_homogeneity() {
     assert!(hom.v_vmax_mean_b.is_some());
     assert_eq!(hom.bins.len(), 6);
 }
+
+#[test]
+fn session_supports_angular_radial_mode_spacetime_curve_and_lookback_cache() {
+    let mut session = UniverseSession::new();
+    session.set_slot_model_key("A", "flrw_lcdm").unwrap();
+    session.set_slot_model_key("B", "tired_light").unwrap();
+
+    assert_eq!(session.radial_mode_key(), "comoving");
+    assert_eq!(
+        session.set_radial_mode_key("invalid_mode").unwrap_err(),
+        "error.wasm.invalid_radial_mode"
+    );
+
+    let mut csv = String::from("id,ra,dec,z,mag\n");
+    csv.push_str("highz,10.0,20.0,2.5,21.0\n");
+    for i in 0..560 {
+        csv.push_str(&format!(
+            "o{i},15.0,5.0,{:.4},19.0\n",
+            0.1 + (i as f64) * 0.005
+        ));
+    }
+    session.load_catalog_key(&csv, "csv").unwrap();
+
+    let pos_comoving = session.compute_positions_xyz_key("A").unwrap();
+    let r_comoving = (pos_comoving[0] as f64)
+        .hypot(pos_comoving[1] as f64)
+        .hypot(pos_comoving[2] as f64);
+
+    // Switching radial mode preserves distances_mpc cache while updating 3D positions to d_A.
+    let (dc_before, emp_before) = session.slot_recompute_counts("A").unwrap();
+    session.set_radial_mode_key("angular_diameter").unwrap();
+    assert_eq!(session.radial_mode_key(), "angular_diameter");
+    let pos_angular = session.compute_positions_xyz_key("A").unwrap();
+    let (dc_after, emp_after) = session.slot_recompute_counts("A").unwrap();
+    assert_eq!(dc_after, dc_before);
+    assert_eq!(emp_after, emp_before + 1);
+    let r_angular = (pos_angular[0] as f64)
+        .hypot(pos_angular[1] as f64)
+        .hypot(pos_angular[2] as f64);
+    assert!(
+        (r_comoving / r_angular - 3.5).abs() < 1e-3,
+        "flat FLRW D_C / D_A = 1 + z = 3.5, got {}/{}",
+        r_comoving,
+        r_angular
+    );
+
+    let status = session.slot_domain_status_key("A").unwrap();
+    assert!(status.angular_boundary_radius_mpc < status.boundary_radius_mpc);
+
+    let info = session.object_info_key(0).unwrap();
+    assert!(info.comoving_distance_mpc.unwrap() > 1000.0);
+    assert!(
+        (info.comoving_distance_mpc.unwrap() / info.angular_diameter_distance_mpc.unwrap() - 3.5)
+            .abs()
+            < 1e-6
+    );
+    assert!(info.lookback_time_gyr.unwrap() > 10.0);
+    assert!(info.cosmic_age_gyr.unwrap() > 1.0 && info.cosmic_age_gyr.unwrap() < 5.0);
+    assert!(info.kpc_per_arcsec.unwrap() > 1.0);
+
+    // Fast lookback array is cached on second query.
+    let tl_first = session.compute_lookback_times_key("A").unwrap();
+    let tl_second = session.compute_lookback_times_key("A").unwrap();
+    assert_eq!(tl_first.len(), 561);
+    assert_eq!(tl_first[0], tl_second[0]);
+    assert!((tl_first[0] as f64 - info.lookback_time_gyr.unwrap()).abs() < 1e-2);
+
+    // Static model B produces NaN lookback times without failing.
+    let tl_static = session.compute_lookback_times_key("B").unwrap();
+    assert_eq!(tl_static.len(), 561);
+    assert!(tl_static.iter().all(|v| v.is_nan()));
+    assert!(session.present_age_gyr_key("A").unwrap().unwrap() > 13.0);
+    assert!(session.present_age_gyr_key("B").unwrap().is_none());
+
+    let st_curve = session.spacetime_curve_key("A", 3.0, 12).unwrap();
+    assert_eq!(st_curve.label, "diagnostic.curve.spacetime");
+    assert_eq!(st_curve.points.len(), 12);
+    assert!(st_curve.points.last().unwrap().x > 5000.0);
+    assert!(st_curve.points.last().unwrap().y > 10.0);
+}

@@ -19,8 +19,9 @@ use uv_core::diagnostics::{
     RadialHomogeneityReport, RedshiftHistogram, compute_causal_cells, compute_correlation_2d,
     compute_correlation_xi, compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
     compute_iso_causal_cells_curve, compute_lookback_curve, compute_omega_plane_curves,
-    compute_radial_homogeneity, compute_redshift_histogram, compute_scale_factor_curve,
-    compute_volume_distortion_curve, summarize_distance_comparison,
+    compute_present_age_gyr, compute_radial_homogeneity, compute_redshift_histogram,
+    compute_scale_factor_curve, compute_spacetime_curve, compute_volume_distortion_curve,
+    summarize_distance_comparison,
 };
 use uv_core::geometry::{
     Hypercube4D, MetricSignature, ObserverFrame, Projection3D, ProjectionBasis, Vec4, ViewKind,
@@ -115,7 +116,7 @@ pub struct EarthMarker {
     pub proj_xyzt: [f64; 4],
 }
 
-/// Public summary metadata of a catalog object identified by index.
+/// Public summary metadata and cosmological observables of a catalog object identified by index.
 #[derive(Debug, Clone, Serialize)]
 pub struct CatalogObjectInfo {
     /// Zero-based object index in the loaded catalog.
@@ -130,6 +131,16 @@ pub struct CatalogObjectInfo {
     pub redshift: f64,
     /// Optional apparent magnitude.
     pub magnitude: Option<f64>,
+    /// Radial comoving distance $D_C(z)$ under active slot A (Mpc).
+    pub comoving_distance_mpc: Option<f64>,
+    /// Angular diameter distance $D_A(z)$ under active slot A (Mpc).
+    pub angular_diameter_distance_mpc: Option<f64>,
+    /// Lookback time $t_L(z)$ under active slot A (Gyr), if model has expansion history.
+    pub lookback_time_gyr: Option<f64>,
+    /// Cosmic age $t(z) = t_0 - t_L(z)$ at emission epoch under active slot A (Gyr).
+    pub cosmic_age_gyr: Option<f64>,
+    /// Physical transverse angular scale $D_A(z) \times 1000 \times \pi / 648000$ in $\mathrm{kpc}/\mathrm{arcsec}$.
+    pub kpc_per_arcsec: Option<f64>,
 }
 
 /// Comoving geodesic measurement between two catalog objects.
@@ -153,6 +164,12 @@ const SANDBOX_SLOT_B_ID: &str = "sandbox_custom_b";
 const PROJ_ORTHOGONAL: &str = "orthogonal";
 const PROJ_STEREOGRAPHIC: &str = "stereographic";
 const PROJ_GNOMONIC: &str = "gnomonic";
+/// Radial distance embedding mode string tokens (`d_C(z)` vs `d_A(z)`).
+const RADIAL_COMOVING: &str = "comoving";
+const RADIAL_ANGULAR: &str = "angular_diameter";
+/// Conversion factors for physical angular scale (`kpc/arcsec = d_A [Mpc] * 1000 / (648000 / pi)`).
+const KPC_PER_MPC: f64 = 1000.0;
+const ARCSEC_PER_RAD: f64 = 648_000.0 / std::f64::consts::PI;
 /// Supported scalar metric tokens for per-object color mapping.
 const SCALAR_METRIC_REDSHIFT: &str = "redshift";
 const SCALAR_METRIC_DISTANCE: &str = "distance";
@@ -175,6 +192,7 @@ const ERR_INVALID_SLOT: &str = "error.wasm.invalid_slot";
 const ERR_UNKNOWN_MODEL: &str = "error.wasm.unknown_model";
 const ERR_UNKNOWN_FORMAT: &str = "error.wasm.unknown_format";
 const ERR_INVALID_PROJECTION: &str = "error.wasm.invalid_projection";
+const ERR_INVALID_RADIAL_MODE: &str = "error.wasm.invalid_radial_mode";
 const ERR_INVALID_SCALAR_METRIC: &str = "error.wasm.invalid_scalar_metric";
 const ERR_INVALID_OBJECT_INDEX: &str = "error.wasm.invalid_object_index";
 const ERR_NO_CATALOG: &str = "error.wasm.no_catalog";
@@ -190,6 +208,7 @@ pub struct SlotDomainStatus {
     pub oob_min_z: Option<f64>,
     pub oob_max_z: Option<f64>,
     pub boundary_radius_mpc: f64,
+    pub angular_boundary_radius_mpc: f64,
 }
 
 /// Summary of the loaded astronomical catalog for thesis/scientific reporting.
@@ -353,11 +372,12 @@ fn iso_config_key(
     )
 }
 
-/// Per-slot cached comoving distances, domain diagnostics, and 4D embedded coordinates.
+/// Per-slot cached comoving distances, domain diagnostics, lookback times, and 4D coordinates.
 #[derive(Debug, Default)]
 struct SlotCache {
     distances_mpc: Option<Vec<f64>>,
     domain_status: Option<SlotDomainStatus>,
+    lookback_gyr: Option<Vec<f32>>,
     embedded_4d: Option<Vec<Vec4>>,
     distance_recomputes: usize,
     embed_recomputes: usize,
@@ -367,6 +387,7 @@ impl SlotCache {
     fn invalidate(&mut self) {
         self.distances_mpc = None;
         self.domain_status = None;
+        self.lookback_gyr = None;
         self.embedded_4d = None;
     }
 }
@@ -389,6 +410,7 @@ pub struct UniverseSession {
     numerics: NumericsConfig,
     slot_a_id: String,
     slot_b_id: String,
+    radial_mode: String,
     catalog: Option<Catalog>,
     last_sandbox_config: Option<CustomModelConfig>,
     last_sandbox_config_b: Option<CustomModelConfig>,
@@ -569,6 +591,7 @@ impl UniverseSession {
         let mut valid_count = 0usize;
         let mut out_of_domain_count = 0usize;
         let mut max_valid_d = 0.0_f64;
+        let mut max_valid_da = 0.0_f64;
         let mut valid_z_max: Option<f64> = None;
         let mut oob_min_z: Option<f64> = None;
         let mut oob_max_z: Option<f64> = None;
@@ -576,6 +599,12 @@ impl UniverseSession {
             if d.is_finite() {
                 valid_count += 1;
                 max_valid_d = max_valid_d.max(d);
+                if let Ok(Some(da)) = model.angular_diameter_distance_from_comoving(obj.redshift, d)
+                    && da.is_finite()
+                    && da >= 0.0
+                {
+                    max_valid_da = max_valid_da.max(da);
+                }
                 valid_z_max = Some(valid_z_max.map_or(obj.redshift, |m| m.max(obj.redshift)));
             } else {
                 out_of_domain_count += 1;
@@ -583,10 +612,16 @@ impl UniverseSession {
                 oob_max_z = Some(oob_max_z.map_or(obj.redshift, |m| m.max(obj.redshift)));
             }
         }
+        let fallback_r = self.fallback_boundary_radius_mpc(model);
         let boundary_radius_mpc = if max_valid_d > 0.0 {
             max_valid_d * OOB_BOUNDARY_RADIUS_SCALE
         } else {
-            self.fallback_boundary_radius_mpc(model)
+            fallback_r
+        };
+        let angular_boundary_radius_mpc = if max_valid_da > 0.0 {
+            max_valid_da * OOB_BOUNDARY_RADIUS_SCALE
+        } else {
+            fallback_r
         };
 
         let mut cache = self.slot_cache(slot)?.borrow_mut();
@@ -599,6 +634,7 @@ impl UniverseSession {
             oob_min_z,
             oob_max_z,
             boundary_radius_mpc,
+            angular_boundary_radius_mpc,
         });
         cache.distance_recomputes += 1;
         Ok(())
@@ -613,24 +649,44 @@ impl UniverseSession {
             self.ensure_slot_distances(slot)?;
             let model = self.slot_model(slot)?;
             let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+            let angular_mode = self.radial_mode == RADIAL_ANGULAR;
             let embedded = {
                 let cache = self.slot_cache(slot)?.borrow();
                 let distances = cache
                     .distances_mpc
                     .as_deref()
                     .expect("distances populated above");
-                let boundary_r = cache
-                    .domain_status
-                    .as_ref()
-                    .map_or(DEFAULT_OOB_BOUNDARY_RADIUS_MPC, |s| s.boundary_radius_mpc);
+                let boundary_r =
+                    cache
+                        .domain_status
+                        .as_ref()
+                        .map_or(DEFAULT_OOB_BOUNDARY_RADIUS_MPC, |s| {
+                            if angular_mode {
+                                s.angular_boundary_radius_mpc
+                            } else {
+                                s.boundary_radius_mpc
+                            }
+                        });
                 let mut pts = Vec::with_capacity(catalog.objects.len());
                 for (obj, &d_c) in catalog.objects.iter().zip(distances.iter()) {
                     if d_c.is_finite() {
-                        pts.push(
-                            model
-                                .embed_with_distance(obj, d_c)
-                                .map_err(|err| err.i18n_key())?,
-                        );
+                        if angular_mode {
+                            match model.angular_diameter_distance_from_comoving(obj.redshift, d_c) {
+                                Ok(Some(d_a)) if d_a.is_finite() && d_a >= 0.0 => {
+                                    pts.push(oob_boundary_vec4(obj, d_a));
+                                }
+                                Ok(_) | Err(ModelError::InvalidDomain) => {
+                                    pts.push(oob_boundary_vec4(obj, boundary_r));
+                                }
+                                Err(err) => return Err(err.i18n_key()),
+                            }
+                        } else {
+                            pts.push(
+                                model
+                                    .embed_with_distance(obj, d_c)
+                                    .map_err(|err| err.i18n_key())?,
+                            );
+                        }
                     } else {
                         pts.push(oob_boundary_vec4(obj, boundary_r));
                     }
@@ -647,6 +703,29 @@ impl UniverseSession {
             .as_deref()
             .expect("embedded positions populated above");
         Ok(f(pts))
+    }
+
+    /// Sets the radial embedding convention (`"comoving"` $D_C(z)$ or `"angular_diameter"` $D_A(z)$).
+    pub fn set_radial_mode_key(&mut self, mode: &str) -> Result<(), &'static str> {
+        let normalized = match mode.trim().to_ascii_lowercase().as_str() {
+            RADIAL_COMOVING => RADIAL_COMOVING,
+            RADIAL_ANGULAR => RADIAL_ANGULAR,
+            _ => return Err(ERR_INVALID_RADIAL_MODE),
+        };
+        if self.radial_mode == normalized {
+            return Ok(());
+        }
+        self.radial_mode = normalized.to_string();
+        // Distance scalar caches (d_C and lookback t_L) remain valid; only 3D/4D embeddings change.
+        self.cache_a.borrow_mut().embedded_4d = None;
+        self.cache_b.borrow_mut().embedded_4d = None;
+        *self.iso_cache.borrow_mut() = None;
+        Ok(())
+    }
+
+    /// Returns the active radial embedding convention (`"comoving"` or `"angular_diameter"`).
+    pub fn radial_mode_key(&self) -> &str {
+        &self.radial_mode
     }
 
     /// Lists metadata (`id`, `name_key`, `description_key`) for all registered models.
@@ -984,6 +1063,7 @@ impl UniverseSession {
         let model = self.slot_model(slot)?;
         let signature = model.metric_signature();
         let r0 = model.curvature_radius();
+        let angular_mode = self.radial_mode == RADIAL_ANGULAR;
         self.with_slot_embedded(slot, |embedded| {
             let cache = self.slot_cache(slot)?.borrow();
             let distances = cache.distances_mpc.as_deref();
@@ -992,7 +1072,10 @@ impl UniverseSession {
                 let is_valid = distances
                     .and_then(|d| d.get(idx))
                     .is_none_or(|d| d.is_finite());
-                if is_valid && let Ok(xyz) = project_4d_to_3d(p, signature, r0, mode) {
+                if !angular_mode
+                    && is_valid
+                    && let Ok(xyz) = project_4d_to_3d(p, signature, r0, mode)
+                {
                     out.push(xyz[0] as f32);
                     out.push(xyz[1] as f32);
                     out.push(xyz[2] as f32);
@@ -1236,6 +1319,82 @@ impl UniverseSession {
             .map_err(|err| err.i18n_key())
     }
 
+    /// Evaluates fast cached per-object lookback times $t_L(z)$ in Julian Gyr (`f32::NAN` when
+    /// undefined or outside domain), enabling instantaneous epoch-slice filtering.
+    pub fn compute_lookback_times_key(&self, slot: &str) -> Result<Vec<f32>, &'static str> {
+        if let Some(cached) = self.slot_cache(slot)?.borrow().lookback_gyr.as_ref() {
+            return Ok(cached.clone());
+        }
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        let model = self.slot_model(slot)?;
+        let count = catalog.objects.len();
+        if count == 0 {
+            self.slot_cache(slot)?.borrow_mut().lookback_gyr = Some(Vec::new());
+            return Ok(Vec::new());
+        }
+
+        let mut out = if count <= self.numerics.distance_table_steps {
+            let mut vals = Vec::with_capacity(count);
+            for obj in &catalog.objects {
+                let tl = match model.observables_at(obj.redshift) {
+                    Ok(obs) => obs.lookback_time_gyr.unwrap_or(f64::NAN),
+                    Err(ModelError::InvalidDomain) => f64::NAN,
+                    Err(err) => return Err(err.i18n_key()),
+                };
+                vals.push(if tl.is_finite() { tl as f32 } else { f32::NAN });
+            }
+            vals
+        } else {
+            let mut z_min = f64::INFINITY;
+            let mut z_max = f64::NEG_INFINITY;
+            for obj in &catalog.objects {
+                if obj.redshift.is_finite() && obj.redshift >= 0.0 {
+                    z_min = z_min.min(obj.redshift);
+                    z_max = z_max.max(obj.redshift);
+                }
+            }
+            if !z_min.is_finite() || !z_max.is_finite() {
+                vec![f32::NAN; count]
+            } else {
+                let steps = self.numerics.distance_table_steps.max(1);
+                let span = (z_max - z_min).max(1e-12);
+                let mut table_tl = Vec::with_capacity(steps + 1);
+                for i in 0..=steps {
+                    let z = z_min + (i as f64 / steps as f64) * span;
+                    let tl = match model.observables_at(z) {
+                        Ok(obs) => obs.lookback_time_gyr,
+                        Err(ModelError::InvalidDomain) => None,
+                        Err(err) => return Err(err.i18n_key()),
+                    };
+                    table_tl.push(tl);
+                }
+                let mut vals = Vec::with_capacity(count);
+                for obj in &catalog.objects {
+                    if !obj.redshift.is_finite() || obj.redshift < z_min {
+                        vals.push(f32::NAN);
+                        continue;
+                    }
+                    let t = ((obj.redshift - z_min) / span).clamp(0.0, 1.0) * steps as f64;
+                    let lo = (t.floor() as usize).min(steps);
+                    let hi = (lo + 1).min(steps);
+                    let frac = t - lo as f64;
+                    let tl = match (table_tl[lo], table_tl[hi]) {
+                        (Some(a), Some(b)) => a + (b - a) * frac,
+                        (Some(a), None) if frac < 1e-6 => a,
+                        _ => f64::NAN,
+                    };
+                    vals.push(if tl.is_finite() { tl as f32 } else { f32::NAN });
+                }
+                vals
+            }
+        };
+        if out.len() != count {
+            out.resize(count, f32::NAN);
+        }
+        self.slot_cache(slot)?.borrow_mut().lookback_gyr = Some(out.clone());
+        Ok(out)
+    }
+
     /// Samples the lookback-time curve $t_L(z)$ (Gyr) for `slot`.
     pub fn lookback_curve_key(
         &self,
@@ -1245,6 +1404,23 @@ impl UniverseSession {
     ) -> Result<Curve2D, &'static str> {
         let model = self.slot_model(slot)?;
         compute_lookback_curve(model, z_max, samples).map_err(|err| err.i18n_key())
+    }
+
+    /// Samples the past-light-cone spacetime curve $(d_C(z), t_L(z))$ for `slot`.
+    pub fn spacetime_curve_key(
+        &self,
+        slot: &str,
+        z_max: f64,
+        samples: usize,
+    ) -> Result<Curve2D, &'static str> {
+        let model = self.slot_model(slot)?;
+        compute_spacetime_curve(model, z_max, samples).map_err(|err| err.i18n_key())
+    }
+
+    /// Computes present-day cosmic age $t_0$ (Gyr) for `slot`, if defined by an expansion history.
+    pub fn present_age_gyr_key(&self, slot: &str) -> Result<Option<f64>, &'static str> {
+        let model = self.slot_model(slot)?;
+        compute_present_age_gyr(model).map_err(|err| err.i18n_key())
     }
 
     /// Samples the scale-factor curve $a(t)$ for `slot`.
@@ -1318,9 +1494,26 @@ impl UniverseSession {
             let objs =
                 generate_isotropic_catalog_with_rsd(model, config, sigma_v_km_s, &self.numerics)
                     .map_err(|err| err.i18n_key())?;
+            let angular_mode = self.radial_mode == RADIAL_ANGULAR;
             let mut embedded_4d = Vec::with_capacity(objs.len());
             for obj in &objs {
-                embedded_4d.push(model.embed_object(obj).map_err(|err| err.i18n_key())?);
+                if angular_mode {
+                    let Some(d_c) = model
+                        .comoving_distance_at(obj.redshift)
+                        .map_err(|err| err.i18n_key())?
+                    else {
+                        return Err(ModelError::InvalidDomain.i18n_key());
+                    };
+                    let Some(d_a) = model
+                        .angular_diameter_distance_from_comoving(obj.redshift, d_c)
+                        .map_err(|err| err.i18n_key())?
+                    else {
+                        return Err(ModelError::InvalidDomain.i18n_key());
+                    };
+                    embedded_4d.push(oob_boundary_vec4(obj, d_a));
+                } else {
+                    embedded_4d.push(model.embed_object(obj).map_err(|err| err.i18n_key())?);
+                }
             }
             *self.iso_cache.borrow_mut() = Some(IsotropicCache {
                 slot: slot.to_string(),
@@ -1347,10 +1540,11 @@ impl UniverseSession {
         let model = self.slot_model(slot)?;
         let signature = model.metric_signature();
         let r0 = model.curvature_radius();
+        let angular_mode = self.radial_mode == RADIAL_ANGULAR;
         self.with_isotropic_embedded(slot, config, sigma_v_km_s, |embedded| {
             let mut out = Vec::with_capacity(embedded.len() * STRIDE_XYZ);
             for &p in embedded {
-                if let Ok(xyz) = project_4d_to_3d(p, signature, r0, mode) {
+                if !angular_mode && let Ok(xyz) = project_4d_to_3d(p, signature, r0, mode) {
                     out.push(xyz[0] as f32);
                     out.push(xyz[1] as f32);
                     out.push(xyz[2] as f32);
@@ -1657,10 +1851,33 @@ impl UniverseSession {
         })
     }
 
-    /// Returns object metadata `(RA, Dec, z, mag, id)` at `index` in the loaded catalog.
+    /// Returns object metadata `(RA, Dec, z, mag, id)` and slot A observables (`d_C`, `d_A`,
+    /// lookback time, cosmic age $t(z)$, physical `kpc/arcsec` scale) at `index`.
     pub fn object_info_key(&self, index: usize) -> Result<CatalogObjectInfo, &'static str> {
         let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
         let obj = catalog.objects.get(index).ok_or(ERR_INVALID_OBJECT_INDEX)?;
+        let model_a = self.slot_model(SLOT_A)?;
+        let obs = match model_a.observables_at(obj.redshift) {
+            Ok(obs) => Some(obs),
+            Err(ModelError::InvalidDomain) => None,
+            Err(err) => return Err(err.i18n_key()),
+        };
+        let d_c = obs.as_ref().and_then(|o| o.comoving_distance_mpc);
+        let d_a = obs.as_ref().and_then(|o| o.angular_diameter_distance_mpc);
+        let t_l = obs.as_ref().and_then(|o| o.lookback_time_gyr);
+        let t_0 = if t_l.is_some() {
+            match compute_present_age_gyr(model_a) {
+                Ok(age) => age,
+                Err(ModelError::InvalidDomain) => None,
+                Err(err) => return Err(err.i18n_key()),
+            }
+        } else {
+            None
+        };
+        let cosmic_age_gyr = t_0.and_then(|age0| t_l.map(|tl| (age0 - tl).max(0.0)));
+        let kpc_per_arcsec = d_a
+            .filter(|&da| da.is_finite() && da > 0.0)
+            .map(|da| (da * KPC_PER_MPC) / ARCSEC_PER_RAD);
         Ok(CatalogObjectInfo {
             index,
             id: obj.id.clone(),
@@ -1668,6 +1885,11 @@ impl UniverseSession {
             dec_deg: obj.dec_rad.to_degrees(),
             redshift: obj.redshift,
             magnitude: obj.magnitude,
+            comoving_distance_mpc: d_c,
+            angular_diameter_distance_mpc: d_a,
+            lookback_time_gyr: t_l,
+            cosmic_age_gyr,
+            kpc_per_arcsec,
         })
     }
 
@@ -1971,6 +2193,7 @@ impl UniverseSession {
                 .expect("embedded v3/config/numerics.json must be valid"),
             slot_a_id: DEFAULT_MODEL_A_ID.to_string(),
             slot_b_id: DEFAULT_MODEL_B_ID.to_string(),
+            radial_mode: RADIAL_COMOVING.to_string(),
             catalog: None,
             last_sandbox_config: None,
             last_sandbox_config_b: None,
@@ -2265,6 +2488,40 @@ impl UniverseSession {
             .lookback_curve_key(slot, z_max, samples)
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Samples the past-light-cone spacetime curve $(d_C(z), t_L(z))$ for `slot`.
+    pub fn compute_spacetime_curve(
+        &self,
+        slot: &str,
+        z_max: f64,
+        samples: usize,
+    ) -> Result<JsValue, JsValue> {
+        let curve = self
+            .spacetime_curve_key(slot, z_max, samples)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Sets the active radial embedding convention (`"comoving"` or `"angular_diameter"`).
+    pub fn set_radial_mode(&mut self, mode: &str) -> Result<(), JsValue> {
+        self.set_radial_mode_key(mode).map_err(JsValue::from_str)
+    }
+
+    /// Returns the active radial embedding convention (`"comoving"` or `"angular_diameter"`).
+    pub fn get_radial_mode(&self) -> String {
+        self.radial_mode.clone()
+    }
+
+    /// Returns per-object lookback times $t_L(z)$ (Julian Gyr, `Float32Array`) for epoch slicing.
+    pub fn compute_lookback_times_f32(&self, slot: &str) -> Result<Vec<f32>, JsValue> {
+        self.compute_lookback_times_key(slot)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Returns present-day cosmic age $t_0$ (Gyr) for `slot` (`undefined` if static/non-Big-Bang).
+    pub fn get_present_age_gyr(&self, slot: &str) -> Result<Option<f64>, JsValue> {
+        self.present_age_gyr_key(slot).map_err(JsValue::from_str)
     }
 
     /// Samples the cosmic scale-factor trajectory $a(t)$ for `slot`.

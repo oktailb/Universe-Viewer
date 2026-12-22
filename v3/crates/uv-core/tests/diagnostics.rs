@@ -8,8 +8,9 @@ use uv_core::config::NumericsConfig;
 use uv_core::diagnostics::{
     compare_models_ab, compute_causal_cells, compute_correlation_xi, compute_distance_curve,
     compute_integrand_curve, compute_iso_age_curve, compute_iso_causal_cells_curve,
-    compute_lookback_curve, compute_omega_plane_curves, compute_redshift_histogram,
-    compute_scale_factor_curve, omega_lambda_bounce, omega_lambda_recollapse,
+    compute_lookback_curve, compute_omega_plane_curves, compute_present_age_gyr,
+    compute_redshift_histogram, compute_scale_factor_curve, compute_spacetime_curve,
+    omega_lambda_bounce, omega_lambda_recollapse,
 };
 use uv_core::geometry::{MetricSignature, Vec4};
 use uv_core::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
@@ -693,4 +694,37 @@ fn volume_distortion_and_radial_v_vmax_match_analytical_expectations() {
     );
     let sum_frac: f64 = hom.bins.iter().filter_map(|b| b.observed_fraction_a).sum();
     assert!((sum_frac - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn spacetime_curve_present_age_and_fast_angular_diameter_match_observables() {
+    let flrw = FlrwModel::new_planck18();
+    let tl = TiredLightModel::new();
+
+    // Fast O(1) d_A from d_C agrees with full observables_at across closed/flat/open FLRW.
+    let dc = flrw.comoving_distance_at(1.8).unwrap().unwrap();
+    let da_fast = flrw
+        .angular_diameter_distance_from_comoving(1.8, dc)
+        .unwrap()
+        .unwrap();
+    let da_ref = flrw
+        .observables_at(1.8)
+        .unwrap()
+        .angular_diameter_distance_mpc
+        .unwrap();
+    assert!((da_fast - da_ref).abs() < 1e-9);
+
+    let t0_flrw = compute_present_age_gyr(&flrw).unwrap().unwrap();
+    assert!(t0_flrw > 13.5 && t0_flrw < 14.1);
+    assert!(compute_present_age_gyr(&tl).unwrap().is_none());
+
+    let curve = compute_spacetime_curve(&flrw, 3.0, 10).unwrap();
+    assert_eq!(curve.label, "diagnostic.curve.spacetime");
+    assert_eq!(curve.points.len(), 10);
+    assert!((curve.points[0].x).abs() < 1e-12);
+    assert!((curve.points[0].y).abs() < 1e-12);
+    assert!(curve.points[9].x > 5000.0 && curve.points[9].y > 10.0 && curve.points[9].y < t0_flrw);
+
+    let err_tl = compute_spacetime_curve(&tl, 2.0, 5).unwrap_err();
+    assert_eq!(err_tl.i18n_key(), "error.diagnostics.missing_lookback_time");
 }

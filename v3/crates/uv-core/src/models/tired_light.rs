@@ -234,6 +234,21 @@ impl CosmologyModel for TiredLightModel {
         Ok(Some(self.distance_mpc(z)))
     }
 
+    fn angular_diameter_distance_from_comoving(
+        &self,
+        z: f64,
+        comoving_distance_mpc: f64,
+    ) -> Result<Option<f64>, ModelError> {
+        if !z.is_finite()
+            || z < 0.0
+            || !comoving_distance_mpc.is_finite()
+            || comoving_distance_mpc < 0.0
+        {
+            return Err(ModelError::InvalidDomain);
+        }
+        Ok(Some(comoving_distance_mpc))
+    }
+
     fn comoving_volume_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
         if !z.is_finite() || z < 0.0 {
             return Err(ModelError::OutOfRange {

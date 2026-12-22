@@ -684,6 +684,33 @@ impl CosmologyModel for CustomEquationModel {
         Ok(Some(self.comoving_distance_mpc(z)?.0))
     }
 
+    fn angular_diameter_distance_from_comoving(
+        &self,
+        z: f64,
+        comoving_distance_mpc: f64,
+    ) -> Result<Option<f64>, ModelError> {
+        if !z.is_finite()
+            || z < 0.0
+            || !comoving_distance_mpc.is_finite()
+            || comoving_distance_mpc < 0.0
+        {
+            return Err(ModelError::InvalidDomain);
+        }
+        let obs_vars = self.eval_vars_with_distance(z, comoving_distance_mpc);
+        if let Some(v) = self
+            .program
+            .eval_angular_diameter_distance(&obs_vars)
+            .map_err(map_sandbox_error)?
+        {
+            if !v.is_finite() || v < 0.0 {
+                return Err(ModelError::InvalidDomain);
+            }
+            return Ok(Some(v));
+        }
+        let d_m = self.transverse_comoving_distance_mpc(comoving_distance_mpc)?;
+        Ok(Some(d_m / (1.0 + z)))
+    }
+
     fn comoving_volume_at(&self, z: f64) -> Result<Option<f64>, ModelError> {
         if !z.is_finite() || z < 0.0 {
             return Err(ModelError::OutOfRange {

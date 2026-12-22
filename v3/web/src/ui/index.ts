@@ -77,6 +77,8 @@ export interface SelectionSummaryDto {
   z_mean: number | null;
   centroid_ra_deg: number | null;
   centroid_dec_deg: number | null;
+  centroid_xyz?: [number, number, number] | null;
+  centroid_proj_xyzt?: [number, number, number, number] | null;
 }
 
 export interface CatalogObjectInfoDto {
@@ -112,6 +114,11 @@ export interface UiCallbacks {
   onFrameChange: (frame: ObserverFrameDeg) => void;
   onOmegaPlanePick: (om0: number, ode0: number) => void;
   onOmegaPlaneParamsChange?: (params: OmegaPlaneParams) => void;
+  onEarthMarkerToggle?: (visible: boolean) => void;
+  onLocalizeZoomToggle?: (enabled: boolean) => void;
+  onCenterOrigin?: () => void;
+  onCenterEarth?: () => void;
+  onCenterSelectionCamera?: () => void;
   onSelectionModeToggle: (enabled: boolean) => void;
   onSelectionIsolateChange: (isolated: boolean) => void;
   onSelectionCenter: () => void;
@@ -227,6 +234,7 @@ export class DomUniverseUiController implements UniverseUiController {
   private selectionModeBox: HTMLInputElement | null = null;
   private selectionCenterBtn: HTMLButtonElement | null = null;
   private selectionClearBtn: HTMLButtonElement | null = null;
+  private centerSelectionBtn: HTMLButtonElement | null = null;
   private rulerModeBox: HTMLInputElement | null = null;
   private rulerReadoutEl: HTMLElement | null = null;
   private rulerClearBtn: HTMLButtonElement | null = null;
@@ -541,7 +549,73 @@ export class DomUniverseUiController implements UniverseUiController {
     this.isoCheckboxEl = isoCheckbox;
     this.isoParamsEl = isoParamsEl;
 
-    viewGroup.append(viewModeLabel, viewModeSelect, proj3dWrap, isoRow, isoParamsEl);
+    const earthRow = document.createElement("label");
+    earthRow.className = "checkbox-row";
+    const earthCheckbox = document.createElement("input");
+    earthCheckbox.type = "checkbox";
+    earthCheckbox.checked = false;
+    earthCheckbox.dataset.testid = "earth-marker-toggle";
+    earthCheckbox.addEventListener("change", () => {
+      this.callbacks.onEarthMarkerToggle?.(earthCheckbox.checked);
+    });
+    const earthText = document.createElement("span");
+    this.bindText(earthText, "ui.view.earth_marker");
+    earthRow.append(earthCheckbox, earthText);
+
+    const localizeRow = document.createElement("label");
+    localizeRow.className = "checkbox-row";
+    const localizeCheckbox = document.createElement("input");
+    localizeCheckbox.type = "checkbox";
+    localizeCheckbox.checked = false;
+    localizeCheckbox.dataset.testid = "localize-zoom-toggle";
+    localizeCheckbox.addEventListener("change", () => {
+      this.callbacks.onLocalizeZoomToggle?.(localizeCheckbox.checked);
+    });
+    const localizeText = document.createElement("span");
+    this.bindText(localizeText, "ui.view.localize_zoom");
+    localizeRow.append(localizeCheckbox, localizeText);
+
+    const centerLabel = document.createElement("label");
+    this.bindText(centerLabel, "ui.view.center_label");
+    const centerRow = document.createElement("div");
+    centerRow.className = "selection-actions";
+
+    const centerOriginBtn = document.createElement("button");
+    centerOriginBtn.type = "button";
+    centerOriginBtn.className = "header-btn";
+    centerOriginBtn.dataset.testid = "center-origin-btn";
+    this.bindText(centerOriginBtn, "ui.view.center_origin");
+    centerOriginBtn.addEventListener("click", () => this.callbacks.onCenterOrigin?.());
+
+    const centerEarthBtn = document.createElement("button");
+    centerEarthBtn.type = "button";
+    centerEarthBtn.className = "header-btn";
+    centerEarthBtn.dataset.testid = "center-earth-btn";
+    this.bindText(centerEarthBtn, "ui.view.center_earth");
+    centerEarthBtn.addEventListener("click", () => this.callbacks.onCenterEarth?.());
+
+    const centerSelBtn = document.createElement("button");
+    centerSelBtn.type = "button";
+    centerSelBtn.className = "header-btn";
+    centerSelBtn.dataset.testid = "center-selection-btn";
+    centerSelBtn.disabled = true;
+    this.bindText(centerSelBtn, "ui.view.center_selection");
+    centerSelBtn.addEventListener("click", () => this.callbacks.onCenterSelectionCamera?.());
+    this.centerSelectionBtn = centerSelBtn;
+
+    centerRow.append(centerOriginBtn, centerEarthBtn, centerSelBtn);
+
+    viewGroup.append(
+      viewModeLabel,
+      viewModeSelect,
+      proj3dWrap,
+      earthRow,
+      localizeRow,
+      centerLabel,
+      centerRow,
+      isoRow,
+      isoParamsEl,
+    );
 
     const frameGroup = this.createFrameSection();
     const selectionGroup = this.createSelectionSection();
@@ -776,6 +850,7 @@ export class DomUniverseUiController implements UniverseUiController {
         this.selectionIsolateBox.disabled = true;
       }
       if (this.selectionCenterBtn) this.selectionCenterBtn.disabled = true;
+      if (this.centerSelectionBtn) this.centerSelectionBtn.disabled = true;
       if (this.selectionClearBtn) this.selectionClearBtn.disabled = true;
       return;
     }
@@ -803,6 +878,10 @@ export class DomUniverseUiController implements UniverseUiController {
     if (this.selectionCenterBtn) {
       this.selectionCenterBtn.disabled =
         summary.centroid_ra_deg === null || summary.centroid_dec_deg === null;
+    }
+    if (this.centerSelectionBtn) {
+      this.centerSelectionBtn.disabled =
+        summary.selected_count === 0 || !summary.centroid_xyz;
     }
     if (this.selectionClearBtn) {
       this.selectionClearBtn.disabled = false;

@@ -600,4 +600,60 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("affiche le marqueur Terre, Localize Zoom et les raccourcis de centrage", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+    await page.getByTestId("catalog-sample-btn").click();
+    await expect(page.getByTestId("catalog-status")).toContainText("7236");
+
+    await page.getByTestId("tab-view").click();
+    await page.getByTestId("view-mode-select").selectOption("six");
+    await expect(page.getByTestId("six-views")).toBeVisible();
+
+    const tile0 = page.getByTestId("six-view-0");
+    const tile1 = page.getByTestId("six-view-1");
+    const beforeEarth = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    await page.getByTestId("earth-marker-toggle").check();
+    const withEarth = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    expect(withEarth).not.toBe(beforeEarth);
+
+    const beforeLocalize = await tile1.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    await page.getByTestId("localize-zoom-toggle").check();
+    const tileBox = await tile0.boundingBox();
+    expect(tileBox).not.toBeNull();
+    if (tileBox) {
+      await page.mouse.move(tileBox.x + tileBox.width * 0.55, tileBox.y + tileBox.height * 0.5);
+      await page.mouse.wheel(0, -600);
+    }
+    const withLocalize = await tile1.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    expect(withLocalize).not.toBe(beforeLocalize);
+
+    await page.getByTestId("center-earth-btn").click();
+    await page.getByTestId("center-origin-btn").click();
+    const centerSelBtn = page.getByTestId("center-selection-btn");
+    await expect(centerSelBtn).toBeDisabled();
+
+    // Une sélection hypercube active le recentrage sur le centroïde.
+    await page.getByTestId("tab-analysis").click();
+    await page.getByTestId("selection-mode-toggle").check();
+    if (tileBox) {
+      await page.mouse.move(tileBox.x + tileBox.width * 0.15, tileBox.y + tileBox.height * 0.15);
+      await page.mouse.down();
+      await page.mouse.move(tileBox.x + tileBox.width * 0.85, tileBox.y + tileBox.height * 0.85, {
+        steps: 6,
+      });
+      await page.mouse.up();
+    }
+    await page.getByTestId("tab-view").click();
+    await expect(centerSelBtn).toBeEnabled();
+    await centerSelBtn.click();
+
+    expect(pageErrors).toEqual([]);
+  });
 });

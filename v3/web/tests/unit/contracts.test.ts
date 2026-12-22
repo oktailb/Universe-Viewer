@@ -70,6 +70,9 @@ describe("Frontend contracts", () => {
         setLocale(locale);
         expect(activeLocale()).toBe(locale);
         expect(t("ui.diagnostics.toggle")).not.toBe("ui.diagnostics.toggle");
+        expect(t("ui.view.earth_marker")).not.toBe("ui.view.earth_marker");
+        expect(t("ui.view.localize_zoom")).not.toBe("ui.view.localize_zoom");
+        expect(t("ui.view.center_earth")).not.toBe("ui.view.center_earth");
         expect(t("model.flrw.name")).not.toBe("model.flrw.name");
         expect(t("model.tired_light.name")).not.toBe("model.tired_light.name");
         expect(t("model.milne.name")).not.toBe("model.milne.name");

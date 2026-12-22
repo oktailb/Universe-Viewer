@@ -58,6 +58,8 @@ const RULER_COLOR = "#ffd166";
 const RULER_PICK_RADIUS_PX = 14;
 const RULER_CLICK_DRAG_TOLERANCE_PX = 5;
 const RULER_RING_RADIUS_PX = 5;
+const EARTH_MARKER_COLOR = "#4de6a8";
+const LOCALIZE_ZOOM_COLOR = "#38bdf8";
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
@@ -335,6 +337,11 @@ export class SixViewsGridRenderer {
   private selectMode = false;
   private rulerMode = false;
   private rulerIndices: [number | null, number | null] = [null, null];
+  private earthVisible = false;
+  private earthProjA: [number, number, number, number] = [0, 0, 0, 0];
+  private earthProjB: [number, number, number, number] = [0, 0, 0, 0];
+  private localizeZoom = false;
+  private activeViewIdx: number | null = null;
   private morph = 0;
   private palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
   private sceneDirty = true;
@@ -406,6 +413,7 @@ export class SixViewsGridRenderer {
           return;
         }
         if (e.button === 2 || e.button === 1 || e.ctrlKey || e.metaKey) {
+          this.activeViewIdx = i;
           this.panViewIdx = i;
           this.dragging = true;
           this.movedSinceDown = false;
@@ -546,6 +554,7 @@ export class SixViewsGridRenderer {
         "wheel",
         (e) => {
           e.preventDefault();
+          this.activeViewIdx = i;
           const tf = this.viewTransforms[i];
           if (!tf) {
             return;
@@ -580,6 +589,7 @@ export class SixViewsGridRenderer {
         if (this.rulerMode || this.selectMode) {
           return;
         }
+        this.activeViewIdx = i;
         const [ax, ay] = VIEW_AXIS_INDICES[i];
         this.axisPanMpc[ax] = 0;
         this.axisPanMpc[ay] = 0;
@@ -676,6 +686,50 @@ export class SixViewsGridRenderer {
     }
     this.rulerIndices = [indexA, indexB];
     // Reuses cached base ImageData without re-rasterizing 600k points.
+    this.render();
+  }
+
+  setEarthMarkerVisible(visible: boolean): void {
+    if (this.earthVisible === visible) {
+      return;
+    }
+    this.earthVisible = visible;
+    this.render();
+  }
+
+  setEarthProjected(
+    a: readonly [number, number, number, number],
+    b: readonly [number, number, number, number],
+  ): void {
+    this.earthProjA = [a[0], a[1], a[2], a[3]];
+    this.earthProjB = [b[0], b[1], b[2], b[3]];
+    if (this.earthVisible) {
+      this.render();
+    }
+  }
+
+  setLocalizeZoom(enabled: boolean): void {
+    if (this.localizeZoom === enabled) {
+      return;
+    }
+    this.localizeZoom = enabled;
+    this.render();
+  }
+
+  focusTarget(xyzt: readonly [number, number, number, number] | null): void {
+    if (!xyzt) {
+      this.resetViews();
+      return;
+    }
+    if (!this.viewTransforms[0] && this.canvases.length >= VIEW_COUNT) {
+      this.render();
+    }
+    const yCenterEdge = this.viewTransforms[0]?.yCenter ?? 0;
+    this.axisPanMpc[0] = xyzt[0];
+    this.axisPanMpc[1] = xyzt[1];
+    this.axisPanMpc[2] = xyzt[2];
+    this.axisPanMpc[3] = xyzt[3] - yCenterEdge;
+    this.dirtyViews.fill(true);
     this.render();
   }
 
@@ -1303,8 +1357,14 @@ export class SixViewsGridRenderer {
 
       ctx.putImageData(img, 0, 0);
 
-      // Draw lightweight vector overlays (geodesic ruler & selection rubber-band).
+      // Draw lightweight vector overlays (geodesic ruler, Earth marker, zoom localizer, rubber-band).
       const tf = this.viewTransforms[v];
+      if (tf && this.earthVisible) {
+        this.drawEarthOverlay(ctx, v, alphaB > alphaA, tf, dpr);
+      }
+      if (tf && this.localizeZoom) {
+        this.drawLocalizeZoomOverlay(ctx, v, w, h, tf, dpr);
+      }
       const [idxA, idxB] = this.rulerIndices;
       if (tf && (idxA !== null || idxB !== null) && pointsPerView > 0) {
         this.drawRulerOverlay(ctx, v, pointsPerView, idxA, idxB, alphaB > alphaA, tf, dpr);
@@ -1469,6 +1529,135 @@ export class SixViewsGridRenderer {
       if (!pt) continue;
       ctx.beginPath();
       ctx.arc(pt[0], pt[1], radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawEarthOverlay(
+    ctx: CanvasRenderingContext2D,
+    viewIdx: number,
+    useB: boolean,
+    tf: ViewTransform,
+    dpr: number,
+  ): void {
+    const [ax, ay] = VIEW_AXIS_INDICES[viewIdx];
+    const earth = useB ? this.earthProjB : this.earthProjA;
+    const sx = tf.cx + earth[ax] * tf.scaleX;
+    const sy = tf.cy - (earth[ay] - tf.yCenter) * tf.scaleY;
+    const arm = 7 * dpr;
+    const r = 4 * dpr;
+    ctx.save();
+    ctx.strokeStyle = EARTH_MARKER_COLOR;
+    ctx.lineWidth = Math.max(1.25, 1.25 * dpr);
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.moveTo(sx - arm, sy);
+    ctx.lineTo(sx + arm, sy);
+    ctx.moveTo(sx, sy - arm);
+    ctx.lineTo(sx, sy + arm);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawLocalizeZoomOverlay(
+    ctx: CanvasRenderingContext2D,
+    viewIdx: number,
+    w: number,
+    h: number,
+    tf: ViewTransform,
+    dpr: number,
+  ): void {
+    const srcIdx = this.activeViewIdx;
+    if (srcIdx === null) {
+      return;
+    }
+    const zoomedOrPanned =
+      this.viewZoom[srcIdx] > 1.02 ||
+      Math.hypot(this.axisPanMpc[0], this.axisPanMpc[1], this.axisPanMpc[2], this.axisPanMpc[3]) >
+        1e-3;
+    if (!zoomedOrPanned) {
+      return;
+    }
+    if (viewIdx === srcIdx) {
+      ctx.save();
+      ctx.strokeStyle = LOCALIZE_ZOOM_COLOR;
+      ctx.lineWidth = Math.max(1.5, 1.5 * dpr);
+      const pad = Math.ceil(ctx.lineWidth * 0.5);
+      ctx.strokeRect(pad, pad, Math.max(1, w - pad * 2), Math.max(1, h - pad * 2));
+      ctx.restore();
+      return;
+    }
+    const tfU = this.viewTransforms[srcIdx];
+    const canvasU = this.canvases[srcIdx];
+    if (!tfU || !canvasU) {
+      return;
+    }
+    const [uAx, uAy] = VIEW_AXIS_INDICES[srcIdx];
+    const [vAx, vAy] = VIEW_AXIS_INDICES[viewIdx];
+    const sharesX = vAx === uAx || vAx === uAy;
+    const sharesY = vAy === uAx || vAy === uAy;
+    if (!sharesX && !sharesY) {
+      return;
+    }
+
+    const uMinX = (0 - tfU.cx) / tfU.scaleX;
+    const uMaxX = (canvasU.width - tfU.cx) / tfU.scaleX;
+    const uMinY = tfU.yCenter + (tfU.cy - canvasU.height) / tfU.scaleY;
+    const uMaxY = tfU.yCenter + tfU.cy / tfU.scaleY;
+
+    const uBoundsForAxis = (axisIdx: number): [number, number] | null => {
+      if (axisIdx === uAx) return [Math.min(uMinX, uMaxX), Math.max(uMinX, uMaxX)];
+      if (axisIdx === uAy) return [Math.min(uMinY, uMaxY), Math.max(uMinY, uMaxY)];
+      return null;
+    };
+
+    ctx.save();
+    ctx.strokeStyle = LOCALIZE_ZOOM_COLOR;
+    ctx.fillStyle = "rgba(56, 189, 248, 0.08)";
+    ctx.lineWidth = Math.max(1, dpr);
+    ctx.setLineDash([4 * dpr, 3 * dpr]);
+
+    const xPair = uBoundsForAxis(vAx);
+    if (xPair) {
+      const px0 = Math.max(2, Math.min(w - 2, tf.cx + xPair[0] * tf.scaleX));
+      const px1 = Math.max(2, Math.min(w - 2, tf.cx + xPair[1] * tf.scaleX));
+      const rx = Math.min(px0, px1);
+      const rw = Math.max(1, Math.abs(px1 - px0));
+      ctx.fillRect(rx, 0, rw, h);
+      ctx.beginPath();
+      ctx.moveTo(px0, 0);
+      ctx.lineTo(px0, h);
+      ctx.moveTo(px1, 0);
+      ctx.lineTo(px1, h);
+      ctx.stroke();
+    }
+
+    const yPair = uBoundsForAxis(vAy);
+    if (yPair) {
+      const py0 = Math.max(2, Math.min(h - 2, tf.cy - (yPair[1] - tf.yCenter) * tf.scaleY));
+      const py1 = Math.max(2, Math.min(h - 2, tf.cy - (yPair[0] - tf.yCenter) * tf.scaleY));
+      const ry = Math.min(py0, py1);
+      const rh = Math.max(1, Math.abs(py1 - py0));
+      ctx.fillRect(0, ry, w, rh);
+      ctx.beginPath();
+      ctx.moveTo(0, py0);
+      ctx.lineTo(w, py0);
+      ctx.moveTo(0, py1);
+      ctx.lineTo(w, py1);
+      ctx.stroke();
+    }
+
+    if (xPair && yPair) {
+      const cxMid = tf.cx + 0.5 * (xPair[0] + xPair[1]) * tf.scaleX;
+      const cyMid = tf.cy - (0.5 * (yPair[0] + yPair[1]) - tf.yCenter) * tf.scaleY;
+      ctx.setLineDash([]);
+      const arm = 5 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(cxMid - arm, cyMid);
+      ctx.lineTo(cxMid + arm, cyMid);
+      ctx.moveTo(cxMid, cyMid - arm);
+      ctx.lineTo(cxMid, cyMid + arm);
       ctx.stroke();
     }
     ctx.restore();

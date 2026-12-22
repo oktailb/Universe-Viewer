@@ -101,6 +101,19 @@ pub struct SelectionSummary {
     pub centroid_ra_deg: Option<f64>,
     /// Declination of the mean unit direction vector, in degrees (`None` if empty).
     pub centroid_dec_deg: Option<f64>,
+    /// Mean 3D spatial position `[x, y, z]` in Mpc (`None` if empty).
+    pub centroid_xyz: Option<[f64; 3]>,
+    /// Mean projected 4D coordinates `[px, py, pz, pt]` in observer basis, in Mpc (`None` if empty).
+    pub centroid_proj_xyzt: Option<[f64; 4]>,
+}
+
+/// Observer Earth `(z = 0)` coordinates in both 3D viewport space and 4D observer-basis space.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct EarthMarker {
+    /// Projected 3D viewport coordinates `[x, y, z]`, in Mpc.
+    pub xyz: [f64; 3],
+    /// Projected 4D coordinates `[px, py, pz, pt]` in the active observer basis, in Mpc.
+    pub proj_xyzt: [f64; 4],
 }
 
 /// Public summary metadata of a catalog object identified by index.
@@ -1039,6 +1052,21 @@ impl UniverseSession {
         Ok(f(&entry.embedded_4d))
     }
 
+    /// Returns Earth `(z = 0)` marker coordinates in 3D and 4D observer-basis space.
+    pub fn get_earth_marker(
+        &self,
+        slot: &str,
+        ra_rad: f64,
+        dec_rad: f64,
+        beta_rad: f64,
+        projection: &str,
+    ) -> Result<JsValue, JsValue> {
+        let marker = self
+            .earth_marker_key(slot, ra_rad, dec_rad, beta_rad, projection)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&marker).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
     /// Generates an isotropic synthetic cone for `slot` and returns flat `[x, y, z, ...]` (`f32`).
     pub fn generate_isotropic_xyz_key(
         &self,
@@ -1202,6 +1230,13 @@ impl UniverseSession {
             let mut ux_sum = 0.0;
             let mut uy_sum = 0.0;
             let mut uz_sum = 0.0;
+            let mut sx_sum = 0.0;
+            let mut sy_sum = 0.0;
+            let mut sz_sum = 0.0;
+            let mut px_sum = 0.0;
+            let mut py_sum = 0.0;
+            let mut pz_sum = 0.0;
+            let mut pt_sum = 0.0;
 
             for (obj, &p) in catalog.objects.iter().zip(embedded.iter()) {
                 let coords = Vec4 {
@@ -1220,6 +1255,13 @@ impl UniverseSession {
                         z_max = obj.redshift;
                     }
                     z_sum += obj.redshift;
+                    sx_sum += p.x;
+                    sy_sum += p.y;
+                    sz_sum += p.z;
+                    px_sum += coords.x;
+                    py_sum += coords.y;
+                    pz_sum += coords.z;
+                    pt_sum += coords.t;
                     let (sd, cd) = obj.dec_rad.sin_cos();
                     let (sr, cr) = obj.ra_rad.sin_cos();
                     ux_sum += cd * cr;
@@ -1230,28 +1272,32 @@ impl UniverseSession {
                 }
             }
 
-            let (z_min_opt, z_max_opt, z_mean_opt, ra_opt, dec_opt) = if selected_count == 0 {
-                (None, None, None, None, None)
-            } else {
-                let norm = (ux_sum * ux_sum + uy_sum * uy_sum + uz_sum * uz_sum).sqrt();
-                let (ra_deg, dec_deg) = if norm > 0.0 {
-                    let dec = (uz_sum / norm).clamp(-1.0, 1.0).asin().to_degrees();
-                    let ra = uy_sum
-                        .atan2(ux_sum)
-                        .rem_euclid(std::f64::consts::TAU)
-                        .to_degrees();
-                    (Some(ra), Some(dec))
+            let (z_min_opt, z_max_opt, z_mean_opt, ra_opt, dec_opt, c_xyz, c_proj) =
+                if selected_count == 0 {
+                    (None, None, None, None, None, None, None)
                 } else {
-                    (None, None)
+                    let norm = (ux_sum * ux_sum + uy_sum * uy_sum + uz_sum * uz_sum).sqrt();
+                    let (ra_deg, dec_deg) = if norm > 0.0 {
+                        let dec = (uz_sum / norm).clamp(-1.0, 1.0).asin().to_degrees();
+                        let ra = uy_sum
+                            .atan2(ux_sum)
+                            .rem_euclid(std::f64::consts::TAU)
+                            .to_degrees();
+                        (Some(ra), Some(dec))
+                    } else {
+                        (None, None)
+                    };
+                    let inv = 1.0 / (selected_count as f64);
+                    (
+                        Some(z_min),
+                        Some(z_max),
+                        Some(z_sum * inv),
+                        ra_deg,
+                        dec_deg,
+                        Some([sx_sum * inv, sy_sum * inv, sz_sum * inv]),
+                        Some([px_sum * inv, py_sum * inv, pz_sum * inv, pt_sum * inv]),
+                    )
                 };
-                (
-                    Some(z_min),
-                    Some(z_max),
-                    Some(z_sum / selected_count as f64),
-                    ra_deg,
-                    dec_deg,
-                )
-            };
 
             SelectionSummary {
                 mask,
@@ -1262,7 +1308,52 @@ impl UniverseSession {
                 z_mean: z_mean_opt,
                 centroid_ra_deg: ra_opt,
                 centroid_dec_deg: dec_opt,
+                centroid_xyz: c_xyz,
+                centroid_proj_xyzt: c_proj,
             }
+        })
+    }
+
+    /// Computes observer Earth (`z = 0`) marker coordinates in 3D and 4D observer-basis space.
+    pub fn earth_marker_key(
+        &self,
+        slot: &str,
+        ra_rad: f64,
+        dec_rad: f64,
+        beta_rad: f64,
+        projection: &str,
+    ) -> Result<EarthMarker, &'static str> {
+        let mode = parse_projection_3d(projection)?;
+        let model = self.slot_model(slot)?;
+        let signature = model.metric_signature();
+        let r0 = model.curvature_radius();
+        let earth_obj = CatalogObject {
+            id: None,
+            ra_rad: 0.0,
+            dec_rad: 0.0,
+            redshift: 0.0,
+            magnitude: None,
+        };
+        let p = model
+            .embed_object(&earth_obj)
+            .map_err(|err| err.i18n_key())?;
+        let xyz = project_4d_to_3d(p, signature, r0, mode).map_err(|err| err.i18n_key())?;
+        let basis = ProjectionBasis::from_observer(
+            ObserverFrame {
+                ra_rad,
+                dec_rad,
+                beta_rad,
+            },
+            signature,
+        );
+        Ok(EarthMarker {
+            xyz,
+            proj_xyzt: [
+                p.dot(basis.p, signature),
+                p.dot(basis.q, signature),
+                p.dot(basis.r, signature),
+                p.dot(basis.t, signature),
+            ],
         })
     }
 

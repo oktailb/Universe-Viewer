@@ -40,6 +40,9 @@ const RULER_PICK_RADIUS_PX = 14;
 const RULER_CLICK_DRAG_TOLERANCE_PX = 5;
 const RULER_POINT_SIZE_PX = 7.5;
 const COLOR_RULER: readonly [number, number, number] = [1.0, 0.82, 0.4];
+const EARTH_POINT_SIZE_PX = 9.0;
+const COLOR_EARTH_MARKER: readonly [number, number, number] = [0.3, 0.9, 0.66];
+const EARTH_MARKER_HEX = "#4de6a8";
 
 function extractSelectedPositions(src: Float32Array, mask: Uint8Array | null): Float32Array {
   if (!mask || src.length < POSITION_STRIDE) {
@@ -208,6 +211,9 @@ export interface CosmographyRenderer {
   setRulerMode(enabled: boolean): void;
   setRulerIndices(indexA: number | null, indexB: number | null): void;
   setOnObjectPick?(cb: ((index: number) => void) | null): void;
+  setEarthMarkerVisible?(visible: boolean): void;
+  setEarthPositions?(a: readonly [number, number, number], b: readonly [number, number, number]): void;
+  focusTarget?(target: readonly [number, number, number] | null): void;
   setObserverFrame(raRad: number, decRad: number, betaRad: number): void;
   setOnFrameDrag?(cb: FrameDragCallback | null): void;
   setViewMode(mode: ViewMode): void;
@@ -441,6 +447,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private bufSelB: WebGLBuffer | null = null;
   private bufRulerA: WebGLBuffer | null = null;
   private bufRulerB: WebGLBuffer | null = null;
+  private bufEarth: WebGLBuffer | null = null;
   private vaoA: WebGLVertexArrayObject | null = null;
   private vaoB: WebGLVertexArrayObject | null = null;
   private vaoIso: WebGLVertexArrayObject | null = null;
@@ -448,6 +455,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private vaoSelB: WebGLVertexArrayObject | null = null;
   private vaoRulerA: WebGLVertexArrayObject | null = null;
   private vaoRulerB: WebGLVertexArrayObject | null = null;
+  private vaoEarth: WebGLVertexArrayObject | null = null;
   private bufScalarA: WebGLBuffer | null = null;
   private bufScalarB: WebGLBuffer | null = null;
   private bufScalarSelA: WebGLBuffer | null = null;
@@ -485,6 +493,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private rulerMode = false;
   private rulerIndices: [number | null, number | null] = [null, null];
   private onObjectPick: ((index: number) => void) | null = null;
+  private earthVisible = false;
+  private earthPosA: [number, number, number] = [0, 0, 0];
+  private earthPosB: [number, number, number] = [0, 0, 0];
   private isoVisible = false;
   private viewMode: ViewMode = "morph";
   private morph = 0;
@@ -636,6 +647,19 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.render();
   }
 
+  focusTarget(target: readonly [number, number, number] | null): void {
+    if (!target) {
+      this.resetView();
+      return;
+    }
+    const clampTarget = (v: number): number =>
+      Math.max(-MAX_CAMERA_DISTANCE_MPC, Math.min(MAX_CAMERA_DISTANCE_MPC, v));
+    this.targetX = clampTarget(target[0]);
+    this.targetY = clampTarget(target[1]);
+    this.targetZ = clampTarget(target[2]);
+    this.render();
+  }
+
   getCameraViewState(): { distance: number; target: [number, number, number] } {
     return {
       distance: this.distance,
@@ -741,6 +765,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const rulerB = createPointVao(false);
     this.vaoRulerB = rulerB.vao;
     this.bufRulerB = rulerB.buf;
+    const earth = createPointVao(false);
+    this.vaoEarth = earth.vao;
+    this.bufEarth = earth.buf;
 
     const lutTex = gl.createTexture();
     if (lutTex) {
@@ -906,6 +933,25 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   setOnObjectPick(cb: ((index: number) => void) | null): void {
     this.onObjectPick = cb;
+  }
+
+  setEarthMarkerVisible(visible: boolean): void {
+    if (this.earthVisible === visible) {
+      return;
+    }
+    this.earthVisible = visible;
+    this.render();
+  }
+
+  setEarthPositions(
+    a: readonly [number, number, number],
+    b: readonly [number, number, number],
+  ): void {
+    this.earthPosA = [a[0], a[1], a[2]];
+    this.earthPosB = [b[0], b[1], b[2]];
+    if (this.earthVisible) {
+      this.render();
+    }
   }
 
   private pickObjectAtClientPos(clientX: number, clientY: number): number | null {
@@ -1205,6 +1251,31 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     if (alphaB > MIN_VISIBLE_ALPHA && (this.viewMode === "split" || alphaB > alphaA)) {
       drawRuler(this.vaoRulerB, this.posRulerB);
     }
+    if (this.earthVisible && this.vaoEarth && this.bufEarth) {
+      const useB = this.viewMode === "split" ? alphaB > 0.5 && alphaA <= 0.5 : alphaB > alphaA;
+      const [ex, ey, ez] = useB ? this.earthPosB : this.earthPosA;
+      const arm = Math.max(40, this.distance * 0.018);
+      const verts = new Float32Array([
+        ex - arm, ey, ez, ex + arm, ey, ez,
+        ex, ey - arm, ez, ex, ey + arm, ez,
+        ex, ey, ez - arm, ex, ey, ez + arm,
+        ex, ey, ez,
+      ]);
+      this.uploadBuffer(this.bufEarth, verts);
+      gl.depthFunc(gl.ALWAYS);
+      gl.uniform4f(
+        this.uColor,
+        COLOR_EARTH_MARKER[0],
+        COLOR_EARTH_MARKER[1],
+        COLOR_EARTH_MARKER[2],
+        1.0,
+      );
+      gl.bindVertexArray(this.vaoEarth);
+      gl.drawArrays(gl.LINES, 0, 6);
+      gl.uniform1f(this.uPointSize, EARTH_POINT_SIZE_PX * this.currentDpr);
+      gl.drawArrays(gl.POINTS, 6, 1);
+      gl.depthFunc(gl.LEQUAL);
+    }
     gl.bindVertexArray(null);
   }
 
@@ -1340,6 +1411,28 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     }
     if (alphaB > MIN_VISIBLE_ALPHA && (this.viewMode === "split" || alphaB > alphaA)) {
       draw2dRuler(this.posRulerB);
+    }
+    if (this.earthVisible) {
+      const useB = this.viewMode === "split" ? alphaB > 0.5 && alphaA <= 0.5 : alphaB > alphaA;
+      const [ex, ey, ez] = useB ? this.earthPosB : this.earthPosA;
+      const dx = ex - this.targetX;
+      const dy = ey - this.targetY;
+      const dz = ez - this.targetZ;
+      const px = dx * rx + dy * ry + dz * rz;
+      const py = dx * ux + dy * uy + dz * uz;
+      const sx = cx + px * scale;
+      const sy = cy - py * scale;
+      ctx.save();
+      ctx.strokeStyle = EARTH_MARKER_HEX;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+      ctx.moveTo(sx - 9, sy);
+      ctx.lineTo(sx + 9, sy);
+      ctx.moveTo(sx, sy - 9);
+      ctx.lineTo(sx, sy + 9);
+      ctx.stroke();
+      ctx.restore();
     }
   }
 
@@ -1484,6 +1577,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteTexture(this.lutTexture);
       this.gl.deleteBuffer(this.bufRulerA);
       this.gl.deleteBuffer(this.bufRulerB);
+      this.gl.deleteBuffer(this.bufEarth);
       this.gl.deleteVertexArray(this.vaoA);
       this.gl.deleteVertexArray(this.vaoB);
       this.gl.deleteVertexArray(this.vaoIso);
@@ -1491,6 +1585,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteVertexArray(this.vaoSelB);
       this.gl.deleteVertexArray(this.vaoRulerA);
       this.gl.deleteVertexArray(this.vaoRulerB);
+      this.gl.deleteVertexArray(this.vaoEarth);
       this.gl.deleteProgram(this.program);
     }
     this.canvas = null;

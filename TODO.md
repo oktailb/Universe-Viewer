@@ -66,7 +66,7 @@ Points identifiés lors de l'audit de V0 (`doc/index.txt`), V1 (`UniverseViewer 
   - Implémenter le calcul du nombre de cellules causales au découplage ($z_{\mathrm{dec}}$, `1100` par défaut, configurable) et les courbes d'iso-cellules causales dans `diagnostics.rs` (référence V1 : `donne_cell` / `grapheC4` dans `space.c`), avec exposition du nombre de cellules causales du modèle A actif.
   - Permettre le réglage utilisateur de l'âge cible $t_0$ et de la demi-largeur $\Delta t_0$ (bande $[t_0 - \Delta t_0, t_0 + \Delta t_0]$), ainsi que $z_{\mathrm{dec}}$ et $N_{\mathrm{cell}}$, directement dans `OmegaPlaneWidget` au lieu des seules courbes fixes `10 Gyr` et `13.8 Gyr`.
 
-- [ ] **Marqueur « Terre », recentrage rapide et « Localize Zoom »** (`v3/crates/uv-core/src/geometry.rs`, `v3/web/src/renderer/index.ts`, `v3/web/src/renderer/sixViews.ts`, `v3/web/src/ui/index.ts`)
+- [x] **Marqueur « Terre », recentrage rapide et « Localize Zoom »** (`v3/crates/uv-core/src/geometry.rs`, `v3/web/src/renderer/index.ts`, `v3/web/src/renderer/sixViews.ts`, `v3/web/src/ui/index.ts`)
   - Afficher un repère visuel optionnel de la **Terre** (`(0, 0, 0, 1)` dans l'espace 4D, cohérent avec `embed_origin` selon la courbure $S^3 / H^3 / \mathbb{R}^3$) en vue 3D et dans les 6 projections 2D.
   - Ajouter des raccourcis de cadrage rapide : centrer sur **l'origine `(0,0,0)`**, sur la **Terre** ou sur le **centroïde de la sélection**.
   - Ajouter l'option **Localize Zoom** dans le mode 6 vues : dessiner un cadre coloré léger sur chaque vue voisine indiquant l'emprise exacte de la fenêtre visible sur les axes partagés lorsque l'utilisateur zoome/panne une tuile.

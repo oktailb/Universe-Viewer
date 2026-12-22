@@ -188,6 +188,13 @@ interface WasmSessionHandle {
     zDec: number,
     samples: number,
   ): Curve2DDto;
+  get_earth_marker(
+    slot: string,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+    projection: string,
+  ): { xyz: [number, number, number]; proj_xyzt: [number, number, number, number] };
   compute_omega_plane_curves(omMax: number, samples: number): OmegaPlaneCurvesDto;
   get_object_info(index: number): CatalogObjectInfoDto;
   measure_geodesic(
@@ -398,7 +405,31 @@ export async function bootstrap(): Promise<void> {
   let cubeFrameRad: { ra: number; dec: number; beta: number } | null = null;
   let lastSelection: SelectionSummaryDto | null = null;
   let selectionLockedMask: Uint8Array | null = null;
+  let earthMarkerA: { xyz: [number, number, number]; proj_xyzt: [number, number, number, number] } = {
+    xyz: [0, 0, 0],
+    proj_xyzt: [0, 0, 0, 0],
+  };
+  let earthMarkerB: { xyz: [number, number, number]; proj_xyzt: [number, number, number, number] } = {
+    xyz: [0, 0, 0],
+    proj_xyzt: [0, 0, 0, 0],
+  };
   let rulerIndices: [number | null, number | null] = [null, null];
+
+  const updateEarthMarkers = (ra: number, dec: number, beta: number): void => {
+    if (!session) {
+      return;
+    }
+    try {
+      earthMarkerA = session.get_earth_marker("A", ra, dec, beta, projection3dMode);
+      earthMarkerB = abEnabled
+        ? session.get_earth_marker("B", ra, dec, beta, projection3dMode)
+        : earthMarkerA;
+      renderer.setEarthPositions(earthMarkerA.xyz, earthMarkerB.xyz);
+      sixViews.setEarthProjected(earthMarkerA.proj_xyzt, earthMarkerB.proj_xyzt);
+    } catch {
+      // Non-fatal fallback if session state is mid-transition.
+    }
+  };
 
   const clearRulerState = (): void => {
     rulerIndices = [null, null];
@@ -770,6 +801,8 @@ export async function bootstrap(): Promise<void> {
           dirtyCompare = false;
         }
 
+        updateEarthMarkers(ra, dec, beta);
+
         // Preserve the selected object identities when cosmological parameters change
         // (their Mpc coordinates move across models, so re-applying the old box would drop them).
         if (selectionLockedMask) {
@@ -1114,6 +1147,45 @@ export async function bootstrap(): Promise<void> {
       lastAgeKey = "";
       lastCausalKey = "";
       updateIsoAgeCurves();
+    },
+    onEarthMarkerToggle: (visible: boolean) => {
+      renderer.setEarthMarkerVisible(visible);
+      sixViews.setEarthMarkerVisible(visible);
+    },
+    onLocalizeZoomToggle: (enabled: boolean) => {
+      sixViews.setLocalizeZoom(enabled);
+    },
+    onCenterOrigin: () => {
+      if (activeViewMode === "six") {
+        sixViews.focusTarget(null);
+      } else {
+        renderer.focusTarget(null);
+      }
+    },
+    onCenterEarth: () => {
+      updateEarthMarkers(
+        frameDeg.raDeg * DEG_TO_RAD,
+        frameDeg.decDeg * DEG_TO_RAD,
+        frameDeg.betaDeg * DEG_TO_RAD,
+      );
+      const marker = abEnabled && currentMorph > 0.5 ? earthMarkerB : earthMarkerA;
+      if (activeViewMode === "six") {
+        sixViews.focusTarget(marker.proj_xyzt);
+      } else {
+        renderer.focusTarget(marker.xyz);
+      }
+    },
+    onCenterSelectionCamera: () => {
+      if (!lastSelection || lastSelection.selected_count === 0) {
+        return;
+      }
+      if (activeViewMode === "six") {
+        if (lastSelection.centroid_proj_xyzt) {
+          sixViews.focusTarget(lastSelection.centroid_proj_xyzt);
+        }
+      } else if (lastSelection.centroid_xyz) {
+        renderer.focusTarget(lastSelection.centroid_xyz);
+      }
     },
     onSelectionModeToggle: (enabled: boolean) => {
       sixViews.setSelectMode(enabled);

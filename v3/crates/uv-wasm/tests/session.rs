@@ -794,4 +794,31 @@ fn session_computes_object_scalars_for_color_mapping() {
     assert_eq!(big_abs.len(), 600);
     assert!(big_abs.iter().all(|v| v.is_finite()));
     assert!(big_abs[599] < big_abs[0]);
+
+    // Earth marker reflects metric t sign (0 in flat, +R0 in S^3, -R0 in H^3) and hypercube returns 3D/4D centroids.
+    let flat_earth = session
+        .earth_marker_key("A", 0.0, 0.0, 0.0, "orthogonal")
+        .unwrap();
+    assert_eq!(flat_earth.xyz, [0.0, 0.0, 0.0]);
+    assert_eq!(flat_earth.proj_xyzt, [0.0, 0.0, 0.0, 0.0]);
+
+    session.set_model_parameter_key("A", "Ok0", -0.3).unwrap();
+    let closed_earth = session
+        .earth_marker_key("A", 0.0, 0.0, 0.0, "stereographic")
+        .unwrap();
+    assert!(closed_earth.proj_xyzt[3] > 0.0);
+
+    session.set_model_parameter_key("A", "Ok0", 0.3).unwrap();
+    let open_earth = session
+        .earth_marker_key("A", 0.0, 0.0, 0.0, "stereographic")
+        .unwrap();
+    assert!(open_earth.proj_xyzt[3] < 0.0);
+
+    let sel = session
+        .select_hypercube_key(
+            "A", 0.0, 0.0, 0.0, -1e9, -1e9, -1e9, -1e9, 1e9, 1e9, 1e9, 1e9,
+        )
+        .unwrap();
+    assert!(sel.centroid_xyz.is_some());
+    assert!(sel.centroid_proj_xyzt.is_some());
 }

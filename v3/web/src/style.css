@@ -1072,12 +1072,13 @@ input[type="file"]::file-selector-button:hover {
 
 @media print {
   @page {
-    size: landscape;
-    margin: 10mm;
+    size: A4 portrait;
+    margin: 12mm;
   }
 
   body {
     background: #ffffff;
+    color: #0f172a;
     margin: 0;
   }
 
@@ -1095,4 +1096,210 @@ input[type="file"]::file-selector-button:hover {
     height: auto;
     display: block;
   }
+}
+
+.report-document {
+  font-family: "Georgia", "Times New Roman", serif;
+  color: #0f172a;
+  line-height: 1.45;
+  font-size: 9.5pt;
+}
+
+.report-header {
+  border-bottom: 2px solid #0f172a;
+  padding-bottom: 6pt;
+  margin-bottom: 10pt;
+}
+
+.report-title {
+  margin: 0;
+  font-size: 14pt;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.report-subtitle {
+  margin: 3pt 0 0;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 8.5pt;
+  color: #475569;
+}
+
+.report-section {
+  margin-bottom: 12pt;
+}
+
+.report-h2 {
+  margin: 0 0 6pt;
+  padding-bottom: 2pt;
+  border-bottom: 1px solid #cbd5e1;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 10.5pt;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.report-h3 {
+  margin: 0 0 4pt;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 9.5pt;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.report-summary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6pt;
+}
+
+.report-card {
+  border: 1px solid #cbd5e1;
+  border-radius: 3pt;
+  padding: 5pt 7pt;
+  background: #f8fafc;
+  break-inside: avoid;
+}
+
+.report-card-label {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 7.5pt;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #475569;
+  margin-bottom: 2pt;
+}
+
+.report-card-val {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 8.5pt;
+  color: #0f172a;
+}
+
+.report-model-card {
+  border: 1px solid #cbd5e1;
+  border-radius: 4pt;
+  padding: 7pt;
+  margin-bottom: 8pt;
+  break-inside: avoid;
+}
+
+.report-causal {
+  margin: 0 0 5pt;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 8.5pt;
+  color: #0369a1;
+  font-weight: 600;
+}
+
+.report-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 8.2pt;
+  margin-bottom: 6pt;
+}
+
+.report-table th,
+.report-table td {
+  border: 1px solid #cbd5e1;
+  padding: 3pt 6pt;
+  text-align: left;
+}
+
+.report-table th {
+  background: #f1f5f9;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.report-table td.mono {
+  font-family: ui-monospace, Menlo, monospace;
+}
+
+.report-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, Menlo, monospace;
+}
+
+.eq-block {
+  border-left: 3px solid #0284c7;
+  background: #f8fafc;
+  padding: 5pt 8pt;
+  margin-top: 4pt;
+  break-inside: avoid;
+}
+
+.eq-block-title {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 7.5pt;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #0369a1;
+  margin-bottom: 3pt;
+}
+
+.eq-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8pt;
+  padding: 2pt 0;
+  border-bottom: 1px dotted #e2e8f0;
+}
+
+.eq-line:last-child {
+  border-bottom: none;
+}
+
+.eq-math {
+  font-family: "Georgia", "Times New Roman", serif;
+  font-size: 9.2pt;
+  color: #0f172a;
+}
+
+.eq-note {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 7.5pt;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.eq-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 2pt;
+  font-size: 0.86em;
+  line-height: 1.05;
+}
+
+.eq-frac .eq-num {
+  border-bottom: 1px solid #0f172a;
+  padding: 0 2pt 1pt;
+}
+
+.eq-frac .eq-den {
+  padding: 1pt 2pt 0;
+}
+
+.report-figure {
+  margin: 0 0 10pt;
+  padding: 5pt;
+  border: 1px solid #cbd5e1;
+  border-radius: 4pt;
+  background: #ffffff;
+  break-inside: avoid;
+}
+
+.report-figcaption {
+  margin-top: 4pt;
+  text-align: center;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 8.2pt;
+  font-style: italic;
+  color: #334155;
 }

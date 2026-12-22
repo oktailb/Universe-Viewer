@@ -220,7 +220,11 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
       () => (window as unknown as { __uvPrintCount?: number }).__uvPrintCount ?? 0,
     );
     expect(printCalls).toBe(1);
-    await expect(page.locator("#print-export-sheet > svg")).toHaveCount(1);
+    await expect(page.locator("#print-export-sheet [data-testid='complete-report-doc']")).toHaveCount(1);
+    await expect(page.locator("#print-export-sheet figure > svg")).toHaveCount(3);
+    await expect(page.locator("#print-export-sheet")).toContainText("299792.458");
+    await expect(page.locator("#print-export-sheet")).toContainText("7236");
+    await expect(page.locator("#print-export-sheet .eq-block")).toHaveCount(2);
 
     expect(pageErrors).toEqual([]);
   });

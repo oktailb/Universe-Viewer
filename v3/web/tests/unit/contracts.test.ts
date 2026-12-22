@@ -35,6 +35,7 @@ import {
 } from "../../src/renderer/colormap.js";
 import { decodeSceneHash, encodeSceneHash } from "../../src/sceneState.js";
 import { escapeSvgText, renderMetadataCartoucheSvg } from "../../src/svgExport.js";
+import { formatReportNumber } from "../../src/reportExport.js";
 import { DEFAULT_ISOTROPIC_PARAMS, type ModelSlot, type ParameterSpecDto } from "../../src/ui/index.js";
 import { SixViewsGridRenderer, projectXyztToBasis } from "../../src/renderer/sixViews.js";
 import type { DiagnosticCurveKind } from "../../src/ui/diagnosticsWindow.js";
@@ -72,6 +73,8 @@ describe("Frontend contracts", () => {
         expect(activeLocale()).toBe(locale);
         expect(t("ui.diagnostics.toggle")).not.toBe("ui.diagnostics.toggle");
         expect(t("ui.diagnostics.multi_mode")).not.toBe("ui.diagnostics.multi_mode");
+        expect(t("ui.report.title")).not.toBe("ui.report.title");
+        expect(t("ui.report.sec_models")).not.toBe("ui.report.sec_models");
         expect(t("ui.view.earth_marker")).not.toBe("ui.view.earth_marker");
         expect(t("ui.view.localize_zoom")).not.toBe("ui.view.localize_zoom");
         expect(t("ui.view.center_earth")).not.toBe("ui.view.center_earth");
@@ -384,6 +387,8 @@ describe("Frontend contracts", () => {
     );
     expect(cartouche).toContain("Test &lt;SVG &amp; Export&gt;");
     expect(escapeSvgText("\"quoted'")).toBe("&quot;quoted&apos;");
+    expect(formatReportNumber(299792.458, 9)).toBe("299792.458");
+    expect(formatReportNumber(1e-12, 6)).toContain("e-12");
   });
 
   it("retries transient 503 responses and preserves partial slices", async () => {

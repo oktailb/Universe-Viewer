@@ -28,7 +28,13 @@ import {
   type RenderAppearance,
 } from "./renderer/colormap.js";
 import { decodeSceneHash, encodeSceneHash, type SceneShareState } from "./sceneState.js";
-import { printSvgDocument, type ExportMetadataHeader } from "./svgExport.js";
+import type { ExportMetadataHeader } from "./svgExport.js";
+import {
+  printCompleteReport,
+  type ReportMetadataDto,
+  type ReportModelSlotData,
+  type SandboxFormulaSnapshot,
+} from "./reportExport.js";
 import { mountColorsWindow, type ColorsWindowController } from "./ui/colorsWindow.js";
 import { SixViewsGridRenderer, type AxisBoxSelection, type HypercubeAxis } from "./renderer/sixViews.js";
 import {
@@ -105,6 +111,7 @@ interface WasmSessionHandle {
   get_slot_model_id(slot: string): string;
   get_slot_geometry(slot: string): string;
   set_slot_model(slot: string, modelId: string): void;
+  get_report_metadata(): ReportMetadataDto;
   get_model_parameters(slot: string): ParameterSpecDto[];
   get_model_parameter(slot: string, paramId: string): number;
   set_model_parameter(slot: string, paramId: string, value: number): void;
@@ -1646,10 +1653,139 @@ export async function bootstrap(): Promise<void> {
 
   if (exportPdfBtn) {
     exportPdfBtn.addEventListener("click", () => {
-      const svg = renderCurrentVectorSvg();
-      if (svg) {
-        printSvgDocument(svg);
+      if (!session || !ui) {
+        return;
       }
+      const metaHeader = buildExportMetadataHeader();
+      const metadata = session.get_report_metadata();
+
+      const buildSlotData = (slot: ModelSlot): ReportModelSlotData => {
+        if (!session) {
+          return {
+            slot,
+            modelId: "flrw_lcdm",
+            modelName: "FLRW",
+            geometry: "flat",
+            parameters: [],
+            causalCells: null,
+          };
+        }
+        const modelId = session.get_slot_model_id(slot);
+        const sel = document.querySelector<HTMLSelectElement>(`[data-testid='model-select-${slot}']`);
+        const modelName = sel?.selectedOptions[0]?.textContent?.trim() || modelId;
+        const geometry = session.get_slot_geometry(slot);
+        const parameters = paramSpecs[slot].map((spec) => {
+          let value = spec.default_value;
+          try {
+            value = session?.get_model_parameter(slot, spec.id) ?? value;
+          } catch {
+            // Keep spec default if parameter cannot be read.
+          }
+          return {
+            symbol: spec.symbol,
+            label: t(spec.label),
+            value,
+            unit: spec.unit ? t(spec.unit) : "",
+          };
+        });
+        let causalCells: number | null = null;
+        try {
+          const om0 = session.get_model_parameter(slot, "Om0");
+          const ol0 = session.get_model_parameter(slot, "Ode0");
+          const rawCells = session.compute_causal_cells(om0, ol0, omegaPlaneParams.zDecoupling);
+          causalCells = Number.isFinite(rawCells) ? rawCells : null;
+        } catch {
+          causalCells = null;
+        }
+        let sandboxConfig: SandboxFormulaSnapshot | null = null;
+        try {
+          const rawJson = session.get_sandbox_config_json_for(slot);
+          if (rawJson) {
+            sandboxConfig = JSON.parse(rawJson) as SandboxFormulaSnapshot;
+          }
+        } catch {
+          sandboxConfig = null;
+        }
+        return {
+          slot,
+          modelId,
+          modelName,
+          geometry,
+          parameters,
+          causalCells,
+          sandboxConfig,
+        };
+      };
+
+      const mainSvg =
+        activeViewMode === "six"
+          ? sixViews.exportSvg(metaHeader, "light", true)
+          : renderer.captureSvgDocument(metaHeader, buildColorbarLegend(), "light", true);
+
+      const diagKinds: DiagnosticCurveKind[] = [
+        "distance",
+        "lookback",
+        "scale_factor",
+        "integrand",
+      ];
+      if (session.object_count() > 0) {
+        diagKinds.push("redshift_hist");
+      }
+      if (session.object_count() >= 2) {
+        diagKinds.push("correlation_xi");
+      }
+      const diagnosticsSvg = diagnosticsWindow.exportSuiteSvg(
+        diagKinds,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        "light",
+      );
+      const omegaPlaneSvg = ui.exportOmegaPlaneSvg("light");
+
+      let comparisonReport: ComparisonReportDto | null = null;
+      if (abEnabled && session.object_count() > 0) {
+        try {
+          comparisonReport = session.compare_ab();
+        } catch {
+          comparisonReport = null;
+        }
+      }
+
+      let rulerMeasurement: GeodesicMeasurementDto | null = null;
+      if (rulerIndices[0] !== null && rulerIndices[1] !== null && session.object_count() > 0) {
+        try {
+          rulerMeasurement = session.measure_geodesic(
+            rulerIndices[0],
+            rulerIndices[1],
+            abEnabled,
+          );
+        } catch {
+          rulerMeasurement = null;
+        }
+      }
+
+      printCompleteReport({
+        metadata,
+        viewMode: activeViewMode,
+        projection3dMode,
+        angleUnit: activeAngleUnit,
+        frameDeg,
+        isoParams,
+        selection: lastSelection,
+        rulerMeasurement,
+        abEnabled,
+        comparison: comparisonReport,
+        omegaParams: omegaPlaneParams,
+        slotA: buildSlotData("A"),
+        slotB: abEnabled ? buildSlotData("B") : null,
+        figures: {
+          mainSvg,
+          diagnosticsSvg,
+          omegaPlaneSvg,
+        },
+      });
     });
   }
 

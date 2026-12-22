@@ -11,6 +11,7 @@ import {
   type OmegaPlaneCurvesDto,
   type OmegaPlaneParams,
 } from "./omegaPlane.js";
+import type { SvgTheme } from "../svgExport.js";
 
 export type ModelSlot = "A" | "B";
 export type ControlsTabId = "models" | "view" | "analysis";
@@ -1523,6 +1524,10 @@ export class DomUniverseUiController implements UniverseUiController {
 
   setOmegaPlanePoint(om0: number, ode0: number): void {
     this.omegaPlane.setPoint(om0, ode0);
+  }
+
+  exportOmegaPlaneSvg(theme: SvgTheme = "light"): string {
+    return this.omegaPlane.exportSvg(theme);
   }
 
   setCurvatureInfo(geomA: string, geomB?: string): void {

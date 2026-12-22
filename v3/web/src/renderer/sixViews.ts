@@ -339,7 +339,7 @@ export class SixViewsGridRenderer {
   private palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
   private sceneDirty = true;
   private readonly dirtyViews: boolean[] = Array.from({ length: VIEW_COUNT }, () => true);
-  private readonly axisZoom: number[] = Array.from({ length: AXIS_COUNT }, () => 1);
+  private readonly viewZoom: number[] = Array.from({ length: VIEW_COUNT }, () => 1);
   private readonly axisPanMpc: number[] = Array.from({ length: AXIS_COUNT }, () => 0);
   private panViewIdx: number | null = null;
   private dragging = false;
@@ -374,7 +374,7 @@ export class SixViewsGridRenderer {
     this.viewTransforms.length = 0;
     this.cachedImages.length = 0;
     this.cachedPix32.length = 0;
-    this.axisZoom.fill(1);
+    this.viewZoom.fill(1);
     this.axisPanMpc.fill(0);
     this.dirtyViews.fill(true);
 
@@ -556,23 +556,20 @@ export class SixViewsGridRenderer {
           const my =
             rect.height > 0 ? ((e.clientY - rect.top) / rect.height) * canvas.height : canvas.height / 2;
           const [ax, ay] = VIEW_AXIS_INDICES[i];
-          const oldZoomX = this.axisZoom[ax];
-          const oldZoomY = this.axisZoom[ay];
+          const oldZoom = this.viewZoom[i];
           const factor = e.deltaY < 0 ? AXIS_ZOOM_STEP : 1 / AXIS_ZOOM_STEP;
-          const newZoomX = Math.max(MIN_AXIS_ZOOM, Math.min(MAX_AXIS_ZOOM, oldZoomX * factor));
-          const newZoomY = Math.max(MIN_AXIS_ZOOM, Math.min(MAX_AXIS_ZOOM, oldZoomY * factor));
-          if (newZoomX !== oldZoomX || newZoomY !== oldZoomY) {
+          const newZoom = Math.max(MIN_AXIS_ZOOM, Math.min(MAX_AXIS_ZOOM, oldZoom * factor));
+          if (newZoom !== oldZoom) {
             const wx = (mx - tf.cx) / tf.scaleX;
             const wyRel = (tf.cy - my) / tf.scaleY;
-            const newScaleX = tf.scaleX * (newZoomX / oldZoomX);
-            const newScaleY = tf.scaleY * (newZoomY / oldZoomY);
+            const ratio = newZoom / oldZoom;
+            const newScaleX = tf.scaleX * ratio;
+            const newScaleY = tf.scaleY * ratio;
             const centerScreenX = canvas.width / 2 + 0.5;
             const centerScreenY = canvas.height / 2 + 0.5;
-            this.axisZoom[ax] = newZoomX;
-            this.axisZoom[ay] = newZoomY;
             this.axisPanMpc[ax] = wx - (mx - centerScreenX) / newScaleX;
             this.axisPanMpc[ay] = wyRel - (centerScreenY - my) / newScaleY;
-            this.markAxisViewsDirty(ax, ay);
+            this.applyZoomToSharedViews(ax, ay, newZoom);
             this.render();
           }
         },
@@ -584,11 +581,9 @@ export class SixViewsGridRenderer {
           return;
         }
         const [ax, ay] = VIEW_AXIS_INDICES[i];
-        this.axisZoom[ax] = 1;
-        this.axisZoom[ay] = 1;
         this.axisPanMpc[ax] = 0;
         this.axisPanMpc[ay] = 0;
-        this.markAxisViewsDirty(ax, ay);
+        this.applyZoomToSharedViews(ax, ay, 1);
         this.render();
       });
 
@@ -684,32 +679,43 @@ export class SixViewsGridRenderer {
     this.render();
   }
 
-  private markAxisViewsDirty(axA: number, axB: number): void {
+  private forEachSharedView(axA: number, axB: number, fn: (viewIdx: number) => void): void {
     for (let v = 0; v < VIEW_COUNT; v += 1) {
       const [vx, vy] = VIEW_AXIS_INDICES[v];
       if (vx === axA || vy === axA || vx === axB || vy === axB) {
-        this.dirtyViews[v] = true;
+        fn(v);
       }
     }
   }
 
+  private markAxisViewsDirty(axA: number, axB: number): void {
+    this.forEachSharedView(axA, axB, (v) => {
+      this.dirtyViews[v] = true;
+    });
+  }
+
+  private applyZoomToSharedViews(axA: number, axB: number, zoom: number): void {
+    this.forEachSharedView(axA, axB, (v) => {
+      this.viewZoom[v] = zoom;
+      this.dirtyViews[v] = true;
+    });
+  }
+
   getViewNavigationState(viewIdx: number): {
-    zoomX: number;
-    zoomY: number;
+    zoom: number;
     panXMpc: number;
     panYMpc: number;
   } {
     const [ax, ay] = VIEW_AXIS_INDICES[viewIdx] ?? [0, 1];
     return {
-      zoomX: this.axisZoom[ax] ?? 1,
-      zoomY: this.axisZoom[ay] ?? 1,
+      zoom: this.viewZoom[viewIdx] ?? 1,
       panXMpc: this.axisPanMpc[ax] ?? 0,
       panYMpc: this.axisPanMpc[ay] ?? 0,
     };
   }
 
   resetViews(): void {
-    this.axisZoom.fill(1);
+    this.viewZoom.fill(1);
     this.axisPanMpc.fill(0);
     this.dirtyViews.fill(true);
     this.render();
@@ -1074,8 +1080,9 @@ export class SixViewsGridRenderer {
           const baseScaleY = useEdgeAutoFrame
             ? ((h / 2) * PLOT_PADDING_RATIO) / (0.5 * spanY)
             : baseScaleX;
-          const scaleX = baseScaleX * this.axisZoom[ax];
-          const scaleY = baseScaleY * this.axisZoom[ay];
+          const zoom = this.viewZoom[v];
+          const scaleX = baseScaleX * zoom;
+          const scaleY = baseScaleY * zoom;
           const cx = Math.round(w / 2 - this.axisPanMpc[ax] * scaleX);
           const cy = Math.round(h / 2 + this.axisPanMpc[ay] * scaleY);
           const yCenter = useEdgeAutoFrame ? 0.5 * (minY + maxY) : 0;

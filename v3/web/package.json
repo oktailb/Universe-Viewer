@@ -2,6 +2,8 @@
   "name": "universe-viewer-web",
   "private": true,
   "version": "0.0.0",
+  "license": "MIT",
+  "author": "LECOQ Vincent",
   "type": "module",
   "scripts": {
     "build:wasm": "wasm-pack build ../crates/uv-wasm --dev --target web --out-dir ../../web/src/wasm",

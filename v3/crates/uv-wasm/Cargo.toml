@@ -5,7 +5,7 @@ description = "WebAssembly bindings exposing uv-core to the Universe Viewer V3 w
 # la version réelle est injectée au build depuis `v3/Cargo.toml` via `build.rs`.
 version = "0.0.0"
 edition = "2024"
-license = "GPL-2.0-or-later"
+license = "MIT"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

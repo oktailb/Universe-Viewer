@@ -9,8 +9,17 @@ members = [
 # Source unique de version pour le workspace Rust, uv-wasm, les scripts release et GitHub Releases.
 version = "0.1.2"
 edition = "2024"
-license = "GPL-2.0-or-later"
-authors = ["Universe Viewer Contributors"]
+license = "MIT"
+authors = [
+    "LECOQ Vincent",
+    "Roland Triay",
+    "Rémi Lafaye",
+    "Lionel Spinelli",
+    "Xavier Laugier",
+    "Pascal Bonnet",
+    "Christophe Crotta",
+    "Universe Viewer Contributors",
+]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

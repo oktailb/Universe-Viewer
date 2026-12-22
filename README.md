@@ -45,9 +45,15 @@ Le workflow [`.github/workflows/v3-release.yml`](./.github/workflows/v3-release.
 
 ## Contexte historique & crédit scientifique
 
-Universe Viewer trouve son origine dans un cadre de cosmographie à grand décalage spectral développé au Centre de Physique Théorique (CPT) de Marseille :
+Universe Viewer trouve son origine dans un cadre de cosmographie à grand décalage spectral développé au Centre de Physique Théorique (CPT) de Marseille (voir les documentations d’origine [`UniverseViewer old/doc/doc.html`](./UniverseViewer%20old/doc/doc.html) et [`Documentation.html`](./UniverseViewer%20old/doc/Documentation.html)) :
 
-- **Octobre 1995 (V0 — C / Motif)** : R. Triay, S. Spinelli, R. Lafaye (`CPT-94/P.3138`, [`cpt.univ-mrs.fr/cosmology/UV`](http://cpt.univ-mrs.fr/cosmology/UV)) — plongement 4D des espaces courbes ($S^3, H^3, \mathbb{R}^3$), cartographie globale et catalogue de quasars.
-- **2003 (V1 — C / GTK2)** : R. Triay, V. Lecoq, X. Laugier, P. Bonnet, C. Crotta (TER Maîtrise Informatique, Aix-Marseille), conservée dans [`UniverseViewer old/`](./UniverseViewer%20old).
-- **2008 / V2** : portage Java par M. Abati et J. Fontaine, puis refonte C++/Qt5 conservée dans [`Universe Viewer/`](./Universe%20Viewer).
-- **V3 (Rust / WASM / WebGL2)** : modernisation complète du moteur et de l’atelier comparatif dans [`v3/`](./v3).
+- **1994/1995 (V0 — C / Motif)** : **Rémi Lafaye** et **Lionel Spinelli** (programmation, DEA de Physique des particules, physique mathématique et modélisation, Faculté d’Aix-Marseille II), encadrement scientifique **Roland Triay** (`CPT-94/P.3138`, [`cpt.univ-mrs.fr/cosmology/UV`](http://cpt.univ-mrs.fr/cosmology/UV)) — plongement 4D des espaces courbes ($S^3, H^3, \mathbb{R}^3$), cartographie globale et catalogue de quasars.
+- **2002/2003 (V1 — C / GTK2)** : **LECOQ Vincent** (*Vincent Lecoq*), **Xavier Laugier**, **Pascal Bonnet** et **Christophe Crotta** (programmation, projet informatique Université d’Aix-Marseille I), sous la direction de **Roland Triay**, conservée dans [`UniverseViewer old/`](./UniverseViewer%20old).
+- **2008 / V2** : portage Java par **M. Abati** et **J. Fontaine**, puis refonte C++/Qt5 conservée dans [`Universe Viewer/`](./Universe%20Viewer).
+- **V3 (Rust / WASM / WebGL2)** : modernisation complète du moteur et de l’atelier comparatif par **LECOQ Vincent** dans [`v3/`](./v3).
+
+---
+
+## Licence
+
+Distribué sous licence **MIT** — `Copyright (c) 2015-2026 LECOQ Vincent` (voir [`LICENSE.md`](./LICENSE.md)).

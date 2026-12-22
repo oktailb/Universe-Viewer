@@ -6,10 +6,10 @@ use serde::Deserialize;
 use uv_core::catalog::{Catalog, CatalogObject};
 use uv_core::config::NumericsConfig;
 use uv_core::diagnostics::{
-    compare_models_ab, compute_correlation_xi, compute_distance_curve, compute_integrand_curve,
-    compute_iso_age_curve, compute_lookback_curve, compute_omega_plane_curves,
-    compute_redshift_histogram, compute_scale_factor_curve, omega_lambda_bounce,
-    omega_lambda_recollapse,
+    compare_models_ab, compute_causal_cells, compute_correlation_xi, compute_distance_curve,
+    compute_integrand_curve, compute_iso_age_curve, compute_iso_causal_cells_curve,
+    compute_lookback_curve, compute_omega_plane_curves, compute_redshift_histogram,
+    compute_scale_factor_curve, omega_lambda_bounce, omega_lambda_recollapse,
 };
 use uv_core::geometry::{MetricSignature, Vec4};
 use uv_core::model::{CosmologyModel, ModelError, Observables, ParameterSpec};
@@ -306,6 +306,7 @@ fn diagnostics_i18n_keys_exist_in_fr_catalog() {
         "diagnostic.plane.bounce",
         "diagnostic.plane.recollapse",
         "diagnostic.plane.iso_age",
+        "diagnostic.plane.iso_causal_cells",
         "error.diagnostics.invalid_samples",
         "error.diagnostics.missing_distance",
         "error.diagnostics.missing_lookback_time",
@@ -486,5 +487,48 @@ fn correlation_xi_distinguishes_clustered_group_from_isotropic_cone() {
             .unwrap_err()
             .i18n_key(),
         "error.diagnostics.invalid_samples"
+    );
+}
+
+#[test]
+fn causal_cells_match_eds_analytical_horizon_and_trace_contour() {
+    // Einstein-de Sitter (Om0 = 1, Ol0 = 0): Q(u) = 1 => chi_c = 2*u_dec, chi_r = 2*(1 - u_dec).
+    let z_dec: f64 = 1100.0;
+    let u_dec = (1.0 + z_dec).sqrt().recip();
+    let theta_expected = (u_dec / (1.0 - u_dec)).asin();
+    let expected_eds = 1.0 / (0.5 * theta_expected).sin().powi(2);
+    let actual_eds = compute_causal_cells(1.0, 0.0, z_dec).unwrap();
+    rel_close(actual_eds, expected_eds);
+
+    // Planck-like flat LCDM has larger causal horizon at decoupling than EdS -> fewer patches than EdS.
+    let lcdm_cells = compute_causal_cells(0.31, 0.69, z_dec).unwrap();
+    assert!(lcdm_cells > 100.0 && lcdm_cells < expected_eds);
+
+    // Closed model near bounce has large horizon wrapping toward 1..few cells, and iso-causal contour hits target_cells.
+    let contour = compute_iso_causal_cells_curve(2.5, 100.0, z_dec, 16).unwrap();
+    assert_eq!(contour.label, "diagnostic.plane.iso_causal_cells");
+    assert!(!contour.points.is_empty());
+    for pt in &contour.points {
+        let cells_at_pt = compute_causal_cells(pt.x, pt.y, z_dec).unwrap();
+        let rel_err = (cells_at_pt - 100.0).abs() / 100.0;
+        assert!(
+            rel_err < 1e-4,
+            "expected 100 cells at ({}, {}), got {cells_at_pt}",
+            pt.x,
+            pt.y
+        );
+    }
+
+    assert_eq!(
+        compute_causal_cells(0.0, 0.7, z_dec)
+            .unwrap_err()
+            .i18n_key(),
+        "error.model.out_of_range"
+    );
+    assert_eq!(
+        compute_iso_causal_cells_curve(2.5, 0.5, z_dec, 16)
+            .unwrap_err()
+            .i18n_key(),
+        "error.model.out_of_range"
     );
 }

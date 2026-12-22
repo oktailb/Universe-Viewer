@@ -5,7 +5,12 @@
 
 import { t } from "../i18n.js";
 import type { Projection3DMode, ViewMode } from "../renderer/index.js";
-import { OmegaPlaneWidget, type Curve2DDto, type OmegaPlaneCurvesDto } from "./omegaPlane.js";
+import {
+  OmegaPlaneWidget,
+  type Curve2DDto,
+  type OmegaPlaneCurvesDto,
+  type OmegaPlaneParams,
+} from "./omegaPlane.js";
 
 export type ModelSlot = "A" | "B";
 export type ControlsTabId = "models" | "view" | "analysis";
@@ -106,6 +111,7 @@ export interface UiCallbacks {
   onIsotropicChange: (params: IsotropicConeParams) => void;
   onFrameChange: (frame: ObserverFrameDeg) => void;
   onOmegaPlanePick: (om0: number, ode0: number) => void;
+  onOmegaPlaneParamsChange?: (params: OmegaPlaneParams) => void;
   onSelectionModeToggle: (enabled: boolean) => void;
   onSelectionIsolateChange: (isolated: boolean) => void;
   onSelectionCenter: () => void;
@@ -142,7 +148,13 @@ export interface UniverseUiController {
   setProjection3dVisible(visible: boolean): void;
   setProjection3dCurvedActive(curved: boolean): void;
   setOmegaPlaneCurves(curves: OmegaPlaneCurvesDto): void;
-  setOmegaPlaneIsoAgeCurves(iso10: Curve2DDto | null, iso13_8: Curve2DDto | null): void;
+  setOmegaPlaneIsoAgeBand(
+    center: Curve2DDto | null,
+    low: Curve2DDto | null,
+    high: Curve2DDto | null,
+  ): void;
+  setOmegaPlaneCausalCurve(curve: Curve2DDto | null): void;
+  setOmegaPlaneCausalCount(count: number | null): void;
   setOmegaPlanePoint(om0: number, ode0: number): void;
   setCurvatureInfo(geomA: string, geomB?: string): void;
   setSelectionSummary(summary: SelectionSummaryDto | null): void;
@@ -1173,6 +1185,9 @@ export class DomUniverseUiController implements UniverseUiController {
         this.callbacks.onOmegaPlanePick(om0, ode0);
       },
       onClose,
+      (params) => {
+        this.callbacks.onOmegaPlaneParamsChange?.(params);
+      },
     );
   }
 
@@ -1180,8 +1195,20 @@ export class DomUniverseUiController implements UniverseUiController {
     this.omegaPlane.setCurves(curves);
   }
 
-  setOmegaPlaneIsoAgeCurves(iso10: Curve2DDto | null, iso13_8: Curve2DDto | null): void {
-    this.omegaPlane.setIsoAgeCurves(iso10, iso13_8);
+  setOmegaPlaneIsoAgeBand(
+    center: Curve2DDto | null,
+    low: Curve2DDto | null,
+    high: Curve2DDto | null,
+  ): void {
+    this.omegaPlane.setIsoAgeBand(center, low, high);
+  }
+
+  setOmegaPlaneCausalCurve(curve: Curve2DDto | null): void {
+    this.omegaPlane.setIsoCausalCurve(curve);
+  }
+
+  setOmegaPlaneCausalCount(count: number | null): void {
+    this.omegaPlane.setCausalCellsCount(count);
   }
 
   setOmegaPlanePoint(om0: number, ode0: number): void {

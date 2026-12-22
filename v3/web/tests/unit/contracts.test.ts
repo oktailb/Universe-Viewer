@@ -293,6 +293,15 @@ describe("Frontend contracts", () => {
       "ui.colors.additive",
       "ui.colors.legend.none_available",
       "ui.colors.legend.missing",
+      "diagnostic.plane.iso_causal_cells",
+      "ui.omega_plane.iso_age_band",
+      "ui.omega_plane.iso_causal",
+      "ui.omega_plane.age_target",
+      "ui.omega_plane.age_delta",
+      "ui.omega_plane.z_dec",
+      "ui.omega_plane.causal_target",
+      "ui.omega_plane.causal_readout",
+      "ui.omega_plane.causal_unavailable",
     ];
     for (const key of requiredKeys) {
       const translated = t(key);

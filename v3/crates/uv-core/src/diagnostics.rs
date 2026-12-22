@@ -52,6 +52,7 @@ const LABEL_PLANE_COASTING: &str = "diagnostic.plane.coasting";
 const LABEL_PLANE_BOUNCE: &str = "diagnostic.plane.bounce";
 const LABEL_PLANE_RECOLLAPSE: &str = "diagnostic.plane.recollapse";
 const LABEL_PLANE_ISO_AGE: &str = "diagnostic.plane.iso_age";
+const LABEL_PLANE_ISO_CAUSAL: &str = "diagnostic.plane.iso_causal_cells";
 
 /// Small positive $u = \sqrt{a}$ guard when evaluating $E(1/u^2 - 1)$ at $u = 0$.
 const SCALE_FACTOR_U_ZERO: f64 = 0.0;
@@ -61,6 +62,12 @@ const ISO_AGE_MIN_OL: f64 = -1.5;
 const ISO_AGE_BOUNCE_MARGIN: f64 = 1e-4;
 /// Number of bisection steps when solving $t_0(\Omega_m, \Omega_\Lambda) = t_{\mathrm{target}}$.
 const ISO_AGE_BISECTION_STEPS: usize = 36;
+/// Minimum $\Omega_m > 0$ used to avoid $Q(0) = 0$ singularity at $\Omega_m = 0$ in causal-cell contours.
+const CAUSAL_MIN_OM: f64 = 1e-3;
+/// Coarse $\Omega_\Lambda$ scan subdivisions before bisecting each iso-causal-cells crossing.
+const CAUSAL_SCAN_STEPS: usize = 20;
+/// Bisection steps for iso-causal-cells contour solving.
+const CAUSAL_BISECTION_STEPS: usize = 24;
 
 /// Exact critical matter density separating hyperbolic (`cosh`) and trigonometric (`cos`)
 /// branches of the dust+$\Lambda$ no-Big-Bang boundary cubic.
@@ -411,6 +418,218 @@ pub fn compute_iso_age_curve(
 
     Ok(Curve2D {
         label: LABEL_PLANE_ISO_AGE.to_string(),
+        points,
+    })
+}
+
+fn dust_lambda_conformal_integral(
+    om0: f64,
+    ol0: f64,
+    u_min: f64,
+    u_max: f64,
+    quadrature: crate::numerics::QuadratureConfig,
+) -> Option<f64> {
+    let ok0 = 1.0 - om0 - ol0;
+    integrate(
+        |u| {
+            let u2 = u * u;
+            let q = ol0 * u2 * u2 * u2 + ok0 * u2 + om0;
+            if !q.is_finite() || q <= 0.0 {
+                return Err(ModelError::InvalidDomain);
+            }
+            Ok(2.0 / q.sqrt())
+        },
+        u_min,
+        u_max,
+        quadrature,
+    )
+    .ok()
+}
+
+fn dust_lambda_causal_cells(
+    om0: f64,
+    ol0: f64,
+    z_dec: f64,
+    flat_eps: f64,
+    quadrature: crate::numerics::QuadratureConfig,
+) -> Option<f64> {
+    if om0 <= 0.0 {
+        return None;
+    }
+    let u_dec = (1.0 + z_dec).sqrt().recip();
+    let chi_c = dust_lambda_conformal_integral(om0, ol0, 0.0, u_dec, quadrature)?;
+    let chi_r = dust_lambda_conformal_integral(om0, ol0, u_dec, 1.0, quadrature)?;
+    if chi_c <= 0.0 || chi_r <= 0.0 {
+        return None;
+    }
+
+    let ok0 = 1.0 - om0 - ol0;
+    let sin_ratio = if ok0.abs() <= flat_eps {
+        chi_c / chi_r
+    } else if ok0 < 0.0 {
+        let sk = (-ok0).sqrt();
+        let arg_c = sk * chi_c;
+        let arg_r = sk * chi_r;
+        if arg_c >= std::f64::consts::PI {
+            return Some(1.0);
+        }
+        let sin_c = arg_c.sin();
+        let sin_r = arg_r.sin();
+        if sin_r <= 0.0 {
+            return Some(1.0);
+        }
+        sin_c / sin_r
+    } else {
+        let sk = ok0.sqrt();
+        (sk * chi_c).sinh() / (sk * chi_r).sinh()
+    };
+
+    if sin_ratio >= 1.0 {
+        return Some(1.0);
+    }
+    let theta_h = sin_ratio.max(0.0).asin();
+    let half_sin = (0.5 * theta_h).sin();
+    if half_sin <= 0.0 {
+        return None;
+    }
+    let cells = 1.0 / (half_sin * half_sin);
+    cells.is_finite().then_some(cells.max(1.0))
+}
+
+/// Computes the causal-horizon patch count $N_{\mathrm{cell}}(\Omega_m, \Omega_\Lambda, z_{\mathrm{dec}})$
+/// at decoupling redshift `z_dec` for a dust+$\Lambda$ ($\Omega_r = 0$) universe.
+///
+/// Uses the spherical-cap horizon formula $N_{\mathrm{cell}} = 1 / \sin^2(\theta_h / 2)$ where
+/// $\sin\theta_h = S_k(\chi_c) / S_k(\chi_r)$ relates the particle horizon $\chi_c$ up to $z_{\mathrm{dec}}$
+/// to the comoving distance $\chi_r$ from $z_{\mathrm{dec}}$ to $z = 0$ (capped at $1$ when the horizon spans
+/// the full sky).
+pub fn compute_causal_cells(om0: f64, ol0: f64, z_dec: f64) -> Result<f64, ModelError> {
+    if !om0.is_finite() || om0 <= 0.0 {
+        return Err(ModelError::OutOfRange {
+            name: "Om0".to_string(),
+            value: om0,
+        });
+    }
+    if !ol0.is_finite() {
+        return Err(ModelError::OutOfRange {
+            name: "Ode0".to_string(),
+            value: ol0,
+        });
+    }
+    if !z_dec.is_finite() || z_dec <= 0.0 {
+        return Err(ModelError::OutOfRange {
+            name: "z_dec".to_string(),
+            value: z_dec,
+        });
+    }
+    let numerics = NumericsConfig::default_preset()?;
+    dust_lambda_causal_cells(
+        om0,
+        ol0,
+        z_dec,
+        numerics.flat_curvature_epsilon,
+        numerics.quadrature,
+    )
+    .ok_or(ModelError::InvalidDomain)
+}
+
+/// Samples an iso-causal-cells contour $N_{\mathrm{cell}}(\Omega_m, \Omega_\Lambda, z_{\mathrm{dec}}) = N_{\mathrm{target}}$
+/// over $[0, \Omega_{m,\max}]$ on the $(\Omega_m, \Omega_\Lambda)$ plane.
+pub fn compute_iso_causal_cells_curve(
+    om_max: f64,
+    target_cells: f64,
+    z_dec: f64,
+    samples: usize,
+) -> Result<Curve2D, ModelError> {
+    if !om_max.is_finite() || om_max < 0.0 {
+        return Err(ModelError::OutOfRange {
+            name: "om_max".to_string(),
+            value: om_max,
+        });
+    }
+    if !target_cells.is_finite() || target_cells < 1.0 {
+        return Err(ModelError::OutOfRange {
+            name: "target_cells".to_string(),
+            value: target_cells,
+        });
+    }
+    if !z_dec.is_finite() || z_dec <= 0.0 {
+        return Err(ModelError::OutOfRange {
+            name: "z_dec".to_string(),
+            value: z_dec,
+        });
+    }
+    if samples < MIN_CURVE_SAMPLES {
+        return Err(ModelError::numerical("error.diagnostics.invalid_samples"));
+    }
+
+    let numerics = NumericsConfig::default_preset()?;
+    let last_idx = samples - 1;
+    let mut points = Vec::new();
+
+    for i in 0..samples {
+        let om = if i == last_idx {
+            om_max.max(CAUSAL_MIN_OM)
+        } else {
+            (om_max * (i as f64 / last_idx as f64)).max(CAUSAL_MIN_OM)
+        };
+        let ol_min = ISO_AGE_MIN_OL;
+        let ol_max = omega_lambda_bounce(om) - ISO_AGE_BOUNCE_MARGIN;
+        if ol_max <= ol_min {
+            continue;
+        }
+        let mut prev_ol = ol_min;
+        let mut prev_val = dust_lambda_causal_cells(
+            om,
+            prev_ol,
+            z_dec,
+            numerics.flat_curvature_epsilon,
+            numerics.quadrature,
+        );
+        for s in 1..=CAUSAL_SCAN_STEPS {
+            let curr_ol = ol_min + (ol_max - ol_min) * (s as f64 / CAUSAL_SCAN_STEPS as f64);
+            let curr_val = dust_lambda_causal_cells(
+                om,
+                curr_ol,
+                z_dec,
+                numerics.flat_curvature_epsilon,
+                numerics.quadrature,
+            );
+            if let (Some(va), Some(vb)) = (prev_val, curr_val) {
+                let da = va - target_cells;
+                let db = vb - target_cells;
+                if da == 0.0 || db == 0.0 || (da < 0.0) != (db < 0.0) {
+                    let mut lo = prev_ol;
+                    let mut hi = curr_ol;
+                    let lo_less = da < 0.0;
+                    for _ in 0..CAUSAL_BISECTION_STEPS {
+                        let mid = 0.5 * (lo + hi);
+                        match dust_lambda_causal_cells(
+                            om,
+                            mid,
+                            z_dec,
+                            numerics.flat_curvature_epsilon,
+                            numerics.quadrature,
+                        ) {
+                            Some(vm) if (vm < target_cells) == lo_less => lo = mid,
+                            Some(_) => hi = mid,
+                            None => hi = mid,
+                        }
+                    }
+                    points.push(Point2D {
+                        x: om,
+                        y: 0.5 * (lo + hi),
+                    });
+                    break;
+                }
+            }
+            prev_ol = curr_ol;
+            prev_val = curr_val;
+        }
+    }
+
+    Ok(Curve2D {
+        label: LABEL_PLANE_ISO_CAUSAL.to_string(),
         points,
     })
 }

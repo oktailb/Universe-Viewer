@@ -573,4 +573,31 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("affiche et met à jour les cellules causales et la bande iso-âge sur le plan (Ω_m, Ω_Λ)", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+
+    await page.getByTestId("omega-plane-toggle").click();
+    await expect(page.getByTestId("omega-plane-window")).toBeVisible();
+    const readout = page.getByTestId("omega-causal-readout");
+    await expect(readout).toContainText("1100");
+
+    await page.getByTestId("omega-age-target").fill("14.2");
+    await page.getByTestId("omega-age-target").dispatchEvent("change");
+    await page.getByTestId("omega-age-delta").fill("1.5");
+    await page.getByTestId("omega-age-delta").dispatchEvent("change");
+    await page.getByTestId("omega-z-dec").fill("1090");
+    await page.getByTestId("omega-z-dec").dispatchEvent("change");
+    await page.getByTestId("omega-causal-target").fill("500");
+    await page.getByTestId("omega-causal-target").dispatchEvent("change");
+    await expect(readout).toContainText("1090");
+
+    expect(pageErrors).toEqual([]);
+  });
 });

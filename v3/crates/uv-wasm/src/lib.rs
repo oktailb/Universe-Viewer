@@ -16,9 +16,10 @@ use uv_core::catalog::{
 use uv_core::config::{CustomModelConfig, NumericsConfig};
 use uv_core::diagnostics::{
     ComparisonReport, CorrelationReport, Curve2D, OmegaPlaneCurves, RedshiftHistogram,
-    compute_correlation_xi, compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
-    compute_lookback_curve, compute_omega_plane_curves, compute_redshift_histogram,
-    compute_scale_factor_curve, summarize_distance_comparison,
+    compute_causal_cells, compute_correlation_xi, compute_distance_curve, compute_integrand_curve,
+    compute_iso_age_curve, compute_iso_causal_cells_curve, compute_lookback_curve,
+    compute_omega_plane_curves, compute_redshift_histogram, compute_scale_factor_curve,
+    summarize_distance_comparison,
 };
 use uv_core::geometry::{
     Hypercube4D, MetricSignature, ObserverFrame, Projection3D, ProjectionBasis, Vec4, ViewKind,
@@ -987,6 +988,23 @@ impl UniverseSession {
         compute_iso_age_curve(om_max, target_age_gyr, h0, samples).map_err(|err| err.i18n_key())
     }
 
+    /// Computes causal-horizon patch count $N_{\mathrm{cell}}(\Omega_m, \Omega_\Lambda, z_{\mathrm{dec}})$.
+    pub fn causal_cells_key(&self, om0: f64, ol0: f64, z_dec: f64) -> Result<f64, &'static str> {
+        compute_causal_cells(om0, ol0, z_dec).map_err(|err| err.i18n_key())
+    }
+
+    /// Samples an iso-causal-cells contour $N_{\mathrm{cell}}(\Omega_m, \Omega_\Lambda, z_{\mathrm{dec}}) = N_{\mathrm{target}}$.
+    pub fn iso_causal_cells_curve_key(
+        &self,
+        om_max: f64,
+        target_cells: f64,
+        z_dec: f64,
+        samples: usize,
+    ) -> Result<Curve2D, &'static str> {
+        compute_iso_causal_cells_curve(om_max, target_cells, z_dec, samples)
+            .map_err(|err| err.i18n_key())
+    }
+
     fn with_isotropic_embedded<R>(
         &self,
         slot: &str,
@@ -1717,6 +1735,26 @@ impl UniverseSession {
     ) -> Result<JsValue, JsValue> {
         let curve = self
             .iso_age_curve_key(om_max, target_age_gyr, h0, samples)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Computes causal-horizon patch count $N_{\mathrm{cell}}(\Omega_m, \Omega_\Lambda, z_{\mathrm{dec}})$.
+    pub fn compute_causal_cells(&self, om0: f64, ol0: f64, z_dec: f64) -> Result<f64, JsValue> {
+        self.causal_cells_key(om0, ol0, z_dec)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Samples an iso-causal-cells contour on the $(\Omega_m, \Omega_\Lambda)$ plane.
+    pub fn compute_iso_causal_cells_curve(
+        &self,
+        om_max: f64,
+        target_cells: f64,
+        z_dec: f64,
+        samples: usize,
+    ) -> Result<JsValue, JsValue> {
+        let curve = self
+            .iso_causal_cells_curve_key(om_max, target_cells, z_dec, samples)
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }

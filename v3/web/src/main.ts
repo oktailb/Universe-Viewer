@@ -44,10 +44,13 @@ import {
   type SelectionSummaryDto,
 } from "./ui/index.js";
 import {
+  DEFAULT_OMEGA_PLANE_PARAMS,
+  OMEGA_PLANE_CAUSAL_SAMPLES,
   OMEGA_PLANE_OM_MAX,
   OMEGA_PLANE_SAMPLES,
   type Curve2DDto,
   type OmegaPlaneCurvesDto,
+  type OmegaPlaneParams,
 } from "./ui/omegaPlane.js";
 import {
   DiagnosticsWindow,
@@ -93,8 +96,6 @@ const DIAGNOSTIC_A_MAX = 1.0;
 const DIAGNOSTIC_MIN_A_MIN = 0.01;
 const DIAGNOSTIC_MAX_A_MIN = 0.95;
 const INITIAL_OBSERVER_FRAME_DEG: ObserverFrameDeg = { raDeg: 35, decDeg: 20, betaDeg: 0 };
-const ISO_AGE_TEN_GYR = 10.0;
-const ISO_AGE_CURRENT_GYR = 13.8;
 
 interface WasmSessionHandle {
   list_model_ids(): string[];
@@ -178,6 +179,13 @@ interface WasmSessionHandle {
     omMax: number,
     targetAgeGyr: number,
     h0: number,
+    samples: number,
+  ): Curve2DDto;
+  compute_causal_cells(om0: number, ol0: number, zDec: number): number;
+  compute_iso_causal_cells_curve(
+    omMax: number,
+    targetCells: number,
+    zDec: number,
     samples: number,
   ): Curve2DDto;
   compute_omega_plane_curves(omMax: number, samples: number): OmegaPlaneCurvesDto;
@@ -374,7 +382,9 @@ export async function bootstrap(): Promise<void> {
   let dirtySixBasis = true;
   let dirtyScalarsA = false;
   let dirtyScalarsB = false;
-  let lastIsoAgeH0 = NaN;
+  let lastAgeKey = "";
+  let lastCausalKey = "";
+  let omegaPlaneParams: OmegaPlaneParams = { ...DEFAULT_OMEGA_PLANE_PARAMS };
   let cached4dA: Float32Array = new Float32Array(0);
   let cached4dB: Float32Array = new Float32Array(0);
   let cachedScalarsA: Float32Array = new Float32Array(0);
@@ -530,6 +540,32 @@ export async function bootstrap(): Promise<void> {
     ui.syncParameterValues(slot, values);
     if (slot === "A" && values.Om0 !== undefined && values.Ode0 !== undefined) {
       ui.setOmegaPlanePoint(values.Om0, values.Ode0);
+      updateOmegaCausalReadout(values.Om0, values.Ode0);
+    } else if (slot === "A") {
+      ui.setOmegaPlaneCausalCount(null);
+    }
+  };
+
+  const updateOmegaCausalReadout = (om0?: number, ol0?: number): void => {
+    if (!session || !ui) {
+      return;
+    }
+    let om = om0;
+    let ol = ol0;
+    if (om === undefined || ol === undefined) {
+      try {
+        om = session.get_model_parameter("A", "Om0");
+        ol = session.get_model_parameter("A", "Ode0");
+      } catch {
+        ui.setOmegaPlaneCausalCount(null);
+        return;
+      }
+    }
+    try {
+      const cells = session.compute_causal_cells(om, ol, omegaPlaneParams.zDecoupling);
+      ui.setOmegaPlaneCausalCount(cells);
+    } catch {
+      ui.setOmegaPlaneCausalCount(null);
     }
   };
 
@@ -549,24 +585,48 @@ export async function bootstrap(): Promise<void> {
       return;
     }
     const h0 = readSlotH0("A");
-    if (h0 === lastIsoAgeH0) {
-      return;
+    const ageKey = `${h0}|${omegaPlaneParams.targetAgeGyr}|${omegaPlaneParams.deltaAgeGyr}`;
+    const causalKey = `${omegaPlaneParams.zDecoupling}|${omegaPlaneParams.targetCausalCells}`;
+    if (ageKey !== lastAgeKey) {
+      lastAgeKey = ageKey;
+      const safeIso = (targetGyr: number): Curve2DDto | null => {
+        if (!session || targetGyr <= 0) return null;
+        try {
+          return session.compute_iso_age_curve(
+            OMEGA_PLANE_OM_MAX,
+            targetGyr,
+            h0,
+            OMEGA_PLANE_SAMPLES,
+          );
+        } catch {
+          return null;
+        }
+      };
+      const lowTarget = omegaPlaneParams.targetAgeGyr - omegaPlaneParams.deltaAgeGyr;
+      const highTarget = omegaPlaneParams.targetAgeGyr + omegaPlaneParams.deltaAgeGyr;
+      const hasBand = omegaPlaneParams.deltaAgeGyr > 0;
+      ui.setOmegaPlaneIsoAgeBand(
+        safeIso(omegaPlaneParams.targetAgeGyr),
+        hasBand ? safeIso(lowTarget) : null,
+        hasBand ? safeIso(highTarget) : null,
+      );
     }
-    lastIsoAgeH0 = h0;
-    const safeIso = (targetGyr: number): Curve2DDto | null => {
-      if (!session) return null;
+    if (causalKey !== lastCausalKey) {
+      lastCausalKey = causalKey;
+      let causalCurve: Curve2DDto | null = null;
       try {
-        return session.compute_iso_age_curve(
+        causalCurve = session.compute_iso_causal_cells_curve(
           OMEGA_PLANE_OM_MAX,
-          targetGyr,
-          h0,
-          OMEGA_PLANE_SAMPLES,
+          omegaPlaneParams.targetCausalCells,
+          omegaPlaneParams.zDecoupling,
+          OMEGA_PLANE_CAUSAL_SAMPLES,
         );
       } catch {
-        return null;
+        causalCurve = null;
       }
-    };
-    ui.setOmegaPlaneIsoAgeCurves(safeIso(ISO_AGE_TEN_GYR), safeIso(ISO_AGE_CURRENT_GYR));
+      ui.setOmegaPlaneCausalCurve(causalCurve);
+      updateOmegaCausalReadout();
+    }
   };
 
   const flushScene = (): void => {
@@ -1048,6 +1108,12 @@ export async function bootstrap(): Promise<void> {
       } catch {
         // Ignore clicks on models that do not expose Om0 / Ode0 (e.g. tired light).
       }
+    },
+    onOmegaPlaneParamsChange: (nextParams: OmegaPlaneParams) => {
+      omegaPlaneParams = nextParams;
+      lastAgeKey = "";
+      lastCausalKey = "";
+      updateIsoAgeCurves();
     },
     onSelectionModeToggle: (enabled: boolean) => {
       sixViews.setSelectMode(enabled);

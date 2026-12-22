@@ -1,8 +1,8 @@
 :root {
   color-scheme: dark;
   --bg: #171c26;
-  --panel: #202735;
-  --surface: #2a3345;
+  --panel: #364157;
+  --surface: #646e83;
   --surface-hover: #344056;
   --surface-deep: #141923;
   --viewport-bg: #080a12;
@@ -527,6 +527,33 @@ input[type="file"]::file-selector-button:hover {
   height: 3px;
   border-radius: 2px;
   flex-shrink: 0;
+}
+
+.omega-params-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.35rem 0.5rem;
+}
+
+.omega-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.omega-field input {
+  width: 100%;
+  padding: 0.18rem 0.3rem;
+  font-size: 0.74rem;
+}
+
+.omega-readout {
+  margin: 0;
+  font-size: 0.74rem !important;
+  color: var(--accent) !important;
+  font-weight: 500;
 }
 
 .colors-window {

@@ -62,7 +62,7 @@ Liste des points d'attention identifiés lors de l'audit du projet, à traiter a
 
 Points identifiés lors de l'audit de V0 (`doc/index.txt`), V1 (`UniverseViewer old/`) et V2 (`Universe Viewer/`) qui ne sont pas encore portés en V3 :
 
-- [ ] **Cellules causales & bande d'iso-âge configurable sur le plan $(\Omega_m, \Omega_\Lambda)$** (`v3/crates/uv-core/src/diagnostics.rs`, `v3/crates/uv-wasm/src/lib.rs`, `v3/web/src/ui/omegaPlane.ts`, `v3/config/i18n/*.json`)
+- [x] **Cellules causales & bande d'iso-âge configurable sur le plan $(\Omega_m, \Omega_\Lambda)$** (`v3/crates/uv-core/src/diagnostics.rs`, `v3/crates/uv-wasm/src/lib.rs`, `v3/web/src/ui/omegaPlane.ts`, `v3/config/i18n/*.json`)
   - Implémenter le calcul du nombre de cellules causales au découplage ($z_{\mathrm{dec}}$, `1100` par défaut, configurable) et les courbes d'iso-cellules causales dans `diagnostics.rs` (référence V1 : `donne_cell` / `grapheC4` dans `space.c`), avec exposition du nombre de cellules causales du modèle A actif.
   - Permettre le réglage utilisateur de l'âge cible $t_0$ et de la demi-largeur $\Delta t_0$ (bande $[t_0 - \Delta t_0, t_0 + \Delta t_0]$), ainsi que $z_{\mathrm{dec}}$ et $N_{\mathrm{cell}}$, directement dans `OmegaPlaneWidget` au lieu des seules courbes fixes `10 Gyr` et `13.8 Gyr`.
 

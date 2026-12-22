@@ -26,11 +26,26 @@ export interface OmegaPlaneCurvesDto {
   recollapse: Curve2DDto;
 }
 
+export interface OmegaPlaneParams {
+  targetAgeGyr: number;
+  deltaAgeGyr: number;
+  zDecoupling: number;
+  targetCausalCells: number;
+}
+
+export const DEFAULT_OMEGA_PLANE_PARAMS: OmegaPlaneParams = {
+  targetAgeGyr: 13.8,
+  deltaAgeGyr: 1.0,
+  zDecoupling: 1100,
+  targetCausalCells: 4000,
+};
+
 export const OMEGA_PLANE_OM_MIN = 0.0;
 export const OMEGA_PLANE_OM_MAX = 2.5;
 export const OMEGA_PLANE_OL_MIN = -1.0;
 export const OMEGA_PLANE_OL_MAX = 2.5;
 export const OMEGA_PLANE_SAMPLES = 128;
+export const OMEGA_PLANE_CAUSAL_SAMPLES = 48;
 
 const CANVAS_WIDTH_PX = 280;
 const CANVAS_HEIGHT_PX = 210;
@@ -46,8 +61,9 @@ const FLAT_COLOR = "#59c7ff";
 const COAST_COLOR = "rgba(147, 161, 190, 0.65)";
 const BOUNCE_COLOR = "#ff6b81";
 const RECOLLAPSE_COLOR = "#ffa640";
-const ISO_AGE_10_COLOR = "#c88cff";
-const ISO_AGE_13_8_COLOR = "#4de6a8";
+const ISO_CAUSAL_COLOR = "#c88cff";
+const ISO_AGE_BAND_COLOR = "#4de6a8";
+const ISO_AGE_BAND_FILL = "rgba(77, 230, 168, 0.14)";
 const MARKER_COLOR = "#6ef2a8";
 
 export class OmegaPlaneWidget {
@@ -56,18 +72,32 @@ export class OmegaPlaneWidget {
   private rootEl: HTMLElement | null = null;
   private legendSpans: { span: HTMLElement; key: string }[] = [];
   private hintEl: HTMLElement | null = null;
+  private readoutEl: HTMLElement | null = null;
+  private paramLabels: { span: HTMLElement; key: string }[] = [];
   private curves: OmegaPlaneCurvesDto | null = null;
-  private isoAge10: Curve2DDto | null = null;
-  private isoAge13_8: Curve2DDto | null = null;
+  private isoAgeCenter: Curve2DDto | null = null;
+  private isoAgeLow: Curve2DDto | null = null;
+  private isoAgeHigh: Curve2DDto | null = null;
+  private isoCausalCurve: Curve2DDto | null = null;
+  private params: OmegaPlaneParams = { ...DEFAULT_OMEGA_PLANE_PARAMS };
+  private causalCellsCount: number | null = null;
   private currentOm = 0.30966;
   private currentOl = 0.6902479;
   private dragging = false;
   private onPick: ((om0: number, ode0: number) => void) | null = null;
+  private onParamsChange: ((params: OmegaPlaneParams) => void) | null = null;
 
-  mount(root: HTMLElement, onPick: (om0: number, ode0: number) => void, onClose?: () => void): void {
+  mount(
+    root: HTMLElement,
+    onPick: (om0: number, ode0: number) => void,
+    onClose?: () => void,
+    onParamsChange?: (params: OmegaPlaneParams) => void,
+  ): void {
     this.onPick = onPick;
+    this.onParamsChange = onParamsChange ?? null;
     this.rootEl = root;
     this.legendSpans = [];
+    this.paramLabels = [];
     root.innerHTML = "";
 
     const titleBar = createFloatingTitleBar(root, t("ui.omega_plane.title"), () => {
@@ -130,8 +160,8 @@ export class OmegaPlaneWidget {
       [COAST_COLOR, "diagnostic.plane.coasting"],
       [BOUNCE_COLOR, "diagnostic.plane.bounce"],
       [RECOLLAPSE_COLOR, "diagnostic.plane.recollapse"],
-      [ISO_AGE_10_COLOR, "ui.omega_plane.iso_age_10"],
-      [ISO_AGE_13_8_COLOR, "ui.omega_plane.iso_age_13_8"],
+      [ISO_AGE_BAND_COLOR, "ui.omega_plane.iso_age_band"],
+      [ISO_CAUSAL_COLOR, "ui.omega_plane.iso_causal"],
     ] as const) {
       const li = document.createElement("li");
       const swatch = document.createElement("span");
@@ -144,15 +174,120 @@ export class OmegaPlaneWidget {
       legend.append(li);
     }
 
+    const paramsGrid = document.createElement("div");
+    paramsGrid.className = "omega-params-grid";
+    const addParamInput = (
+      labelKey: string,
+      testId: string,
+      initial: number,
+      min: number,
+      max: number,
+      step: number,
+      assign: (v: number) => void,
+    ): void => {
+      const wrap = document.createElement("label");
+      wrap.className = "omega-field";
+      const lbl = document.createElement("span");
+      lbl.textContent = t(labelKey);
+      this.paramLabels.push({ span: lbl, key: labelKey });
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      input.value = String(initial);
+      input.dataset.testid = testId;
+      input.addEventListener("change", () => {
+        const parsed = Number(input.value);
+        if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+          return;
+        }
+        assign(parsed);
+        this.updateReadoutText();
+        this.onParamsChange?.({ ...this.params });
+      });
+      wrap.append(lbl, input);
+      paramsGrid.append(wrap);
+    };
+
+    addParamInput(
+      "ui.omega_plane.age_target",
+      "omega-age-target",
+      this.params.targetAgeGyr,
+      1,
+      40,
+      0.2,
+      (v) => {
+        this.params.targetAgeGyr = v;
+      },
+    );
+    addParamInput(
+      "ui.omega_plane.age_delta",
+      "omega-age-delta",
+      this.params.deltaAgeGyr,
+      0,
+      15,
+      0.1,
+      (v) => {
+        this.params.deltaAgeGyr = v;
+      },
+    );
+    addParamInput(
+      "ui.omega_plane.z_dec",
+      "omega-z-dec",
+      this.params.zDecoupling,
+      10,
+      5000,
+      50,
+      (v) => {
+        this.params.zDecoupling = v;
+      },
+    );
+    addParamInput(
+      "ui.omega_plane.causal_target",
+      "omega-causal-target",
+      this.params.targetCausalCells,
+      2,
+      100000,
+      100,
+      (v) => {
+        this.params.targetCausalCells = v;
+      },
+    );
+
+    const readout = document.createElement("p");
+    readout.className = "omega-readout";
+    readout.dataset.testid = "omega-causal-readout";
+    this.readoutEl = readout;
+    this.updateReadoutText();
+
     const hint = document.createElement("p");
     hint.textContent = t("ui.omega_plane.hint");
     this.hintEl = hint;
 
-    body.append(canvas, legend, hint);
+    body.append(canvas, legend, paramsGrid, readout, hint);
     root.append(titleBar, body);
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.render();
+  }
+
+  private updateReadoutText(): void {
+    if (!this.readoutEl) {
+      return;
+    }
+    if (this.causalCellsCount === null || !Number.isFinite(this.causalCellsCount)) {
+      this.readoutEl.textContent = t("ui.omega_plane.causal_unavailable");
+      return;
+    }
+    const formatted =
+      this.causalCellsCount >= 100
+        ? Math.round(this.causalCellsCount).toString()
+        : this.causalCellsCount.toFixed(1);
+    this.readoutEl.textContent = t("ui.omega_plane.causal_readout", {
+      z: Math.round(this.params.zDecoupling),
+      count: formatted,
+    });
   }
 
   setCurves(curves: OmegaPlaneCurvesDto): void {
@@ -160,10 +295,25 @@ export class OmegaPlaneWidget {
     this.render();
   }
 
-  setIsoAgeCurves(iso10: Curve2DDto | null, iso13_8: Curve2DDto | null): void {
-    this.isoAge10 = iso10;
-    this.isoAge13_8 = iso13_8;
+  setIsoAgeBand(
+    center: Curve2DDto | null,
+    low: Curve2DDto | null,
+    high: Curve2DDto | null,
+  ): void {
+    this.isoAgeCenter = center;
+    this.isoAgeLow = low;
+    this.isoAgeHigh = high;
     this.render();
+  }
+
+  setIsoCausalCurve(curve: Curve2DDto | null): void {
+    this.isoCausalCurve = curve;
+    this.render();
+  }
+
+  setCausalCellsCount(count: number | null): void {
+    this.causalCellsCount = count;
+    this.updateReadoutText();
   }
 
   setPoint(om0: number, ode0: number): void {
@@ -179,6 +329,10 @@ export class OmegaPlaneWidget {
     for (const item of this.legendSpans) {
       item.span.textContent = t(item.key);
     }
+    for (const item of this.paramLabels) {
+      item.span.textContent = t(item.key);
+    }
+    this.updateReadoutText();
     if (this.hintEl) {
       this.hintEl.textContent = t("ui.omega_plane.hint");
     }
@@ -254,11 +408,32 @@ export class OmegaPlaneWidget {
       this.drawCurve(ctx, this.curves.bounce, BOUNCE_COLOR, []);
       this.drawCurve(ctx, this.curves.recollapse, RECOLLAPSE_COLOR, [6, 3]);
     }
-    if (this.isoAge10) {
-      this.drawCurve(ctx, this.isoAge10, ISO_AGE_10_COLOR, [3, 3]);
+    if (this.isoAgeLow && this.isoAgeHigh && this.isoAgeLow.points.length >= 2 && this.isoAgeHigh.points.length >= 2) {
+      ctx.save();
+      ctx.fillStyle = ISO_AGE_BAND_FILL;
+      ctx.beginPath();
+      this.isoAgeHigh.points.forEach((pt, idx) => {
+        const [x, y] = this.toCanvas(pt.x, pt.y);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      for (let i = this.isoAgeLow.points.length - 1; i >= 0; i -= 1) {
+        const pt = this.isoAgeLow.points[i];
+        const [x, y] = this.toCanvas(pt.x, pt.y);
+        ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 0.65;
+      this.drawCurve(ctx, this.isoAgeLow, ISO_AGE_BAND_COLOR, [2, 3]);
+      this.drawCurve(ctx, this.isoAgeHigh, ISO_AGE_BAND_COLOR, [2, 3]);
+      ctx.restore();
     }
-    if (this.isoAge13_8) {
-      this.drawCurve(ctx, this.isoAge13_8, ISO_AGE_13_8_COLOR, [3, 3]);
+    if (this.isoAgeCenter) {
+      this.drawCurve(ctx, this.isoAgeCenter, ISO_AGE_BAND_COLOR, []);
+    }
+    if (this.isoCausalCurve) {
+      this.drawCurve(ctx, this.isoCausalCurve, ISO_CAUSAL_COLOR, [4, 2]);
     }
 
     // Current Model A marker.

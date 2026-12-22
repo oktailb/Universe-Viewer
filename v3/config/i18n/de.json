@@ -100,7 +100,7 @@
     "ui.view.mode.simple": "Einfache 3D-Ansicht",
     "ui.view.mode.morph": "Deckkraftüberlagerung (A / B)",
     "ui.view.mode.split": "Synchronisierter Split-Screen (A | B)",
-    "ui.view.mode.six": "6 historische Projektionen (Edge / Front)",
+    "ui.view.mode.six": "6 Projektionen (Edge / Front)",
     "ui.projection3d.label": "3D-Projektion (4D → 3D)",
     "ui.projection3d.orthogonal": "Orthogonal (x, y, z)",
     "ui.projection3d.stereographic": "4D-Stereografisch (S³ / H³)",

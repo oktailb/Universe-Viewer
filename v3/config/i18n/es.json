@@ -100,7 +100,7 @@
     "ui.view.mode.simple": "Vista 3D simple",
     "ui.view.mode.morph": "Superposición por opacidad (A / B)",
     "ui.view.mode.split": "Pantalla dividida sincronizada (A | B)",
-    "ui.view.mode.six": "6 proyecciones históricas (Edge / Front)",
+    "ui.view.mode.six": "6 proyecciones (Edge / Front)",
     "ui.projection3d.label": "Proyección 3D (4D → 3D)",
     "ui.projection3d.orthogonal": "Ortogonal (x, y, z)",
     "ui.projection3d.stereographic": "Estereográfica 4D (S³ / H³)",

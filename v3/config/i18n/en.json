@@ -100,7 +100,7 @@
     "ui.view.mode.simple": "Single 3D view",
     "ui.view.mode.morph": "Opacity overlay (A / B)",
     "ui.view.mode.split": "Synchronized split screen (A | B)",
-    "ui.view.mode.six": "6 historical projections (Edge / Front)",
+    "ui.view.mode.six": "6 historal projections (Edge / Front)",
     "ui.projection3d.label": "3D projection (4D → 3D)",
     "ui.projection3d.orthogonal": "Orthogonal (x, y, z)",
     "ui.projection3d.stereographic": "4D stereographic (S³ / H³)",

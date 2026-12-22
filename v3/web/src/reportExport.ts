@@ -15,6 +15,7 @@
 import { activeLocale, t } from "./i18n.js";
 import { ensurePrintSheet } from "./svgExport.js";
 import type { Projection3DMode, ViewMode } from "./renderer/index.js";
+import { buildComovingIntegralNode, renderMathExpression } from "./ui/mathPreview.js";
 import type {
   AngleUnit,
   ComparisonReportDto,
@@ -55,6 +56,7 @@ export interface ReportMetadataDto {
 }
 
 export interface ReportParameterEntry {
+  id?: string;
   symbol: string;
   label: string;
   value: number;
@@ -62,14 +64,23 @@ export interface ReportParameterEntry {
 }
 
 export interface SandboxFormulaSnapshot {
-  hubble_expr?: string;
-  distance_expr?: string;
+  signature?: string;
+  curvature_ok0?: number | null;
+  hubble_expr?: string | null;
+  distance_expr?: string | null;
+  luminosity_distance_expr?: string | null;
+  angular_diameter_distance_expr?: string | null;
+  lookback_time_expr?: string | null;
+  comoving_volume_expr?: string | null;
+  embed_x_expr?: string | null;
+  embed_y_expr?: string | null;
+  embed_z_expr?: string | null;
+  embed_t_expr?: string | null;
   d_l_expr?: string;
   d_a_expr?: string;
   v_c_expr?: string;
   lookback_expr?: string;
   embed_r_expr?: string;
-  embed_t_expr?: string;
   metric?: string;
 }
 
@@ -328,7 +339,7 @@ export function buildModelEquationsBlock(slotData: ReportModelSlotData): HTMLEle
     return box;
   }
 
-  if (id === "eds") {
+  if (id === "einstein_de_sitter" || id === "eds") {
     box.append(
       eqLine("E(z)", eqFrag("(1 + z)", eqSym("", undefined, "3/2")), "Ω_m = 1, Ω_Λ = 0, Ω_k = 0 (ℝ³)"),
       eqLine(
@@ -343,19 +354,78 @@ export function buildModelEquationsBlock(slotData: ReportModelSlotData): HTMLEle
     return box;
   }
 
-  // Sandbox / custom model
+  const MODEL_EQUATION_NOTES: Record<string, string> = {
+    de_sitter: "Espace plat ℝ³ · Ω_Λ = 1, D_C(z) = D_H z, t_L(z) = t_H ln(1 + z)",
+    radiation: "Espace plat ℝ³ · Ω_r = 1, D_C(z) = D_H z / (1 + z)",
+    dgp: "Dvali–Gabadadze–Porrati (2000), branche auto-accélérante ℝ³",
+    chaplygin: "Bento, Bertolami & Sen (2002), Gaz de Chaplygin généralisé (ℝ³)",
+    cardassian: "Freese & Lewis (2002), Cardassian plat (ℝ³)",
+    siv: "Maeder (2017) / de Jesus (2018), Invariance d'échelle du vide (ℝ³)",
+    cosmography: "Cattoën & Visser (2007), série cosmographique y = z/(1+z)",
+    janus: "D'Agostini & Petit (2018), modèle alternatif · domaine 1 + 2 q₀ z > 0",
+  };
+
+  // All remaining registered models (`dgp`, `chaplygin`, `cardassian`, `siv`, `cosmography`, `janus`, `de_sitter`, `radiation`)
+  // and user-defined Sandbox models render directly via the WYSIWYG math AST typesetter.
   const sb = slotData.sandboxConfig;
-  if (sb?.hubble_expr) {
-    box.append(eqLine("E(z) = H(z) / H₀", sb.hubble_expr));
-    box.append(eqLine("D_C(z)", eqFrag("(c / H₀) ∫₀ᶻ ", eqFrac("dz'", "E(z')")), sb.metric ?? "Flat3D"));
-  } else if (sb?.distance_expr) {
-    box.append(eqLine("D_C(z)", sb.distance_expr, sb.metric ?? "Flat3D"));
+  const paramSymbols = new Map<string, string>();
+  for (const p of slotData.parameters) {
+    if (p.id && p.symbol) {
+      paramSymbols.set(p.id, p.symbol);
+    }
   }
-  if (sb?.d_l_expr) box.append(eqLine("d_L(z)", sb.d_l_expr));
-  if (sb?.d_a_expr) box.append(eqLine("d_A(z)", sb.d_a_expr));
-  if (sb?.lookback_expr) box.append(eqLine("t_L(z)", sb.lookback_expr));
-  if (sb?.v_c_expr) box.append(eqLine("V_C(z)", sb.v_c_expr));
-  if (sb?.embed_r_expr || sb?.embed_t_expr) {
+  const mathOpts = {
+    paramSymbols,
+    whereLabel: t("ui.sandbox.wysiwyg.where"),
+    ifLabel: t("ui.sandbox.wysiwyg.if_kw"),
+    elseLabel: t("ui.sandbox.wysiwyg.else_kw"),
+  };
+  const metricLabel = MODEL_EQUATION_NOTES[id] ?? sb?.signature ?? sb?.metric ?? slotData.geometry;
+
+  if (sb?.hubble_expr) {
+    box.append(
+      eqLine(
+        "E(z)",
+        renderMathExpression(sb.hubble_expr, mathOpts).node,
+        metricLabel,
+      ),
+      eqLine(
+        eqFrag(eqSym("D", "C"), "(z)"),
+        buildComovingIntegralNode(),
+        "D_H = c / H₀ [Mpc]",
+      ),
+    );
+  } else if (sb?.distance_expr) {
+    box.append(
+      eqLine(
+        eqFrag(eqSym("D", "C"), "(z)"),
+        renderMathExpression(sb.distance_expr, mathOpts).node,
+        metricLabel,
+      ),
+    );
+  }
+
+  const dlExpr = sb?.luminosity_distance_expr ?? sb?.d_l_expr;
+  const daExpr = sb?.angular_diameter_distance_expr ?? sb?.d_a_expr;
+  const tlExpr = sb?.lookback_time_expr ?? sb?.lookback_expr;
+  const vcExpr = sb?.comoving_volume_expr ?? sb?.v_c_expr;
+
+  if (dlExpr) box.append(eqLine(eqFrag(eqSym("d", "L"), "(z)"), renderMathExpression(dlExpr, mathOpts).node));
+  if (daExpr) box.append(eqLine(eqFrag(eqSym("d", "A"), "(z)"), renderMathExpression(daExpr, mathOpts).node));
+  if (tlExpr) box.append(eqLine(eqFrag(eqSym("t", "L"), "(z)"), renderMathExpression(tlExpr, mathOpts).node));
+  if (vcExpr) box.append(eqLine(eqFrag(eqSym("V", "C"), "(z)"), renderMathExpression(vcExpr, mathOpts).node));
+
+  if (sb?.embed_x_expr || sb?.embed_y_expr || sb?.embed_z_expr || sb?.embed_t_expr) {
+    const coords = [
+      sb.embed_x_expr ? `x = ${sb.embed_x_expr}` : null,
+      sb.embed_y_expr ? `y = ${sb.embed_y_expr}` : null,
+      sb.embed_z_expr ? `z = ${sb.embed_z_expr}` : null,
+      sb.embed_t_expr ? `t = ${sb.embed_t_expr}` : null,
+    ]
+      .filter(Boolean)
+      .join(" ; ");
+    box.append(eqLine("X₄(z, α, δ)", coords));
+  } else if (sb?.embed_r_expr || sb?.embed_t_expr) {
     box.append(
       eqLine(
         "X₄(z, n̂)",

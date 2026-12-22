@@ -265,6 +265,15 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.locator("#print-export-sheet")).toContainText("7236");
     await expect(page.locator("#print-export-sheet .eq-block")).toHaveCount(2);
 
+    // Sélectionne un modèle cosmologique ajouté (Janus) dans le sélecteur principal et vérifie ses équations dans le PDF.
+    await page.getByTestId("tab-models").click();
+    await expect(page.locator("[data-testid='model-select-A'] option[value='janus']")).toHaveCount(1);
+    await expect(page.locator("[data-testid='model-select-A'] option[value='dgp']")).toHaveCount(1);
+    await page.getByTestId("model-select-A").selectOption("janus");
+    await page.getByTestId("export-pdf-btn").click();
+    await expect(page.locator("#print-export-sheet")).toContainText("D'Agostini");
+    await expect(page.locator("#print-export-sheet .eq-block .math-sqrt")).toHaveCount(1);
+
     expect(pageErrors).toEqual([]);
   });
 
@@ -326,6 +335,18 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("ab-toggle")).toBeChecked();
     await expect(page.getByTestId("model-select-A")).toHaveValue("flrw_lcdm");
     await expect(page.getByTestId("model-select-B")).toHaveValue("sandbox_custom_b");
+
+    // Cloner un modèle de la liste principale (DGP) dans le Sandbox comme template et exporter en JSON.
+    await page.getByTestId("sandbox-template-select").selectOption("dgp");
+    await page.getByTestId("sandbox-template-load").click();
+    await expect(wysiwyg).toContainText("E(z)");
+    await expect(page.getByTestId("sandbox-expr")).toHaveValue(/orc/);
+    const [dlTemplateJson] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByTestId("sandbox-export-btn").click(),
+    ]);
+    expect(dlTemplateJson.suggestedFilename()).toBe("sandbox_model.json");
+    await expect(page.getByTestId("sandbox-json")).toHaveValue(/"Om0"/);
 
     expect(pageErrors).toEqual([]);
   });

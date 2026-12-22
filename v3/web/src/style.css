@@ -1098,6 +1098,7 @@ input[type="file"]::file-selector-button:hover {
 
 .sandbox-apply-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.45rem;
   align-items: center;
 }
@@ -1107,7 +1108,7 @@ input[type="file"]::file-selector-button:hover {
   min-width: 110px;
 }
 
-.sandbox-apply-row .header-btn {
+.sandbox-apply-row [data-testid="sandbox-apply"] {
   flex: 1;
 }
 

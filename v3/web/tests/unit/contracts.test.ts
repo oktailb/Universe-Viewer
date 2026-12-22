@@ -82,6 +82,16 @@ describe("Frontend contracts", () => {
         expect(t("ui.sandbox.wysiwyg.title")).not.toBe("ui.sandbox.wysiwyg.title");
         expect(t("ui.sandbox.presets.title")).not.toBe("ui.sandbox.presets.title");
         expect(t("ui.sandbox.palette.label")).not.toBe("ui.sandbox.palette.label");
+        expect(t("ui.sandbox.template.load")).not.toBe("ui.sandbox.template.load");
+        expect(t("ui.sandbox.export_file")).not.toBe("ui.sandbox.export_file");
+        expect(t("model.janus.name")).not.toBe("model.janus.name");
+        expect(t("model.dgp.name")).not.toBe("model.dgp.name");
+        expect(t("model.chaplygin.name")).not.toBe("model.chaplygin.name");
+        expect(t("model.cardassian.name")).not.toBe("model.cardassian.name");
+        expect(t("model.siv.name")).not.toBe("model.siv.name");
+        expect(t("model.cosmography.name")).not.toBe("model.cosmography.name");
+        expect(t("model.de_sitter.name")).not.toBe("model.de_sitter.name");
+        expect(t("model.radiation.name")).not.toBe("model.radiation.name");
         expect(t("ui.view.earth_marker")).not.toBe("ui.view.earth_marker");
         expect(t("ui.view.localize_zoom")).not.toBe("ui.view.localize_zoom");
         expect(t("ui.view.center_earth")).not.toBe("ui.view.center_earth");

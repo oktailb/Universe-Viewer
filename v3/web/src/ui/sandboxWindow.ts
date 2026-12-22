@@ -10,7 +10,7 @@
 
 import { t } from "../i18n.js";
 import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
-import type { ModelSlot } from "./index.js";
+import type { ModelOptionDto, ModelSlot } from "./index.js";
 import {
   buildComovingIntegralNode,
   mathEl,
@@ -21,6 +21,7 @@ import {
 
 export interface SandboxWindowController {
   refreshLocale: () => void;
+  setTemplateModels: (models: ModelOptionDto[]) => void;
 }
 
 const DEFAULT_H0 = 67.66;
@@ -63,6 +64,7 @@ export interface CustomModelConfigDto {
 export interface SandboxWindowCallbacks {
   onApplyConfigJson(slot: ModelSlot, json: string): void;
   onRequestExportJson(slot: ModelSlot): string | null;
+  onLoadTemplateModel?(modelId: string): string | null;
   getCurrentH0(slot: ModelSlot): number;
 }
 
@@ -246,6 +248,7 @@ export function mountSandboxWindow(
   container.replaceChildren();
 
   let paramsList: CustomParameterDto[] = [defaultH0Spec(callbacks.getCurrentH0("A"))];
+  let formDirtySinceApply = false;
 
   const titleBar = createFloatingTitleBar(container, t("ui.sandbox.title"), onClose);
   const i18nUpdaters: (() => void)[] = [
@@ -261,7 +264,7 @@ export function mountSandboxWindow(
   const body = document.createElement("div");
   body.className = "floating-body sandbox-body";
 
-  // 1. Starting presets prominently at the top.
+  // 1. Starting presets & main-model template loader prominently at the top.
   const presetsSection = document.createElement("div");
   presetsSection.className = "sandbox-presets-section";
   const presetsTitle = document.createElement("span");
@@ -269,7 +272,42 @@ export function mountSandboxWindow(
   bindText(presetsTitle, "ui.sandbox.presets.title");
   const presetRow = document.createElement("div");
   presetRow.className = "sandbox-btn-row";
-  presetsSection.append(presetsTitle, presetRow);
+
+  let templateModels: ModelOptionDto[] = [];
+  const templateRow = document.createElement("div");
+  templateRow.className = "sandbox-geom-row";
+  const templateSelect = document.createElement("select");
+  templateSelect.dataset.testid = "sandbox-template-select";
+  const syncTemplateAria = (): void => {
+    templateSelect.title = t("ui.sandbox.template.label");
+    templateSelect.setAttribute("aria-label", t("ui.sandbox.template.label"));
+  };
+  syncTemplateAria();
+  i18nUpdaters.push(syncTemplateAria);
+  const templateLoadBtn = document.createElement("button");
+  templateLoadBtn.type = "button";
+  templateLoadBtn.className = "header-btn sandbox-mini-btn";
+  templateLoadBtn.dataset.testid = "sandbox-template-load";
+  bindText(templateLoadBtn, "ui.sandbox.template.load");
+  templateRow.append(templateSelect, templateLoadBtn);
+
+  const renderTemplateOptions = (): void => {
+    const prev = templateSelect.value;
+    templateSelect.replaceChildren();
+    for (const m of templateModels) {
+      if (m.id.startsWith("sandbox_custom")) continue;
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = t(m.name_key);
+      templateSelect.append(opt);
+    }
+    if (prev && Array.from(templateSelect.options).some((o) => o.value === prev)) {
+      templateSelect.value = prev;
+    }
+  };
+  i18nUpdaters.push(renderTemplateOptions);
+
+  presetsSection.append(presetsTitle, presetRow, templateRow);
   body.append(presetsSection);
 
   // 2. Geometry & curvature.
@@ -577,14 +615,24 @@ export function mountSandboxWindow(
     }
     refreshWysiwyg();
   };
-  sigSelect.addEventListener("change", syncOk0Visibility);
-  ok0Input.addEventListener("input", refreshWysiwyg);
+  sigSelect.addEventListener("change", () => {
+    formDirtySinceApply = true;
+    syncOk0Visibility();
+  });
+  ok0Input.addEventListener("input", () => {
+    formDirtySinceApply = true;
+    refreshWysiwyg();
+  });
   modeSelect.addEventListener("change", () => {
+    formDirtySinceApply = true;
     syncPrimaryLabel();
     refreshWysiwyg();
   });
   for (const inp of [exprInput, dlInput, daInput, tlInput, vcInput, exInput, eyInput, ezInput, etInput]) {
-    inp.addEventListener("input", refreshWysiwyg);
+    inp.addEventListener("input", () => {
+      formDirtySinceApply = true;
+      refreshWysiwyg();
+    });
   }
 
   const renderParamsEditor = (): void => {
@@ -784,6 +832,7 @@ export function mountSandboxWindow(
   const tryApply = (json: string): void => {
     try {
       callbacks.onApplyConfigJson(currentTargetSlot(), json);
+      formDirtySinceApply = false;
       errorEl.hidden = true;
       errorEl.textContent = "";
     } catch (err) {
@@ -792,7 +841,28 @@ export function mountSandboxWindow(
     }
   };
 
-  // Wire the top preset buttons now that `loadConfigIntoForm` and `tryApply` are ready.
+  // Wire the top preset buttons & main-model template loader now that helpers are ready.
+  templateLoadBtn.addEventListener("click", () => {
+    const modelId = templateSelect.value;
+    if (!modelId || !callbacks.onLoadTemplateModel) return;
+    try {
+      const rawJson = callbacks.onLoadTemplateModel(modelId);
+      if (!rawJson) return;
+      const parsed = JSON.parse(rawJson) as CustomModelConfigDto;
+      parsed.id = "sandbox_custom";
+      parsed.name_key = "model.sandbox.name";
+      parsed.description_key = "model.sandbox.description";
+      loadConfigIntoForm(parsed);
+      formDirtySinceApply = true;
+      jsonArea.value = JSON.stringify(parsed, null, 2);
+      errorEl.hidden = true;
+      errorEl.textContent = "";
+    } catch (err) {
+      errorEl.textContent = t("error.config.parse", { detail: String(err) });
+      errorEl.hidden = false;
+    }
+  });
+
   for (const preset of SANDBOX_PRESETS) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -800,6 +870,7 @@ export function mountSandboxWindow(
     bindText(btn, preset.labelKey);
     btn.addEventListener("click", () => {
       loadConfigIntoForm(preset.config);
+      jsonArea.value = JSON.stringify(preset.config, null, 2);
       tryApply(JSON.stringify(preset.config));
     });
     presetRow.append(btn);
@@ -816,6 +887,13 @@ export function mountSandboxWindow(
   jsonArea.rows = 6;
   jsonArea.dataset.testid = "sandbox-json";
 
+  const resolveExportJson = (): string => {
+    if (formDirtySinceApply) {
+      return JSON.stringify(buildConfig(), null, 2);
+    }
+    return callbacks.onRequestExportJson(currentTargetSlot()) ?? JSON.stringify(buildConfig(), null, 2);
+  };
+
   const jsonActions = document.createElement("div");
   jsonActions.className = "sandbox-btn-row";
   const exportBtn = document.createElement("button");
@@ -823,8 +901,7 @@ export function mountSandboxWindow(
   exportBtn.className = "header-btn sandbox-mini-btn";
   bindText(exportBtn, "ui.sandbox.json.export");
   exportBtn.addEventListener("click", () => {
-    jsonArea.value =
-      callbacks.onRequestExportJson(currentTargetSlot()) ?? JSON.stringify(buildConfig(), null, 2);
+    jsonArea.value = resolveExportJson();
   });
 
   const importBtn = document.createElement("button");
@@ -842,13 +919,8 @@ export function mountSandboxWindow(
     }
   });
 
-  const downloadBtn = document.createElement("button");
-  downloadBtn.type = "button";
-  downloadBtn.className = "header-btn sandbox-mini-btn";
-  bindText(downloadBtn, "ui.sandbox.json.download");
-  downloadBtn.addEventListener("click", () => {
-    const content =
-      callbacks.onRequestExportJson(currentTargetSlot()) ?? JSON.stringify(buildConfig(), null, 2);
+  const triggerJsonDownload = (): void => {
+    const content = resolveExportJson();
     jsonArea.value = content;
     const blob = new Blob([content], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -857,7 +929,13 @@ export function mountSandboxWindow(
     a.download = "sandbox_model.json";
     a.click();
     URL.revokeObjectURL(url);
-  });
+  };
+
+  const downloadBtn = document.createElement("button");
+  downloadBtn.type = "button";
+  downloadBtn.className = "header-btn sandbox-mini-btn";
+  bindText(downloadBtn, "ui.sandbox.json.download");
+  downloadBtn.addEventListener("click", triggerJsonDownload);
 
   jsonActions.append(exportBtn, importBtn, downloadBtn);
   jsonDetails.append(jsonSummary, jsonArea, jsonActions);
@@ -873,7 +951,13 @@ export function mountSandboxWindow(
   applyBtn.addEventListener("click", () => {
     tryApply(JSON.stringify(buildConfig()));
   });
-  applyRow.append(targetSlotSelect, applyBtn);
+  const quickExportBtn = document.createElement("button");
+  quickExportBtn.type = "button";
+  quickExportBtn.className = "header-btn sandbox-mini-btn";
+  quickExportBtn.dataset.testid = "sandbox-export-btn";
+  bindText(quickExportBtn, "ui.sandbox.export_file");
+  quickExportBtn.addEventListener("click", triggerJsonDownload);
+  applyRow.append(targetSlotSelect, applyBtn, quickExportBtn);
 
   body.append(errorEl, applyRow);
   container.append(titleBar, body);
@@ -884,6 +968,10 @@ export function mountSandboxWindow(
         fn();
       }
       renderParamsEditor();
+    },
+    setTemplateModels: (models: ModelOptionDto[]) => {
+      templateModels = models;
+      renderTemplateOptions();
     },
   };
 }

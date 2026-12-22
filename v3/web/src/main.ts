@@ -131,6 +131,8 @@ interface WasmSessionHandle {
   set_sandbox_config_json(slot: string, configJson: string): void;
   get_sandbox_config_json(): string | null | undefined;
   get_sandbox_config_json_for(slot: string): string | undefined;
+  export_model_template_json(modelId: string): string;
+  get_slot_equation_config_json(slot: string): string;
   object_count(): number;
   compute_positions_f32(slot: string): Float32Array;
   compute_positions_projected_f32(slot: string, projection: string): Float32Array;
@@ -1415,6 +1417,10 @@ export async function bootstrap(): Promise<void> {
           if (!session) return null;
           return session.get_sandbox_config_json_for(slot) ?? null;
         },
+        onLoadTemplateModel: (modelId: string) => {
+          if (!session) return null;
+          return session.export_model_template_json(modelId);
+        },
       },
     );
 
@@ -1704,6 +1710,7 @@ export async function bootstrap(): Promise<void> {
             // Keep spec default if parameter cannot be read.
           }
           return {
+            id: spec.id,
             symbol: spec.symbol,
             label: t(spec.label),
             value,
@@ -1721,7 +1728,8 @@ export async function bootstrap(): Promise<void> {
         }
         let sandboxConfig: SandboxFormulaSnapshot | null = null;
         try {
-          const rawJson = session.get_sandbox_config_json_for(slot);
+          const rawJson =
+            session.get_slot_equation_config_json(slot) || session.get_sandbox_config_json_for(slot);
           if (rawJson) {
             sandboxConfig = JSON.parse(rawJson) as SandboxFormulaSnapshot;
           }
@@ -2000,10 +2008,16 @@ export async function bootstrap(): Promise<void> {
       });
     }
 
+    const initialModels = session.list_models?.() ?? session.list_model_ids();
     ui.setAvailableModels(
-      session.list_models?.() ?? session.list_model_ids(),
+      initialModels,
       session.get_slot_model_id("A"),
       session.get_slot_model_id("B"),
+    );
+    sandboxController?.setTemplateModels(
+      Array.isArray(initialModels) && initialModels.every((m) => typeof m !== "string")
+        ? initialModels
+        : [],
     );
     syncSlotParameters("A");
     syncSlotParameters("B");

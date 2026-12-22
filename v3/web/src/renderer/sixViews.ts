@@ -19,6 +19,7 @@ import {
 } from "./colormap.js";
 import {
   DEFAULT_DISPLAY_PALETTE,
+  OOB_WARNING_HEX,
   computeCrossfadeAlphas,
   hexToRgb01,
   type DisplayPalette,
@@ -70,6 +71,8 @@ const RULER_CLICK_DRAG_TOLERANCE_PX = 5;
 const RULER_RING_RADIUS_PX = 5;
 const EARTH_MARKER_COLOR = "#4de6a8";
 const LOCALIZE_ZOOM_COLOR = "#38bdf8";
+const OOB_POINT_ALPHA = 0.94;
+const OOB_HORIZON_ALPHA = 0.42;
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
@@ -343,6 +346,10 @@ export class SixViewsGridRenderer {
 
   private isoVisible = false;
   private selectionMask: Uint8Array | null = null;
+  private oobMaskA: Uint8Array | null = null;
+  private oobMaskB: Uint8Array | null = null;
+  private oobRadiusA = 0;
+  private oobRadiusB = 0;
   private isolateSelection = false;
   private selectMode = false;
   private rulerMode = false;
@@ -786,18 +793,49 @@ export class SixViewsGridRenderer {
             if (px < -2 || px > cellW + 2 || py < -2 || py > cellH + 2) continue;
             let fill = solidColor;
             if (scalarReady) {
-              const tVal = normalizeScalarToT(scalars[i], bounds);
-              if (tVal === null) {
-                fill = missingHex;
+              const oob = (!useB ? this.oobMaskA : this.oobMaskB);
+              if (oob && oob[i] === 1) {
+                fill = OOB_WARNING_HEX;
               } else {
-                const bin = Math.max(0, Math.min(255, Math.round(tVal * 255))) * 4;
-                fill = rgbBytesToHex(this.lutRgba[bin], this.lutRgba[bin + 1], this.lutRgba[bin + 2]);
+                const tVal = normalizeScalarToT(scalars[i], bounds);
+                if (tVal === null) {
+                  fill = missingHex;
+                } else {
+                  const bin = Math.max(0, Math.min(255, Math.round(tVal * 255))) * 4;
+                  fill = rgbBytesToHex(this.lutRgba[bin], this.lutRgba[bin + 1], this.lutRgba[bin + 2]);
+                }
+              }
+            } else {
+              const oob = !useB ? this.oobMaskA : this.oobMaskB;
+              if (oob && oob[i] === 1) {
+                fill = OOB_WARNING_HEX;
               }
             }
             out.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${rStr}" fill="${fill}"/>`);
           }
           out.push(`</g>`);
         };
+
+        const appendHorizonSvg = (radius: number, hasOob: boolean, slotAlpha: number): void => {
+          if (!hasOob || radius <= 0 || slotAlpha <= MIN_VISIBLE_ALPHA) return;
+          const op = (OOB_HORIZON_ALPHA * slotAlpha).toFixed(2);
+          if (v >= 3) {
+            const rx = radius * scX;
+            const ry = radius * scY;
+            out.push(
+              `<ellipse cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" fill="none" stroke="${OOB_WARNING_HEX}" stroke-opacity="${op}" stroke-width="1" stroke-dasharray="4 3"/>`,
+            );
+          } else {
+            const xL = cx - radius * scX;
+            const xR = cx + radius * scX;
+            out.push(
+              `<line x1="${xL.toFixed(1)}" y1="0" x2="${xL.toFixed(1)}" y2="${cellH}" stroke="${OOB_WARNING_HEX}" stroke-opacity="${op}" stroke-width="1" stroke-dasharray="4 3"/>`,
+              `<line x1="${xR.toFixed(1)}" y1="0" x2="${xR.toFixed(1)}" y2="${cellH}" stroke="${OOB_WARNING_HEX}" stroke-opacity="${op}" stroke-width="1" stroke-dasharray="4 3"/>`,
+            );
+          }
+        };
+        appendHorizonSvg(this.oobRadiusA, this.oobMaskA !== null && this.oobMaskA.length >= pointsPerView, alphaA);
+        appendHorizonSvg(this.oobRadiusB, this.oobMaskB !== null && this.oobMaskB.length >= pointsPerView, alphaB);
 
         if (!isolated) {
           plotSlot(false, modelACol, baseAlpha * alphaA, this.scalarsA, this.boundsA, false, rPt);
@@ -1052,6 +1090,20 @@ export class SixViewsGridRenderer {
       return;
     }
     this.selectionMask = mask;
+    this.sceneDirty = true;
+    this.render();
+  }
+
+  setOutOfDomainMasks(
+    maskA: Uint8Array | null,
+    maskB: Uint8Array | null,
+    boundaryRadiusA: number,
+    boundaryRadiusB: number,
+  ): void {
+    this.oobMaskA = maskA && maskA.length > 0 ? maskA : null;
+    this.oobMaskB = maskB && maskB.length > 0 ? maskB : null;
+    this.oobRadiusA = Number.isFinite(boundaryRadiusA) ? boundaryRadiusA : 0;
+    this.oobRadiusB = Number.isFinite(boundaryRadiusB) ? boundaryRadiusB : 0;
     this.sceneDirty = true;
     this.render();
   }
@@ -1461,6 +1513,8 @@ export class SixViewsGridRenderer {
           const scalarCtxA = buildScalarCtx(this.scalarsA, this.boundsA, effAlphaA);
           const scalarCtxB = buildScalarCtx(this.scalarsB, this.boundsB, effAlphaB);
           const activeMask = isolated ? mask : null;
+          const oobA = this.oobMaskA && this.oobMaskA.length >= pointsPerView ? this.oobMaskA : null;
+          const oobB = this.oobMaskB && this.oobMaskB.length >= pointsPerView ? this.oobMaskB : null;
           const sampleStride =
             !isolated && this.displayCap > 0 && pointsPerView > this.displayCap
               ? Math.ceil(pointsPerView / this.displayCap)
@@ -1489,6 +1543,7 @@ export class SixViewsGridRenderer {
               additive,
               scalarCtxA,
               sampleStride,
+              oobA,
             );
           }
           if (alphaB > MIN_VISIBLE_ALPHA && pointsPerView > 0) {
@@ -1514,7 +1569,49 @@ export class SixViewsGridRenderer {
               additive,
               scalarCtxB,
               sampleStride,
+              oobB,
             );
+          }
+
+          if (!isolated) {
+            const drawOobPoints = (
+              buf: Float32Array,
+              oob: Uint8Array | null,
+              slotAlpha: number,
+            ): void => {
+              if (!oob || slotAlpha <= MIN_VISIBLE_ALPHA || pointsPerView <= 0) return;
+              const effAlpha = OOB_POINT_ALPHA * slotAlpha;
+              const oobColor = compositeOverOpaqueU32(
+                ...hexToRgbBytes(OOB_WARNING_HEX),
+                effAlpha,
+                bgR,
+                bgG,
+                bgB,
+              );
+              const oobRgba = blendA ? blendColorParts(OOB_WARNING_HEX, effAlpha) : null;
+              this.rasterizePoints(
+                pix,
+                w,
+                h,
+                buf,
+                stride,
+                projBase,
+                dataOffsetX,
+                dataOffsetY,
+                pointsPerView,
+                oob,
+                cx,
+                cy,
+                yCenter,
+                scaleX,
+                scaleY,
+                pointPx + 1,
+                oobColor,
+                oobRgba,
+              );
+            };
+            drawOobPoints(bufA, oobA, alphaA);
+            drawOobPoints(bufB, oobB, alphaB);
           }
 
           if (!isolated && hasMask && mask) {
@@ -1578,6 +1675,9 @@ export class SixViewsGridRenderer {
 
       // Draw lightweight vector overlays (geodesic ruler, Earth marker, zoom localizer, rubber-band).
       const tf = this.viewTransforms[v];
+      if (tf && !this.isolateSelection) {
+        this.drawHorizonOverlay(ctx, v, w, h, tf, alphaA, alphaB, dpr);
+      }
       if (tf && this.earthVisible) {
         this.drawEarthOverlay(ctx, v, alphaB > alphaA, tf, dpr);
       }
@@ -1631,6 +1731,7 @@ export class SixViewsGridRenderer {
     additive = false,
     scalarCtx?: ScalarRasterContext,
     sampleStride = 1,
+    excludeMask: Uint8Array | null = null,
   ): void {
     const blendMode = blendRgba !== null;
     const br = blendRgba ? blendRgba[0] : 0;
@@ -1684,6 +1785,7 @@ export class SixViewsGridRenderer {
     if (pointPx <= 1) {
       for (let i = 0; i < count; i += step) {
         if (mask && mask[i] !== 1) continue;
+        if (excludeMask && excludeMask[i] === 1) continue;
         const off = base + i * stride;
         const sx = (cx + buf[off + ax] * scaleX) | 0;
         const sy = (cy - (buf[off + ay] - yCenter) * scaleY) | 0;
@@ -1697,6 +1799,7 @@ export class SixViewsGridRenderer {
     const half = pointPx >> 1;
     for (let i = 0; i < count; i += step) {
       if (mask && mask[i] !== 1) continue;
+      if (excludeMask && excludeMask[i] === 1) continue;
       const off = base + i * stride;
       const sx0 = ((cx + buf[off + ax] * scaleX) | 0) - half;
       const sy0 = ((cy - (buf[off + ay] - yCenter) * scaleY) | 0) - half;
@@ -1753,6 +1856,49 @@ export class SixViewsGridRenderer {
       ctx.stroke();
     }
     ctx.restore();
+  }
+
+  private drawHorizonOverlay(
+    ctx: CanvasRenderingContext2D,
+    viewIdx: number,
+    _w: number,
+    h: number,
+    tf: ViewTransform,
+    alphaA: number,
+    alphaB: number,
+    dpr: number,
+  ): void {
+    const drawForSlot = (radius: number, mask: Uint8Array | null, slotAlpha: number): void => {
+      if (!mask || radius <= 0 || slotAlpha <= MIN_VISIBLE_ALPHA) return;
+      ctx.save();
+      ctx.strokeStyle = OOB_WARNING_HEX;
+      ctx.globalAlpha = OOB_HORIZON_ALPHA * slotAlpha;
+      ctx.lineWidth = Math.max(1, dpr);
+      ctx.setLineDash([4 * dpr, 3 * dpr]);
+      ctx.beginPath();
+      if (viewIdx >= 3) {
+        ctx.ellipse(
+          tf.cx,
+          tf.cy - (0 - tf.yCenter) * tf.scaleY,
+          radius * tf.scaleX,
+          radius * tf.scaleY,
+          0,
+          0,
+          Math.PI * 2,
+        );
+      } else {
+        const xL = tf.cx - radius * tf.scaleX;
+        const xR = tf.cx + radius * tf.scaleX;
+        ctx.moveTo(xL, 0);
+        ctx.lineTo(xL, h);
+        ctx.moveTo(xR, 0);
+        ctx.lineTo(xR, h);
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
+    drawForSlot(this.oobRadiusA, this.oobMaskA, alphaA);
+    drawForSlot(this.oobRadiusB, this.oobMaskB, alphaB);
   }
 
   private drawEarthOverlay(

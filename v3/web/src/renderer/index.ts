@@ -53,15 +53,26 @@ const COLOR_RULER: readonly [number, number, number] = [1.0, 0.82, 0.4];
 const EARTH_POINT_SIZE_PX = 9.0;
 const COLOR_EARTH_MARKER: readonly [number, number, number] = [0.3, 0.9, 0.66];
 const EARTH_MARKER_HEX = "#4de6a8";
+export const OOB_WARNING_HEX = "#ff3b5c";
+const COLOR_OOB_WARNING: readonly [number, number, number] = [1.0, 0.23, 0.36];
+const OOB_POINT_SIZE_BONUS_PX = 1.4;
+const OOB_POINT_ALPHA = 0.94;
+const OOB_HORIZON_ALPHA = 0.38;
+const HORIZON_SEGMENTS = 72;
 
-function extractSelectedPositions(src: Float32Array, mask: Uint8Array | null): Float32Array {
+function extractMaskedPositions(
+  src: Float32Array,
+  mask: Uint8Array | null,
+  excludeMask: Uint8Array | null = null,
+): Float32Array {
   if (!mask || src.length < POSITION_STRIDE) {
     return new Float32Array(0);
   }
   const count = Math.min(mask.length, Math.floor(src.length / POSITION_STRIDE));
+  const hasExcl = excludeMask !== null && excludeMask.length >= count;
   let selectedCount = 0;
   for (let i = 0; i < count; i += 1) {
-    if (mask[i] === 1) {
+    if (mask[i] === 1 && (!hasExcl || excludeMask[i] !== 1)) {
       selectedCount += 1;
     }
   }
@@ -71,7 +82,7 @@ function extractSelectedPositions(src: Float32Array, mask: Uint8Array | null): F
   const out = new Float32Array(selectedCount * POSITION_STRIDE);
   let writeIdx = 0;
   for (let i = 0; i < count; i += 1) {
-    if (mask[i] !== 1) {
+    if (mask[i] !== 1 || (hasExcl && excludeMask[i] === 1)) {
       continue;
     }
     const readIdx = i * POSITION_STRIDE;
@@ -81,6 +92,32 @@ function extractSelectedPositions(src: Float32Array, mask: Uint8Array | null): F
     writeIdx += POSITION_STRIDE;
   }
   return out;
+}
+
+function buildHorizonSphereVertices(radius: number): Float32Array {
+  if (!Number.isFinite(radius) || radius <= 0) {
+    return new Float32Array(0);
+  }
+  const out: number[] = [];
+  const stepAngle = (Math.PI * 2) / HORIZON_SEGMENTS;
+  for (let plane = 0; plane < 3; plane += 1) {
+    for (let k = 0; k < HORIZON_SEGMENTS; k += 2) {
+      const a0 = k * stepAngle;
+      const a1 = (k + 1) * stepAngle;
+      const c0 = radius * Math.cos(a0);
+      const s0 = radius * Math.sin(a0);
+      const c1 = radius * Math.cos(a1);
+      const s1 = radius * Math.sin(a1);
+      if (plane === 0) {
+        out.push(c0, s0, 0, c1, s1, 0);
+      } else if (plane === 1) {
+        out.push(c0, 0, s0, c1, 0, s1);
+      } else {
+        out.push(0, c0, s0, 0, c1, s1);
+      }
+    }
+  }
+  return new Float32Array(out);
 }
 
 function extractSelectedScalars(src: Float32Array, mask: Uint8Array | null): Float32Array {
@@ -217,6 +254,12 @@ export interface CosmographyRenderer {
   setIsotropicPositions(positions: Float32Array): void;
   setIsotropicVisible(visible: boolean): void;
   setSelectionMask(mask: Uint8Array | null): void;
+  setOutOfDomainMasks?(
+    maskA: Uint8Array | null,
+    maskB: Uint8Array | null,
+    boundaryRadiusA: number,
+    boundaryRadiusB: number,
+  ): void;
   setIsolateSelection(isolated: boolean): void;
   setRulerMode(enabled: boolean): void;
   setRulerIndices(indexA: number | null, indexB: number | null): void;
@@ -467,6 +510,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private bufIso: WebGLBuffer | null = null;
   private bufSelA: WebGLBuffer | null = null;
   private bufSelB: WebGLBuffer | null = null;
+  private bufOobA: WebGLBuffer | null = null;
+  private bufOobB: WebGLBuffer | null = null;
+  private bufHorizonA: WebGLBuffer | null = null;
+  private bufHorizonB: WebGLBuffer | null = null;
   private bufRulerA: WebGLBuffer | null = null;
   private bufRulerB: WebGLBuffer | null = null;
   private bufEarth: WebGLBuffer | null = null;
@@ -475,6 +522,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private vaoIso: WebGLVertexArrayObject | null = null;
   private vaoSelA: WebGLVertexArrayObject | null = null;
   private vaoSelB: WebGLVertexArrayObject | null = null;
+  private vaoOobA: WebGLVertexArrayObject | null = null;
+  private vaoOobB: WebGLVertexArrayObject | null = null;
+  private vaoHorizonA: WebGLVertexArrayObject | null = null;
+  private vaoHorizonB: WebGLVertexArrayObject | null = null;
   private vaoRulerA: WebGLVertexArrayObject | null = null;
   private vaoRulerB: WebGLVertexArrayObject | null = null;
   private vaoEarth: WebGLVertexArrayObject | null = null;
@@ -514,6 +565,14 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private posIso: Float32Array = new Float32Array(0);
   private posSelA: Float32Array = new Float32Array(0);
   private posSelB: Float32Array = new Float32Array(0);
+  private posOobA: Float32Array = new Float32Array(0);
+  private posOobB: Float32Array = new Float32Array(0);
+  private horizonA: Float32Array = new Float32Array(0);
+  private horizonB: Float32Array = new Float32Array(0);
+  private oobMaskA: Uint8Array | null = null;
+  private oobMaskB: Uint8Array | null = null;
+  private oobRadiusA = 0;
+  private oobRadiusB = 0;
   private posRulerA: Float32Array = new Float32Array(0);
   private posRulerB: Float32Array = new Float32Array(0);
   private selectionMask: Uint8Array | null = null;
@@ -787,6 +846,18 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.vaoSelB = selB.vao;
     this.bufSelB = selB.buf;
     this.bufScalarSelB = selB.scalarBuf;
+    const oobA = createPointVao(false);
+    this.vaoOobA = oobA.vao;
+    this.bufOobA = oobA.buf;
+    const oobB = createPointVao(false);
+    this.vaoOobB = oobB.vao;
+    this.bufOobB = oobB.buf;
+    const horA = createPointVao(false);
+    this.vaoHorizonA = horA.vao;
+    this.bufHorizonA = horA.buf;
+    const horB = createPointVao(false);
+    this.vaoHorizonB = horB.vao;
+    this.bufHorizonB = horB.buf;
     const rulerA = createPointVao(false);
     this.vaoRulerA = rulerA.vao;
     this.bufRulerA = rulerA.buf;
@@ -820,6 +891,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.uploadBuffer(this.bufScalarB, this.renderScalarsB);
     this.uploadBuffer(this.bufIso, this.posIso);
     this.rebuildSelectionBuffers();
+    this.rebuildOutOfDomainBuffers();
     this.rebuildRulerBuffers();
     this.render();
   }
@@ -869,8 +941,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   }
 
   private rebuildSelectionBuffers(): void {
-    this.posSelA = extractSelectedPositions(this.posA, this.selectionMask);
-    this.posSelB = extractSelectedPositions(this.posB, this.selectionMask);
+    this.posSelA = extractMaskedPositions(this.posA, this.selectionMask);
+    this.posSelB = extractMaskedPositions(this.posB, this.selectionMask);
     this.scalarSelA = extractSelectedScalars(this.scalarsA, this.selectionMask);
     this.scalarSelB = extractSelectedScalars(this.scalarsB, this.selectionMask);
     this.uploadBuffer(this.bufSelA, this.posSelA);
@@ -879,20 +951,58 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.uploadBuffer(this.bufScalarSelB, this.scalarSelB);
   }
 
+  private rebuildOutOfDomainBuffers(): void {
+    this.posOobA = extractMaskedPositions(this.posA, this.oobMaskA);
+    this.posOobB = extractMaskedPositions(this.posB, this.oobMaskB);
+    this.horizonA =
+      this.posOobA.length >= POSITION_STRIDE && this.oobRadiusA > 0
+        ? buildHorizonSphereVertices(this.oobRadiusA)
+        : new Float32Array(0);
+    this.horizonB =
+      this.posOobB.length >= POSITION_STRIDE && this.oobRadiusB > 0
+        ? buildHorizonSphereVertices(this.oobRadiusB)
+        : new Float32Array(0);
+    this.uploadBuffer(this.bufOobA, this.posOobA);
+    this.uploadBuffer(this.bufOobB, this.posOobB);
+    this.uploadBuffer(this.bufHorizonA, this.horizonA);
+    this.uploadBuffer(this.bufHorizonB, this.horizonB);
+  }
+
   private syncDisplaySlot(slot: "A" | "B"): void {
     const pos = slot === "A" ? this.posA : this.posB;
     const scalars = slot === "A" ? this.scalarsA : this.scalarsB;
+    const oobMask = slot === "A" ? this.oobMaskA : this.oobMaskB;
     const count = Math.floor(pos.length / POSITION_STRIDE);
     const hasScalars = scalars.length >= count;
+    const hasOob = oobMask !== null && oobMask.length >= count;
+    let validCount = count;
+    if (hasOob && oobMask) {
+      validCount = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (oobMask[i] !== 1) validCount += 1;
+      }
+    }
+    const step =
+      this.displayCap > 0 && validCount > this.displayCap
+        ? Math.ceil(validCount / this.displayCap)
+        : 1;
     let outPos = pos;
     let outScalars = scalars;
-    if (this.displayCap > 0 && count > this.displayCap) {
-      const step = Math.ceil(count / this.displayCap);
-      const outCount = Math.ceil(count / step);
-      outPos = new Float32Array(outCount * POSITION_STRIDE);
-      outScalars = hasScalars ? new Float32Array(outCount) : new Float32Array(0);
+    if (hasOob || step > 1) {
+      const capEstimate = Math.ceil(validCount / step);
+      outPos = new Float32Array(capEstimate * POSITION_STRIDE);
+      outScalars = hasScalars ? new Float32Array(capEstimate) : new Float32Array(0);
       let w = 0;
-      for (let i = 0; i < count; i += step) {
+      let validSeen = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (hasOob && oobMask && oobMask[i] === 1) {
+          continue;
+        }
+        if (step > 1 && validSeen % step !== 0) {
+          validSeen += 1;
+          continue;
+        }
+        validSeen += 1;
         const rp = i * POSITION_STRIDE;
         const wp = w * POSITION_STRIDE;
         outPos[wp] = pos[rp];
@@ -902,6 +1012,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
           outScalars[w] = scalars[i];
         }
         w += 1;
+      }
+      if (w !== capEstimate) {
+        outPos = outPos.subarray(0, w * POSITION_STRIDE);
+        if (hasScalars) {
+          outScalars = outScalars.subarray(0, w);
+        }
       }
     }
     if (slot === "A") {
@@ -972,6 +1088,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.syncDisplaySlot("B");
     }
     this.rebuildSelectionBuffers();
+    this.rebuildOutOfDomainBuffers();
     this.rebuildRulerBuffers();
     this.render();
   }
@@ -980,6 +1097,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.posB = positions;
     this.syncDisplaySlot("B");
     this.rebuildSelectionBuffers();
+    this.rebuildOutOfDomainBuffers();
     this.rebuildRulerBuffers();
     this.render();
   }
@@ -993,6 +1111,22 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   setSelectionMask(mask: Uint8Array | null): void {
     this.selectionMask = mask;
     this.rebuildSelectionBuffers();
+    this.render();
+  }
+
+  setOutOfDomainMasks(
+    maskA: Uint8Array | null,
+    maskB: Uint8Array | null,
+    boundaryRadiusA: number,
+    boundaryRadiusB: number,
+  ): void {
+    this.oobMaskA = maskA && maskA.length > 0 ? maskA : null;
+    this.oobMaskB = maskB && maskB.length > 0 ? maskB : null;
+    this.oobRadiusA = Number.isFinite(boundaryRadiusA) ? boundaryRadiusA : 0;
+    this.oobRadiusB = Number.isFinite(boundaryRadiusB) ? boundaryRadiusB : 0;
+    this.syncDisplaySlot("A");
+    this.syncDisplaySlot("B");
+    this.rebuildOutOfDomainBuffers();
     this.render();
   }
 
@@ -1271,6 +1405,46 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       gl.depthMask(true);
     }
 
+    const drawOutOfDomain = (
+      horVao: WebGLVertexArrayObject | null,
+      horVerts: Float32Array,
+      ptsVao: WebGLVertexArrayObject | null,
+      pts: Float32Array,
+      slotAlpha: number,
+    ): void => {
+      if (slotAlpha <= MIN_VISIBLE_ALPHA) return;
+      const ptsCount = Math.floor(pts.length / POSITION_STRIDE);
+      if (ptsCount <= 0 || !ptsVao) return;
+      const horCount = Math.floor(horVerts.length / POSITION_STRIDE);
+      gl.uniform1i(this.uUseScalarMap, 0);
+      if (horCount >= 2 && horVao) {
+        gl.uniform4f(
+          this.uColor,
+          COLOR_OOB_WARNING[0],
+          COLOR_OOB_WARNING[1],
+          COLOR_OOB_WARNING[2],
+          OOB_HORIZON_ALPHA * slotAlpha,
+        );
+        gl.bindVertexArray(horVao);
+        gl.drawArrays(gl.LINES, 0, horCount);
+      }
+      gl.uniform1f(this.uPointSize, pointPx + OOB_POINT_SIZE_BONUS_PX * this.currentDpr);
+      gl.uniform4f(
+        this.uColor,
+        COLOR_OOB_WARNING[0],
+        COLOR_OOB_WARNING[1],
+        COLOR_OOB_WARNING[2],
+        OOB_POINT_ALPHA * slotAlpha,
+      );
+      gl.bindVertexArray(ptsVao);
+      gl.drawArrays(gl.POINTS, 0, ptsCount);
+      gl.uniform1f(this.uPointSize, pointPx);
+    };
+    if (!isolated) {
+      drawOutOfDomain(this.vaoHorizonA, this.horizonA, this.vaoOobA, this.posOobA, alphaA);
+      drawOutOfDomain(this.vaoHorizonB, this.horizonB, this.vaoOobB, this.posOobB, alphaB);
+    }
+
     const drawSelected = (
       vao: WebGLVertexArrayObject | null,
       pos: Float32Array,
@@ -1468,6 +1642,32 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     }
     ctx.globalCompositeOperation = "source-over";
     if (!isolated) {
+      const draw2dOob = (hor: Float32Array, pts: Float32Array, slotAlpha: number): void => {
+        if (slotAlpha <= MIN_VISIBLE_ALPHA || pts.length < POSITION_STRIDE) return;
+        const nHor = Math.floor(hor.length / POSITION_STRIDE);
+        if (nHor >= 2) {
+          ctx.save();
+          ctx.strokeStyle = OOB_WARNING_HEX;
+          ctx.globalAlpha = OOB_HORIZON_ALPHA * slotAlpha;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          for (let i = 0; i + 1 < nHor; i += 2) {
+            const b0 = i * POSITION_STRIDE;
+            const b1 = (i + 1) * POSITION_STRIDE;
+            const x0 = cx + ((hor[b0] - this.targetX) * rx + (hor[b0 + 1] - this.targetY) * ry + (hor[b0 + 2] - this.targetZ) * rz) * scale;
+            const y0 = cy - ((hor[b0] - this.targetX) * ux + (hor[b0 + 1] - this.targetY) * uy + (hor[b0 + 2] - this.targetZ) * uz) * scale;
+            const x1 = cx + ((hor[b1] - this.targetX) * rx + (hor[b1 + 1] - this.targetY) * ry + (hor[b1 + 2] - this.targetZ) * rz) * scale;
+            const y1 = cy - ((hor[b1] - this.targetX) * ux + (hor[b1 + 1] - this.targetY) * uy + (hor[b1 + 2] - this.targetZ) * uz) * scale;
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+        plot(pts, COLOR_OOB_WARNING, OOB_POINT_ALPHA * slotAlpha, pointPx + 1);
+      };
+      draw2dOob(this.horizonA, this.posOobA, alphaA);
+      draw2dOob(this.horizonB, this.posOobB, alphaB);
       if (alphaA > MIN_VISIBLE_ALPHA) {
         plot(this.posSelA, this.colorHypercube, SELECTION_POINT_ALPHA, pointPx + 1);
       }
@@ -1760,6 +1960,31 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       if (!isolated) {
         plotCloud(this.posA, this.colorA, baseAlpha * pAlphaA, this.scalarsA, this.boundsA, radius);
         plotCloud(this.posB, this.colorB, baseAlpha * pAlphaB, this.scalarsB, this.boundsB, radius);
+        const oobR = (Number(radius) + 0.5).toFixed(2);
+        const drawSvgOob = (hor: Float32Array, pts: Float32Array, slotAlpha: number): void => {
+          if (slotAlpha <= MIN_VISIBLE_ALPHA || pts.length < POSITION_STRIDE) return;
+          const nHor = Math.floor(hor.length / POSITION_STRIDE);
+          if (nHor >= 2) {
+            const segs: string[] = [];
+            for (let i = 0; i + 1 < nHor; i += 2) {
+              const b0 = i * POSITION_STRIDE;
+              const b1 = (i + 1) * POSITION_STRIDE;
+              const p0 = projectPt(hor[b0], hor[b0 + 1], hor[b0 + 2]);
+              const p1 = projectPt(hor[b1], hor[b1 + 1], hor[b1 + 2]);
+              if (p0 && p1) {
+                segs.push(`M${p0[0].toFixed(1)},${p0[1].toFixed(1)}L${p1[0].toFixed(1)},${p1[1].toFixed(1)}`);
+              }
+            }
+            if (segs.length > 0) {
+              out.push(
+                `<path d="${segs.join("")}" fill="none" stroke="${OOB_WARNING_HEX}" stroke-opacity="${(OOB_HORIZON_ALPHA * slotAlpha).toFixed(2)}" stroke-width="1"/>`,
+              );
+            }
+          }
+          plotCloud(pts, COLOR_OOB_WARNING, OOB_POINT_ALPHA * slotAlpha, null, this.boundsA, oobR);
+        };
+        drawSvgOob(this.horizonA, this.posOobA, pAlphaA);
+        drawSvgOob(this.horizonB, this.posOobB, pAlphaB);
       }
       const hiR = (Number(radius) + 0.6).toFixed(2);
       plotCloud(
@@ -1872,6 +2097,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteBuffer(this.bufIso);
       this.gl.deleteBuffer(this.bufSelA);
       this.gl.deleteBuffer(this.bufSelB);
+      this.gl.deleteBuffer(this.bufOobA);
+      this.gl.deleteBuffer(this.bufOobB);
+      this.gl.deleteBuffer(this.bufHorizonA);
+      this.gl.deleteBuffer(this.bufHorizonB);
       this.gl.deleteBuffer(this.bufScalarA);
       this.gl.deleteBuffer(this.bufScalarB);
       this.gl.deleteBuffer(this.bufScalarSelA);
@@ -1885,6 +2114,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteVertexArray(this.vaoIso);
       this.gl.deleteVertexArray(this.vaoSelA);
       this.gl.deleteVertexArray(this.vaoSelB);
+      this.gl.deleteVertexArray(this.vaoOobA);
+      this.gl.deleteVertexArray(this.vaoOobB);
+      this.gl.deleteVertexArray(this.vaoHorizonA);
+      this.gl.deleteVertexArray(this.vaoHorizonB);
       this.gl.deleteVertexArray(this.vaoRulerA);
       this.gl.deleteVertexArray(this.vaoRulerB);
       this.gl.deleteVertexArray(this.vaoEarth);

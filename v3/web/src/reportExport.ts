@@ -25,6 +25,7 @@ import type {
   SelectionSummaryDto,
   SlotDomainStatusDto,
 } from "./ui/index.js";
+import type { RadialHomogeneityReportDto } from "./ui/diagnosticsWindow.js";
 import type { OmegaPlaneParams } from "./ui/omegaPlane.js";
 
 export interface ReportMetadataDto {
@@ -108,6 +109,7 @@ export interface CompleteReportInput {
   rulerMeasurement: GeodesicMeasurementDto | null;
   abEnabled: boolean;
   comparison: ComparisonReportDto | null;
+  radialHomogeneity?: RadialHomogeneityReportDto | null;
   omegaParams: OmegaPlaneParams;
   slotA: ReportModelSlotData;
   slotB: ReportModelSlotData | null;
@@ -574,6 +576,24 @@ export function buildCompleteReportDocument(input: CompleteReportInput): HTMLEle
       t("ui.report.ab_comparison"),
       `${t("ui.ab.mean_diff", { value: fmtPct(input.comparison.mean_relative_distance_diff) })} · ${t("ui.ab.max_diff", { value: fmtPct(input.comparison.max_relative_distance_diff) })}`,
     );
+  }
+
+  if (input.radialHomogeneity && input.radialHomogeneity.v_vmax_mean_a !== null) {
+    const rh = input.radialHomogeneity;
+    const meanA = rh.v_vmax_mean_a;
+    if (meanA !== null) {
+      const base = t("ui.diagnostics.radial_summary", {
+        valid: rh.valid_count_a,
+        total: rh.total_count,
+        mean: meanA.toFixed(3),
+        sigma: (rh.v_vmax_sigma_a ?? 0).toFixed(3),
+        ks: (rh.ks_stat_a ?? 0).toFixed(3),
+        chi2: (rh.chi2_reduced_a ?? 0).toFixed(2),
+      });
+      const bSuffix =
+        input.abEnabled && rh.v_vmax_mean_b !== null ? ` · B: ${rh.v_vmax_mean_b.toFixed(3)}` : "";
+      addSummaryCard(t("ui.report.radial_homogeneity"), `${base}${bSuffix}`);
+    }
   }
 
   sec1.append(grid);

@@ -67,6 +67,7 @@ import {
   type Correlation2DReportDto,
   type CorrelationReportDto,
   type DiagnosticCurveKind,
+  type RadialHomogeneityReportDto,
   type RedshiftHistogramDto,
 } from "./ui/diagnosticsWindow.js";
 import { bringFloatingWindowToFront } from "./ui/floatingWindow.js";
@@ -191,6 +192,7 @@ interface WasmSessionHandle {
     sigmaVKmS?: number,
   ): Float32Array;
   compute_distance_curve(slot: string, zMax: number, samples: number): Curve2DDto;
+  compute_volume_distortion_curve(zMax: number, samples: number): Curve2DDto;
   compute_lookback_curve(slot: string, zMax: number, samples: number): Curve2DDto;
   compute_scale_factor_curve(slot: string, aMax: number, samples: number): Curve2DDto;
   compute_integrand_curve(slot: string, aMin: number, aMax: number, samples: number): Curve2DDto;
@@ -226,6 +228,11 @@ interface WasmSessionHandle {
     bins: number,
     includeB: boolean,
   ): RedshiftHistogramDto;
+  compute_radial_homogeneity(
+    mask: Uint8Array,
+    bins: number,
+    includeB: boolean,
+  ): RadialHomogeneityReportDto;
   compute_correlation_xi(
     mask: Uint8Array,
     bins: number,
@@ -1531,7 +1538,11 @@ export async function bootstrap(): Promise<void> {
           slot: ModelSlot,
           kind: Exclude<
             DiagnosticCurveKind,
-            "redshift_hist" | "correlation_xi" | "correlation_xi_2d"
+            | "redshift_hist"
+            | "radial_homogeneity"
+            | "volume_distortion"
+            | "correlation_xi"
+            | "correlation_xi_2d"
           >,
           zMax: number,
         ): Curve2DDto | null => {
@@ -1564,11 +1575,31 @@ export async function bootstrap(): Promise<void> {
             return null;
           }
         },
+        fetchVolumeDistortion: (zMax: number): Curve2DDto | null => {
+          if (!session) return null;
+          try {
+            return session.compute_volume_distortion_curve(zMax, DIAGNOSTIC_CURVE_SAMPLES);
+          } catch {
+            return null;
+          }
+        },
         fetchRedshiftHistogram: (bins: number, selectionOnly: boolean): RedshiftHistogramDto | null => {
           if (!session || session.object_count() === 0) return null;
           const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
           try {
             return session.compute_redshift_histogram(mask, bins, abEnabled);
+          } catch {
+            return null;
+          }
+        },
+        fetchRadialHomogeneity: (
+          bins: number,
+          selectionOnly: boolean,
+        ): RadialHomogeneityReportDto | null => {
+          if (!session || session.object_count() < 2) return null;
+          const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
+          try {
+            return session.compute_radial_homogeneity(mask, bins, abEnabled);
           } catch {
             return null;
           }
@@ -1866,11 +1897,14 @@ export async function bootstrap(): Promise<void> {
         "scale_factor",
         "integrand",
       ];
+      if (abEnabled) {
+        diagKinds.push("volume_distortion");
+      }
       if (session.object_count() > 0) {
         diagKinds.push("redshift_hist");
       }
       if (session.object_count() >= 2) {
-        diagKinds.push("correlation_xi", "correlation_xi_2d");
+        diagKinds.push("radial_homogeneity", "correlation_xi", "correlation_xi_2d");
       }
       const diagnosticsSvg = diagnosticsWindow.exportSuiteSvg(
         diagKinds,
@@ -1904,6 +1938,19 @@ export async function bootstrap(): Promise<void> {
         }
       }
 
+      let radialHomogeneity: RadialHomogeneityReportDto | null = null;
+      if (session.object_count() >= 2) {
+        try {
+          radialHomogeneity = session.compute_radial_homogeneity(
+            selectionLockedMask ?? new Uint8Array(0),
+            16,
+            abEnabled,
+          );
+        } catch {
+          radialHomogeneity = null;
+        }
+      }
+
       printCompleteReport({
         metadata,
         viewMode: activeViewMode,
@@ -1915,6 +1962,7 @@ export async function bootstrap(): Promise<void> {
         rulerMeasurement,
         abEnabled,
         comparison: comparisonReport,
+        radialHomogeneity,
         omegaParams: omegaPlaneParams,
         slotA: buildSlotData("A"),
         slotB: abEnabled ? buildSlotData("B") : null,

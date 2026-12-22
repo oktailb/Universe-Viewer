@@ -13,11 +13,9 @@ Ce document détaille uniquement le travail d'ingénierie à réaliser par ordre
 - [x] **Interface (`v3/web/src/ui/diagnosticsWindow.ts`)** : vue `correlation_xi_2d` rendue en carte thermique divergente symétrique (Canvas 2D + export SVG/PDF).
 - [x] **Extension pédagogique optionnelle (cône isotrope)** : paramètre `sigma_v_km_s` via `generate_isotropic_catalog_with_rsd` (composition Doppler relativiste) et champ UI `iso-sigmaVKmS` pour illustrer les *Fingers of God* sans altérer le catalogue réel.
 
-### 1.2 Distorsion de volume A/B & test radial $V/V_{\max}$ (`uv-core::diagnostics`, `uv-wasm`, `ui/`)
-- **Cœur (`diagnostics.rs`)** :
-  - Étendre `ComparisonReport` (ou ajouter `compute_volume_distortion_curve`) pour fournir le ratio différentiel $\frac{dV_B/dz}{dV_A/dz}$ sur $[0, z_{\max}]$.
-  - Ajouter `compute_radial_homogeneity` calculant $\langle V(z)/V(z_{\max}) \rangle$ (attendu $= 0.5$ pour un échantillon homogène complet en volume) et un test $\chi^2$ / KS normalisé par rapport aux effectifs attendus du modèle actif.
-- **Tests & validation** : tests unitaires analytiques sur univers plat uniforme ($\langle V/V_{\max} \rangle \approx 0.5$), vérification i18n dans `config_i18n.rs`, et mise à jour des exports PDF.
+### 1.2 Distorsion de volume A/B & test radial $V/V_{\max}$ (`uv-core::diagnostics`, `uv-wasm`, `ui/`) *(fait)*
+- [x] **Cœur (`diagnostics.rs`, `uv-wasm/src/lib.rs`)** : `compute_volume_distortion_curve` (ratio $(dV_B/dz)/(dV_A/dz)$ sur $[0, z_{\max}]$) et `compute_radial_homogeneity` ($\langle V/V_{\max} \rangle$, KS $D$, $\chi^2_\nu$ et bins uniformes $u \in [0, 1]$ tabulés pour gros catalogues).
+- [x] **Interface, PDF & tests** : vues `volume_distortion` et `radial_homogeneity` dans `DiagnosticsWindow`, synthèse dans le rapport PDF, traductions 4 langues et tests analytiques + E2E.
 
 ---
 

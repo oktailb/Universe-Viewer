@@ -263,6 +263,7 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.locator("#print-export-sheet figure > svg")).toHaveCount(3);
     await expect(page.locator("#print-export-sheet")).toContainText("299792.458");
     await expect(page.locator("#print-export-sheet")).toContainText("7236");
+    await expect(page.locator("#print-export-sheet")).toContainText("V/V_max");
     await expect(page.locator("#print-export-sheet .eq-block")).toHaveCount(2);
 
     // Sélectionne un modèle cosmologique ajouté (Janus) dans le sélecteur principal et vérifie ses équations dans le PDF.
@@ -290,10 +291,14 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("diagnostics-toggle").click();
     await expect(page.getByTestId("diagnostics-window")).toBeVisible();
     const kindSelect = page.getByTestId("diagnostics-kind-select");
-    for (const kind of ["distance", "lookback", "scale_factor", "integrand"]) {
+    for (const kind of ["distance", "lookback", "scale_factor", "integrand", "volume_distortion"]) {
       await kindSelect.selectOption(kind);
       await expect(page.getByTestId("diagnostics-status")).toHaveText("");
     }
+    await kindSelect.selectOption("radial_homogeneity");
+    await expect(page.getByTestId("diagnostics-bins")).toBeVisible();
+    await expect(page.getByTestId("diagnostics-selection-only")).toBeVisible();
+    await kindSelect.selectOption("distance");
     await expect(page.getByTestId("diagnostics-rmax")).toBeHidden();
     await expect(page.getByTestId("diagnostics-bins")).toBeHidden();
     await expect(page.getByTestId("diagnostics-selection-only")).toBeHidden();

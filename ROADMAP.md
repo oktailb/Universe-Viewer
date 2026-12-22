@@ -25,9 +25,7 @@ Axes scientifiques prioritaires pour l'exploitation quantitative de vrais relev�
   - Décomposer chaque séparation de paires $(\vec{x}_i, \vec{x}_j)$ selon la ligne de visée moyenne (composante radiale $r_\parallel$ et transverse $r_\perp$) via l'estimateur de Landy–Szalay.
   - Visualiser directement sur les données les signatures observationnelles réelles : allongement radial aux petites échelles (*Fingers of God*) et aplatissement Kaiser aux grandes échelles (sans altération artificielle des positions individuelles du catalogue).
   - Option pédagogique sur le *cône isotrope synthétique* : injection d'un champ de vitesses aléatoires $\sigma_v$ pour illustrer la déformation en $z_{\mathrm{obs}}$.
-- [ ] **Distorsion de volume A/B & test d'homogénéité radiale ($V/V_{\max}$)**
-  - Tracer et quantifier le rapport des volumes comobiles différentiels $\Delta V_B(z) / \Delta V_A(z)$ dans la comparaison A/B.
-  - Ajouter un test statistique radial ($V/V_{\max}$ moyen et statistique KS / $\chi^2$ normalisée) confrontant la distribution observée du catalogue (ou de la sélection hypercube) à la prédiction isotrope homogène du modèle actif.
+- [x] **Distorsion de volume A/B & test d'homogénéité radiale ($V/V_{\max}$)** *(fait — courbe différentielle $(dV_B/dz)/(dV_A/dz)$, statistique $V/V_{\max}$, KS $D$, $\chi^2_\nu$ et fiche PDF)*
 
 ---
 

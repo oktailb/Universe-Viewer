@@ -22,7 +22,9 @@ export type DiagnosticCurveKind =
   | "lookback"
   | "scale_factor"
   | "integrand"
+  | "volume_distortion"
   | "redshift_hist"
+  | "radial_homogeneity"
   | "correlation_xi"
   | "correlation_xi_2d";
 
@@ -85,16 +87,47 @@ export interface Correlation2DReportDto {
   max_abs_xi_a: number | null;
 }
 
+export interface RadialHomogeneityBinDto {
+  u_low: number;
+  u_high: number;
+  observed_fraction_a: number | null;
+  observed_fraction_b: number | null;
+  expected_fraction: number;
+}
+
+export interface RadialHomogeneityReportDto {
+  total_count: number;
+  valid_count_a: number;
+  v_vmax_mean_a: number | null;
+  v_vmax_sigma_a: number | null;
+  ks_stat_a: number | null;
+  chi2_reduced_a: number | null;
+  valid_count_b: number;
+  v_vmax_mean_b: number | null;
+  ks_stat_b: number | null;
+  chi2_reduced_b: number | null;
+  bins: RadialHomogeneityBinDto[];
+}
+
 export interface DiagnosticsCallbacks {
   fetchCurve(
     slot: "A" | "B",
     kind: Exclude<
       DiagnosticCurveKind,
-      "redshift_hist" | "correlation_xi" | "correlation_xi_2d"
+      | "redshift_hist"
+      | "radial_homogeneity"
+      | "volume_distortion"
+      | "correlation_xi"
+      | "correlation_xi_2d"
     >,
     zMax: number,
   ): Curve2DDto | null;
+  fetchVolumeDistortion(zMax: number): Curve2DDto | null;
   fetchRedshiftHistogram(bins: number, selectionOnly: boolean): RedshiftHistogramDto | null;
+  fetchRadialHomogeneity(
+    bins: number,
+    selectionOnly: boolean,
+  ): RadialHomogeneityReportDto | null;
   fetchCorrelationXi(
     bins: number,
     rMaxMpc: number,
@@ -114,6 +147,7 @@ interface DiagnosticPanelSnapshot {
   curveA?: Curve2DDto | null;
   curveB?: Curve2DDto | null;
   histogram?: RedshiftHistogramDto | null;
+  radial?: RadialHomogeneityReportDto | null;
   correlation?: CorrelationReportDto | null;
   correlation2d?: Correlation2DReportDto | null;
 }
@@ -123,7 +157,9 @@ const CURVE_DEFS: readonly { kind: DiagnosticCurveKind; labelKey: string; shortL
   { kind: "lookback", labelKey: "ui.diagnostics.kind.lookback", shortLabel: "t_L(z)" },
   { kind: "scale_factor", labelKey: "ui.diagnostics.kind.scale_factor", shortLabel: "a(t)" },
   { kind: "integrand", labelKey: "ui.diagnostics.kind.integrand", shortLabel: "1/√P(a)" },
+  { kind: "volume_distortion", labelKey: "ui.diagnostics.kind.volume_distortion", shortLabel: "dV_B/dV_A" },
   { kind: "redshift_hist", labelKey: "ui.diagnostics.kind.redshift_hist", shortLabel: "N(z)" },
+  { kind: "radial_homogeneity", labelKey: "ui.diagnostics.kind.radial_homogeneity", shortLabel: "V/Vmax" },
   { kind: "correlation_xi", labelKey: "ui.diagnostics.kind.correlation_xi", shortLabel: "ξ(r)" },
   { kind: "correlation_xi_2d", labelKey: "ui.diagnostics.kind.correlation_xi_2d", shortLabel: "ξ(r⊥,r∥)" },
 ];
@@ -586,6 +622,21 @@ export class DiagnosticsWindow {
         histogram: this.callbacks?.fetchRedshiftHistogram(bins, selOnly) ?? null,
       };
     }
+    if (kind === "radial_homogeneity") {
+      return {
+        kind,
+        labelKey,
+        radial: this.callbacks?.fetchRadialHomogeneity(bins, selOnly) ?? null,
+      };
+    }
+    if (kind === "volume_distortion") {
+      return {
+        kind,
+        labelKey,
+        curveA: this.callbacks?.fetchVolumeDistortion(zMax) ?? null,
+        curveB: null,
+      };
+    }
     if (kind === "correlation_xi") {
       return {
         kind,
@@ -674,6 +725,7 @@ export class DiagnosticsWindow {
     const activeKinds = this.activeKinds();
     if (
       activeKinds.includes("redshift_hist") ||
+      activeKinds.includes("radial_homogeneity") ||
       activeKinds.includes("correlation_xi") ||
       activeKinds.includes("correlation_xi_2d")
     ) {
@@ -701,10 +753,14 @@ export class DiagnosticsWindow {
       return;
     }
     const kinds = this.activeKinds();
-    const hasHist = kinds.includes("redshift_hist");
+    const hasHist = kinds.includes("redshift_hist") || kinds.includes("radial_homogeneity");
     const hasCorr = kinds.includes("correlation_xi") || kinds.includes("correlation_xi_2d");
     const hasCosmo = kinds.some(
-      (k) => k !== "redshift_hist" && k !== "correlation_xi" && k !== "correlation_xi_2d",
+      (k) =>
+        k !== "redshift_hist" &&
+        k !== "radial_homogeneity" &&
+        k !== "correlation_xi" &&
+        k !== "correlation_xi_2d",
     );
     const hasCatalogStat = hasHist || hasCorr;
 
@@ -904,6 +960,79 @@ export class DiagnosticsWindow {
       return summary;
     }
 
+    if (snap.kind === "radial_homogeneity") {
+      const rep = snap.radial ?? null;
+      if (!rep || rep.total_count < 2 || rep.bins.length === 0 || rep.v_vmax_mean_a === null) {
+        return drawEmpty(t("ui.diagnostics.no_pairs"));
+      }
+      let yMax = Math.max(0.05, rep.bins[0].expected_fraction * 1.5);
+      for (const bin of rep.bins) {
+        if (bin.observed_fraction_a !== null) yMax = Math.max(yMax, bin.observed_fraction_a);
+        if (bin.observed_fraction_b !== null) yMax = Math.max(yMax, bin.observed_fraction_b);
+      }
+      yMax *= 1.08;
+      const { toCanvas } = this.drawPlotFrame(ctx, rx, ry, w, h, padTop, 0, 1, 0, yMax);
+      const [, yZero] = toCanvas(0, 0);
+
+      ctx.fillStyle = HIST_BAR_COLOR;
+      ctx.strokeStyle = HIST_BAR_STROKE;
+      ctx.lineWidth = 1;
+      for (const bin of rep.bins) {
+        const fracA = bin.observed_fraction_a ?? 0;
+        const [x0, yTop] = toCanvas(bin.u_low, fracA);
+        const [x1] = toCanvas(bin.u_high, 0);
+        const bw = Math.max(1, x1 - x0 - 1);
+        ctx.fillRect(x0, yTop, bw, Math.max(0, yZero - yTop));
+        if (fracA > 0) {
+          ctx.strokeRect(x0, yTop, bw, Math.max(0, yZero - yTop));
+        }
+      }
+
+      const [ux0, uyExp] = toCanvas(0, rep.bins[0].expected_fraction);
+      const [ux1] = toCanvas(1, rep.bins[0].expected_fraction);
+      ctx.save();
+      ctx.strokeStyle = ZERO_LINE_COLOR;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(ux0, uyExp);
+      ctx.lineTo(ux1, uyExp);
+      ctx.stroke();
+      ctx.restore();
+
+      if (this.abEnabled && rep.v_vmax_mean_b !== null) {
+        ctx.strokeStyle = this.colorB;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        let started = false;
+        for (const bin of rep.bins) {
+          if (bin.observed_fraction_b === null) continue;
+          const [bx, by] = toCanvas(0.5 * (bin.u_low + bin.u_high), bin.observed_fraction_b);
+          if (!started) {
+            ctx.moveTo(bx, by);
+            started = true;
+          } else {
+            ctx.lineTo(bx, by);
+          }
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      const summary = t("ui.diagnostics.radial_summary", {
+        valid: rep.valid_count_a,
+        total: rep.total_count,
+        mean: rep.v_vmax_mean_a.toFixed(3),
+        sigma: (rep.v_vmax_sigma_a ?? 0).toFixed(3),
+        ks: (rep.ks_stat_a ?? 0).toFixed(3),
+        chi2: (rep.chi2_reduced_a ?? 0).toFixed(2),
+      });
+      return this.abEnabled && rep.v_vmax_mean_b !== null
+        ? `${summary} · B=${rep.v_vmax_mean_b.toFixed(3)}`
+        : summary;
+    }
+
     if (snap.kind === "correlation_xi") {
       const report = snap.correlation ?? null;
       if (!report || report.bins.length === 0 || report.total_count < 2) {
@@ -1091,9 +1220,27 @@ export class DiagnosticsWindow {
       if (pt.y < yMin) yMin = pt.y;
       if (pt.y > yMax) yMax = pt.y;
     }
-    if (yMin > 0 && yMin < 0.25 * yMax) yMin = 0;
+    if (snap.kind === "volume_distortion") {
+      yMin = Math.min(yMin, 1.0);
+      yMax = Math.max(yMax, 1.0);
+    } else if (yMin > 0 && yMin < 0.25 * yMax) {
+      yMin = 0;
+    }
 
     const { toCanvas } = this.drawPlotFrame(ctx, rx, ry, w, h, padTop, xMin, xMax, yMin, yMax);
+    if (snap.kind === "volume_distortion") {
+      const [x0, yOne] = toCanvas(xMin, 1);
+      const [x1] = toCanvas(xMax, 1);
+      ctx.save();
+      ctx.strokeStyle = ZERO_LINE_COLOR;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(x0, yOne);
+      ctx.lineTo(x1, yOne);
+      ctx.stroke();
+      ctx.restore();
+    }
     const drawCurve = (curve: Curve2DDto | null, color: string, dash: number[]): void => {
       if (!curve || curve.points.length < 2) return;
       ctx.strokeStyle = color;
@@ -1204,6 +1351,48 @@ export class DiagnosticsWindow {
       };
       addExpected((b) => b.expected_a, colA, "");
       if (this.abEnabled) addExpected((b) => b.expected_b, colB, "5 3");
+    } else if (
+      snap.kind === "radial_homogeneity" &&
+      snap.radial &&
+      snap.radial.bins.length > 0 &&
+      snap.radial.v_vmax_mean_a !== null
+    ) {
+      const rep = snap.radial;
+      let yMax = Math.max(0.05, rep.bins[0].expected_fraction * 1.5);
+      for (const bin of rep.bins) {
+        if (bin.observed_fraction_a !== null) yMax = Math.max(yMax, bin.observed_fraction_a);
+        if (bin.observed_fraction_b !== null) yMax = Math.max(yMax, bin.observed_fraction_b);
+      }
+      const toPt = addFrame(0, 1, 0, yMax * 1.08);
+      const [, yZero] = toPt(0, 0);
+      for (const bin of rep.bins) {
+        const fracA = bin.observed_fraction_a ?? 0;
+        const [x0, yTop] = toPt(bin.u_low, fracA);
+        const [x1] = toPt(bin.u_high, 0);
+        const bw = Math.max(1, x1 - x0 - 1);
+        const bh = Math.max(0, yZero - yTop);
+        out.push(
+          `<rect x="${x0.toFixed(1)}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${pal.histFill}" fill-opacity="0.48" stroke="${pal.histStroke}" stroke-opacity="0.85"/>`,
+        );
+      }
+      const [ux0, uyExp] = toPt(0, rep.bins[0].expected_fraction);
+      const [ux1] = toPt(1, rep.bins[0].expected_fraction);
+      out.push(
+        `<line x1="${ux0.toFixed(1)}" y1="${uyExp.toFixed(1)}" x2="${ux1.toFixed(1)}" y2="${uyExp.toFixed(1)}" stroke="${pal.grid}" stroke-opacity="0.65" stroke-dasharray="4 4"/>`,
+      );
+      if (this.abEnabled && rep.v_vmax_mean_b !== null) {
+        const pts: string[] = [];
+        for (const bin of rep.bins) {
+          if (bin.observed_fraction_b === null) continue;
+          const [px, py] = toPt(0.5 * (bin.u_low + bin.u_high), bin.observed_fraction_b);
+          pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+        }
+        if (pts.length >= 2) {
+          out.push(
+            `<polyline fill="none" stroke="${colB}" stroke-width="2" stroke-dasharray="5 3" points="${pts.join(" ")}"/>`,
+          );
+        }
+      }
     } else if (snap.kind === "correlation_xi" && snap.correlation && snap.correlation.bins.length > 0) {
       const report = snap.correlation;
       let yMin = -0.25;
@@ -1313,8 +1502,20 @@ export class DiagnosticsWindow {
           if (pt.y < yMin) yMin = pt.y;
           if (pt.y > yMax) yMax = pt.y;
         }
-        if (yMin > 0 && yMin < 0.25 * yMax) yMin = 0;
+        if (snap.kind === "volume_distortion") {
+          yMin = Math.min(yMin, 1.0);
+          yMax = Math.max(yMax, 1.0);
+        } else if (yMin > 0 && yMin < 0.25 * yMax) {
+          yMin = 0;
+        }
         const toPt = addFrame(xMin, xMax, yMin, yMax);
+        if (snap.kind === "volume_distortion") {
+          const [x0, yOne] = toPt(xMin, 1);
+          const [x1] = toPt(xMax, 1);
+          out.push(
+            `<line x1="${x0.toFixed(1)}" y1="${yOne.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${yOne.toFixed(1)}" stroke="${pal.grid}" stroke-opacity="0.55" stroke-dasharray="4 4"/>`,
+          );
+        }
         const addCurve = (curve: Curve2DDto | null | undefined, color: string, dash: string): void => {
           if (!curve || curve.points.length < 2) return;
           const pts = curve.points

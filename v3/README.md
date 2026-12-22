@@ -78,4 +78,4 @@ cargo install wasm-pack
 ## CI & Publication de release
 
 - **CI automatique** (`.github/workflows/v3-ci.yml`) : vérifie `rustfmt`, `clippy`, `cargo test`, la compilation `wasm32`, les tests unitaires Vitest, le build Vite et les tests fonctionnels Playwright à chaque push/PR touchant `v3/`.
-- **Release & déploiement** (`.github/workflows/v3-release.yml`) : la version de build atomique est définie dans `v3/Cargo.toml` (`[workspace.package].version`). Pousser un tag `git tag v0.1.2 && git push --tags` génère automatiquement le bundle optimisé, crée la GitHub Release avec l'archive `universe-viewer-v3-<version>-web.zip` + `SHA256SUMS.txt`, et déploie l'application sur GitHub Pages.
+- **Release & déploiement** (`.github/workflows/v3-release.yml`) : la version de build atomique est définie dans `v3/Cargo.toml` (`[workspace.package].version`). Pousser un tag `git tag vX.Y.Z && git push --tags` génère automatiquement le bundle optimisé, crée la GitHub Release avec l'archive `universe-viewer-v3-<version>-web.zip` + `SHA256SUMS.txt`, et déploie l'application sur GitHub Pages.

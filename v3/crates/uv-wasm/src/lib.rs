@@ -625,6 +625,20 @@ impl UniverseSession {
         cfg.to_json_pretty().map(Some).map_err(|err| err.i18n_key())
     }
 
+    /// Exports any registered model (`model_id`) as an editable Sandbox JSON template.
+    pub fn export_model_template_json_key(&self, model_id: &str) -> Result<String, &'static str> {
+        let model = self.registry.get(model_id).ok_or(ERR_UNKNOWN_MODEL)?;
+        let cfg = model.export_custom_config().ok_or(ERR_UNKNOWN_MODEL)?;
+        cfg.to_json_pretty().map_err(|err| err.i18n_key())
+    }
+
+    /// Exports the live model bound to `slot` (`"A"` or `"B"`) as an equation JSON config.
+    pub fn export_slot_equation_config_json_key(&self, slot: &str) -> Result<String, &'static str> {
+        let model = self.slot_model(slot)?;
+        let cfg = model.export_custom_config().ok_or(ERR_UNKNOWN_MODEL)?;
+        cfg.to_json_pretty().map_err(|err| err.i18n_key())
+    }
+
     /// Reads declarative parameter specifications for the model bound to `slot`.
     pub fn model_parameters_for(&self, slot: &str) -> Result<&[ParameterSpec], &'static str> {
         Ok(self.slot_model(slot)?.parameters())
@@ -1742,6 +1756,18 @@ impl UniverseSession {
     /// Exports the latest Sandbox configuration JSON for `slot` (`"A"` or `"B"`).
     pub fn get_sandbox_config_json_for(&self, slot: &str) -> Result<Option<String>, JsValue> {
         self.export_sandbox_config_json_for_key(slot)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Exports any registered model (`model_id`) as an editable JSON template for the Sandbox.
+    pub fn export_model_template_json(&self, model_id: &str) -> Result<String, JsValue> {
+        self.export_model_template_json_key(model_id)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Exports the live equation JSON configuration for the model bound to `slot` (`"A"` or `"B"`).
+    pub fn get_slot_equation_config_json(&self, slot: &str) -> Result<String, JsValue> {
+        self.export_slot_equation_config_json_key(slot)
             .map_err(JsValue::from_str)
     }
 

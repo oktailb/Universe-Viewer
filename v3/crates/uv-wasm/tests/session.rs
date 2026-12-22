@@ -879,3 +879,33 @@ fn crate_version_matches_workspace_cargo_toml() {
     }
     assert_eq!(uv_wasm::crate_version(), expected.unwrap());
 }
+
+#[test]
+fn session_exports_any_registered_model_as_sandbox_template() {
+    let mut session = UniverseSession::new();
+    session.set_model_parameter_key("A", "H0", 72.5).unwrap();
+
+    let flrw_json = session.export_slot_equation_config_json_key("A").unwrap();
+    let flrw_cfg: uv_core::config::CustomModelConfig = serde_json::from_str(&flrw_json).unwrap();
+    assert_eq!(flrw_cfg.id, "flrw_lcdm");
+    assert!(flrw_cfg.hubble_expr.is_some());
+    assert_eq!(
+        flrw_cfg
+            .parameters
+            .iter()
+            .find(|p| p.id == "H0")
+            .unwrap()
+            .default_value,
+        72.5
+    );
+
+    let janus_json = session.export_model_template_json_key("janus").unwrap();
+    let janus_cfg: uv_core::config::CustomModelConfig = serde_json::from_str(&janus_json).unwrap();
+    assert_eq!(janus_cfg.id, "janus");
+    assert!(janus_cfg.distance_expr.is_some());
+
+    assert_eq!(
+        session.export_model_template_json_key("nonexistent"),
+        Err("error.wasm.unknown_model")
+    );
+}

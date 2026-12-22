@@ -55,3 +55,27 @@ Liste des points d'attention identifiés lors de l'audit du projet, à traiter a
   - Repli automatique sur Microsoft Edge sous Windows quand le binaire Chromium Playwright n'est pas installé (tout en gardant Chromium en CI Linux), et activation de 3 scénarios E2E complets (`Burbridge-p.txt`, A/B, 3D/6 vues, hypercube, Diagnostics et Sandbox slot B).
 - [x] **Résoudre la référence manquante à `AGENTS.md`** (`AGENTS.md`, `ROADMAP.md`, `v3/README.md`)
   - Création de `AGENTS.md` à la racine (architecture, configurabilité, i18n, validation scientifique, règle de progression par étapes et commits unitaires) et mise à jour de `v3/README.md` et `ROADMAP.md`.
+
+---
+
+## 5. Héritage V0/V1/V2 à intégrer (`uv-core`, `uv-wasm`, `v3/web/`)
+
+Points identifiés lors de l'audit de V0 (`doc/index.txt`), V1 (`UniverseViewer old/`) et V2 (`Universe Viewer/`) qui ne sont pas encore portés en V3 :
+
+- [ ] **Cellules causales & bande d'iso-âge configurable sur le plan $(\Omega_m, \Omega_\Lambda)$** (`v3/crates/uv-core/src/diagnostics.rs`, `v3/crates/uv-wasm/src/lib.rs`, `v3/web/src/ui/omegaPlane.ts`, `v3/config/i18n/*.json`)
+  - Implémenter le calcul du nombre de cellules causales au découplage ($z_{\mathrm{dec}}$, `1100` par défaut, configurable) et les courbes d'iso-cellules causales dans `diagnostics.rs` (référence V1 : `donne_cell` / `grapheC4` dans `space.c`), avec exposition du nombre de cellules causales du modèle A actif.
+  - Permettre le réglage utilisateur de l'âge cible $t_0$ et de la demi-largeur $\Delta t_0$ (bande $[t_0 - \Delta t_0, t_0 + \Delta t_0]$), ainsi que $z_{\mathrm{dec}}$ et $N_{\mathrm{cell}}$, directement dans `OmegaPlaneWidget` au lieu des seules courbes fixes `10 Gyr` et `13.8 Gyr`.
+
+- [ ] **Marqueur « Terre », recentrage rapide et « Localize Zoom »** (`v3/crates/uv-core/src/geometry.rs`, `v3/web/src/renderer/index.ts`, `v3/web/src/renderer/sixViews.ts`, `v3/web/src/ui/index.ts`)
+  - Afficher un repère visuel optionnel de la **Terre** (`(0, 0, 0, 1)` dans l'espace 4D, cohérent avec `embed_origin` selon la courbure $S^3 / H^3 / \mathbb{R}^3$) en vue 3D et dans les 6 projections 2D.
+  - Ajouter des raccourcis de cadrage rapide : centrer sur **l'origine `(0,0,0)`**, sur la **Terre** ou sur le **centroïde de la sélection**.
+  - Ajouter l'option **Localize Zoom** dans le mode 6 vues : dessiner un cadre coloré léger sur chaque vue voisine indiquant l'emprise exacte de la fenêtre visible sur les axes partagés lorsque l'utilisateur zoome/panne une tuile.
+
+- [ ] **Export vectoriel publication-ready (SVG / PDF) et export catalogue VOTable XML** (`v3/crates/uv-core/src/catalog.rs`, `v3/crates/uv-wasm/src/lib.rs`, `v3/web/src/renderer/sixViews.ts`, `v3/web/src/renderer/index.ts`, `v3/web/src/main.ts`)
+  - Ajouter un export **SVG vectoriel** (et impression/export PDF propre) des projections 6 vues et des graphes diagnostiques incluant un cartouche de métadonnées (modèle, constantes cosmologiques, $(\alpha, \delta, \beta)$, nombre d'objets, inspiré de `write_ps_quasar.c`).
+  - Ajouter un bouton d'export **VOTable XML** standard IVOA en complément de `.csv.gz` (catalogue complet ou sélection hypercube uniquement).
+
+- [ ] **Préférences de pas d'incrément, limite d'affichage et bascule degrés/radians** (`v3/web/src/ui/index.ts`, `v3/web/src/renderer/index.ts`, `v3/web/src/main.ts`, `v3/config/i18n/*.json`)
+  - Exposer un réglage du **pas d'incrément** (*Move steps*) pour les paramètres cosmologiques, les angles $(\alpha, \delta, \beta)$ et le facteur de zoom molette.
+  - Ajouter une option optionnelle de **plafond d'objets affichés / sous-échantillonnage rapide** lors de l'exploration interactive de très gros catalogues (> 200k objets).
+  - Ajouter une bascule **degrés / radians** pour l'affichage et la saisie de $(\alpha, \delta, \beta)$ et du résumé règle géodésique.

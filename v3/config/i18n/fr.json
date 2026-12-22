@@ -398,6 +398,10 @@
     "ui.about.credit_v0": "1994/1995 (V0 — C / Motif) : Rémi Lafaye & Lionel Spinelli (DEA Aix-Marseille II), encadrement Roland Triay — CPT Marseille (CPT-94/P.3138).",
     "ui.about.credit_v1": "2002/2003 (V1 — C / GTK2) : LECOQ Vincent, Xavier Laugier, Pascal Bonnet & Christophe Crotta (Université d’Aix-Marseille I), dir. Roland Triay.",
     "ui.about.credit_v2": "2008 (V2 — Java / C++ Qt5) : M. Abati & J. Fontaine.",
-    "ui.about.credit_v3": "V3 (Rust / WASM / WebGL2) : LECOQ Vincent."
+    "ui.about.credit_v3": "V3 (Rust / WASM / WebGL2) : LECOQ Vincent.",
+    "ui.domain.warning_slot": "{slot} ({model}) : {oob} / {total} objets hors domaine (z ≥ {zMin}) — projetés sur la sphère horizon (R = {radius} Mpc).",
+    "ui.ruler.distance_a_oob": "Distance géodésique A : hors domaine du modèle",
+    "ui.ruler.distance_b_oob": "Distance géodésique B : hors domaine du modèle",
+    "ui.report.domain_warning": "Couverture domaine : {valid} / {total} objets dans le domaine ; {oob} hors domaine (z ≥ {zMin}) projetés sur la sphère horizon R = {radius} Mpc."
   }
 }

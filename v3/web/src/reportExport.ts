@@ -23,6 +23,7 @@ import type {
   IsotropicConeParams,
   ObserverFrameDeg,
   SelectionSummaryDto,
+  SlotDomainStatusDto,
 } from "./ui/index.js";
 import type { OmegaPlaneParams } from "./ui/omegaPlane.js";
 
@@ -92,6 +93,7 @@ export interface ReportModelSlotData {
   parameters: ReportParameterEntry[];
   causalCells: number | null;
   sandboxConfig?: SandboxFormulaSnapshot | null;
+  domainStatus?: SlotDomainStatusDto | null;
 }
 
 export interface CompleteReportInput {
@@ -543,13 +545,16 @@ export function buildCompleteReportDocument(input: CompleteReportInput): HTMLEle
       input.angleUnit === "rad"
         ? `${(m.angular_separation_deg * DEG_TO_RAD).toFixed(5)} rad`
         : `${m.angular_separation_deg.toFixed(4)}°`;
+    const distA = Number.isFinite(m.distance_a_mpc)
+      ? `${m.distance_a_mpc.toFixed(3)} Mpc`
+      : t("ui.ab.na");
     const distB =
       m.distance_b_mpc !== null && m.distance_b_mpc !== undefined
-        ? ` · d_B = ${m.distance_b_mpc.toFixed(3)} Mpc`
+        ? ` · d_B = ${Number.isFinite(m.distance_b_mpc) ? `${m.distance_b_mpc.toFixed(3)} Mpc` : t("ui.ab.na")}`
         : "";
     addSummaryCard(
       t("ui.report.ruler"),
-      `#${m.first.index + 1} (z=${m.first.redshift.toFixed(4)}) ↔ #${m.second.index + 1} (z=${m.second.redshift.toFixed(4)}) · θ = ${sepStr} · d_A = ${m.distance_a_mpc.toFixed(3)} Mpc${distB}`,
+      `#${m.first.index + 1} (z=${m.first.redshift.toFixed(4)}) ↔ #${m.second.index + 1} (z=${m.second.redshift.toFixed(4)}) · θ = ${sepStr} · d_A = ${distA}${distB}`,
     );
   }
 
@@ -627,6 +632,23 @@ export function buildCompleteReportDocument(input: CompleteReportInput): HTMLEle
       }
       tbl.append(tbody);
       slotWrap.append(tbl);
+    }
+
+    if (slotData.domainStatus && slotData.domainStatus.out_of_domain_count > 0) {
+      const ds = slotData.domainStatus;
+      slotWrap.append(
+        createEl(
+          "p",
+          "report-domain-warning",
+          t("ui.report.domain_warning", {
+            valid: ds.valid_count,
+            total: ds.total_count,
+            oob: ds.out_of_domain_count,
+            zMin: ds.oob_min_z !== null ? ds.oob_min_z.toFixed(3) : t("ui.ab.na"),
+            radius: Math.round(ds.boundary_radius_mpc),
+          }),
+        ),
+      );
     }
 
     slotWrap.append(buildModelEquationsBlock(slotData));

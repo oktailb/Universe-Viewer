@@ -831,4 +831,46 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("signale visuellement les objets hors domaine sur la sphère horizon sans bloquer le catalogue", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+
+    const fileInput = page.getByTestId("catalog-file-input");
+    await fileInput.setInputFiles({
+      name: "mixed_janus_domain.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        "id,ra,dec,z,mag\nLOW1,10.0,5.0,1.2,18.1\nMID1,45.0,15.0,3.1,19.4\nHIGH_OOB,120.0,-20.0,7.25,20.8\n",
+      ),
+    });
+    await expect(page.getByTestId("catalog-status")).toContainText("3 objets");
+
+    const banner = page.getByTestId("domain-warning-banner");
+    await expect(banner).toBeHidden();
+
+    // Bascule sur Janus (q0 = -0.087 => z_max ~ 5.747) : 1 / 3 objets hors domaine.
+    await page.getByTestId("model-select-A").selectOption("janus");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText("1 / 3");
+    await expect(banner).toContainText("7.25");
+
+    // Passage en mode 6 vues puis retour sur FLRW : aucune erreur, bannière masquée quand tout redevient valide.
+    await page.getByTestId("tab-view").click();
+    await page.getByTestId("view-mode-select").selectOption("six");
+    await expect(page.getByTestId("six-views")).toBeVisible();
+    await expect(banner).toBeVisible();
+
+    await page.getByTestId("tab-models").click();
+    await page.getByTestId("model-select-A").selectOption("flrw_lcdm");
+    await expect(banner).toBeHidden();
+
+    expect(pageErrors).toEqual([]);
+  });
 });

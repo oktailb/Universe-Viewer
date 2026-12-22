@@ -100,6 +100,16 @@ export interface GeodesicMeasurementDto {
   angular_separation_deg: number;
 }
 
+export interface SlotDomainStatusDto {
+  total_count: number;
+  valid_count: number;
+  out_of_domain_count: number;
+  valid_z_max: number | null;
+  oob_min_z: number | null;
+  oob_max_z: number | null;
+  boundary_radius_mpc: number;
+}
+
 export interface UiCallbacks {
   onCatalogFileSelected: (file: File) => void;
   onLoadSampleCatalog: () => void;
@@ -860,11 +870,19 @@ export class DomUniverseUiController implements UniverseUiController {
               })
             : t("ui.ruler.angular_sep", { deg: measurement.angular_separation_deg.toFixed(3) }),
         ),
-        makeLine(t("ui.ruler.distance_a", { mpc: measurement.distance_a_mpc.toFixed(2) })),
+        makeLine(
+          Number.isFinite(measurement.distance_a_mpc)
+            ? t("ui.ruler.distance_a", { mpc: measurement.distance_a_mpc.toFixed(2) })
+            : t("ui.ruler.distance_a_oob"),
+        ),
       ];
       if (measurement.distance_b_mpc !== null && measurement.distance_b_mpc !== undefined) {
         lines.push(
-          makeLine(t("ui.ruler.distance_b", { mpc: measurement.distance_b_mpc.toFixed(2) })),
+          makeLine(
+            Number.isFinite(measurement.distance_b_mpc)
+              ? t("ui.ruler.distance_b", { mpc: measurement.distance_b_mpc.toFixed(2) })
+              : t("ui.ruler.distance_b_oob"),
+          ),
         );
       }
       el.replaceChildren(...lines);

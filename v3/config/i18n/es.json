@@ -398,6 +398,10 @@
     "ui.about.credit_v0": "1994/1995 (V0 — C / Motif): Rémi Lafaye y Lionel Spinelli (Aix-Marseille II), supervisión de Roland Triay — CPT Marsella (CPT-94/P.3138).",
     "ui.about.credit_v1": "2002/2003 (V1 — C / GTK2): LECOQ Vincent, Xavier Laugier, Pascal Bonnet y Christophe Crotta (Universidad Aix-Marseille I), dir. Roland Triay.",
     "ui.about.credit_v2": "2008 (V2 — Java / C++ Qt5): M. Abati y J. Fontaine.",
-    "ui.about.credit_v3": "V3 (Rust / WASM / WebGL2): LECOQ Vincent."
+    "ui.about.credit_v3": "V3 (Rust / WASM / WebGL2): LECOQ Vincent.",
+    "ui.domain.warning_slot": "{slot} ({model}): {oob} / {total} objetos fuera de dominio (z ≥ {zMin}) — proyectados sobre la esfera horizonte (R = {radius} Mpc).",
+    "ui.ruler.distance_a_oob": "Distancia geodésica A: fuera del dominio del modelo",
+    "ui.ruler.distance_b_oob": "Distancia geodésica B: fuera del dominio del modelo",
+    "ui.report.domain_warning": "Cobertura de dominio: {valid} / {total} objetos válidos; {oob} fuera de dominio (z ≥ {zMin}) proyectados en la esfera horizonte R = {radius} Mpc."
   }
 }

@@ -51,6 +51,7 @@ import {
   type ObserverFrameDeg,
   type ParameterSpecDto,
   type SelectionSummaryDto,
+  type SlotDomainStatusDto,
 } from "./ui/index.js";
 import {
   DEFAULT_OMEGA_PLANE_PARAMS,
@@ -242,6 +243,8 @@ interface WasmSessionHandle {
     maxT: number,
   ): SelectionSummaryDto;
   compare_ab(): ComparisonReportDto;
+  get_slot_domain_status(slot: string): SlotDomainStatusDto;
+  get_slot_oob_mask_u8(slot: string): Uint8Array;
 }
 
 type WasmModule = {
@@ -350,6 +353,9 @@ export async function bootstrap(): Promise<void> {
   );
   const aboutToggle = document.querySelector<HTMLButtonElement>("[data-testid='about-toggle']");
   const aboutWindowEl = document.querySelector<HTMLElement>("[data-testid='about-window']");
+  const domainWarningBannerEl = document.querySelector<HTMLElement>(
+    "[data-testid='domain-warning-banner']",
+  );
   const appTitleEl = document.getElementById("app-title");
   const onlineWindowEl = document.querySelector<HTMLElement>(
     "[data-testid='online-catalog-window']",
@@ -410,7 +416,49 @@ export async function bootstrap(): Promise<void> {
   let cachedScalarsB: Float32Array = new Float32Array(0);
   let cachedBasisA: Float32Array = new Float32Array(10);
   let cachedBasisB: Float32Array = new Float32Array(10);
+  let cachedOobMaskA: Uint8Array | null = null;
+  let cachedOobMaskB: Uint8Array | null = null;
+  let domainStatusA: SlotDomainStatusDto | null = null;
+  let domainStatusB: SlotDomainStatusDto | null = null;
   let rafHandle: number | null = null;
+
+  const updateDomainBanner = (): void => {
+    if (!domainWarningBannerEl) {
+      return;
+    }
+    const items: HTMLElement[] = [];
+    const appendSlotWarning = (slot: ModelSlot, ds: SlotDomainStatusDto | null): void => {
+      if (!ds || ds.out_of_domain_count <= 0 || !session) {
+        return;
+      }
+      const row = document.createElement("div");
+      row.className = "domain-warning-item";
+      const dot = document.createElement("span");
+      dot.className = "domain-warning-dot";
+      const text = document.createElement("span");
+      text.textContent = t("ui.domain.warning_slot", {
+        slot: t(slot === "A" ? "ui.slot.a.label" : "ui.slot.b.label"),
+        model: session.get_slot_model_id(slot),
+        oob: ds.out_of_domain_count,
+        total: ds.total_count,
+        zMin: ds.oob_min_z !== null ? ds.oob_min_z.toFixed(2) : t("ui.ab.na"),
+        radius: Math.round(ds.boundary_radius_mpc),
+      });
+      row.append(dot, text);
+      items.push(row);
+    };
+    appendSlotWarning("A", domainStatusA);
+    if (abEnabled) {
+      appendSlotWarning("B", domainStatusB);
+    }
+    if (items.length === 0) {
+      domainWarningBannerEl.replaceChildren();
+      domainWarningBannerEl.hidden = true;
+    } else {
+      domainWarningBannerEl.replaceChildren(...items);
+      domainWarningBannerEl.hidden = false;
+    }
+  };
 
   const UNBOUNDED_BOUND = 1e12;
   let activeCube: Record<HypercubeAxis, [number, number]> | null = null;
@@ -731,6 +779,13 @@ export async function bootstrap(): Promise<void> {
       if (count === 0) {
         ui.setComparisonReport(null);
         sixViews.setProjections(new Float32Array(0), new Float32Array(0));
+        renderer.setOutOfDomainMasks(null, null, 0, 0);
+        sixViews.setOutOfDomainMasks(null, null, 0, 0);
+        cachedOobMaskA = null;
+        cachedOobMaskB = null;
+        domainStatusA = null;
+        domainStatusB = null;
+        updateDomainBanner();
         colorsController?.updateLegend(null, appearance);
         dirtyA = false;
         dirtyB = false;
@@ -740,6 +795,25 @@ export async function bootstrap(): Promise<void> {
         dirtyScalarsA = false;
         dirtyScalarsB = false;
       } else {
+        const refreshSlotDomain = dirtyA || dirtySixA || dirtyB || dirtySixB;
+        if (refreshSlotDomain) {
+          domainStatusA = session.get_slot_domain_status("A");
+          cachedOobMaskA =
+            domainStatusA.out_of_domain_count > 0 ? session.get_slot_oob_mask_u8("A") : null;
+          if (abEnabled) {
+            domainStatusB = session.get_slot_domain_status("B");
+            cachedOobMaskB =
+              domainStatusB.out_of_domain_count > 0 ? session.get_slot_oob_mask_u8("B") : null;
+          } else {
+            domainStatusB = null;
+            cachedOobMaskB = null;
+          }
+          const rA = domainStatusA?.boundary_radius_mpc ?? 0;
+          const rB = domainStatusB?.boundary_radius_mpc ?? 0;
+          renderer.setOutOfDomainMasks(cachedOobMaskA, cachedOobMaskB, rA, rB);
+          sixViews.setOutOfDomainMasks(cachedOobMaskA, cachedOobMaskB, rA, rB);
+          updateDomainBanner();
+        }
         if (appearance.colorBy !== "solid" && (dirtyScalarsA || (abEnabled && dirtyScalarsB))) {
           const metric = appearance.colorBy;
           const catalogOnlyMetric = metric === "redshift" || metric === "magnitude";
@@ -1131,6 +1205,21 @@ export async function bootstrap(): Promise<void> {
         renderer.setMorphFactor(0);
         sixViews.setMorphFactor(0);
         ui?.setComparisonReport(null);
+        domainStatusB = null;
+        cachedOobMaskB = null;
+        renderer.setOutOfDomainMasks(
+          cachedOobMaskA,
+          null,
+          domainStatusA?.boundary_radius_mpc ?? 0,
+          0,
+        );
+        sixViews.setOutOfDomainMasks(
+          cachedOobMaskA,
+          null,
+          domainStatusA?.boundary_radius_mpc ?? 0,
+          0,
+        );
+        updateDomainBanner();
       } else {
         dirtyB = true;
         dirtySixB = true;
@@ -1733,6 +1822,7 @@ export async function bootstrap(): Promise<void> {
           parameters,
           causalCells,
           sandboxConfig,
+          domainStatus: slot === "A" ? domainStatusA : domainStatusB,
         };
       };
 
@@ -1847,6 +1937,7 @@ export async function bootstrap(): Promise<void> {
 
   onLocaleChange(() => {
     syncHeaderLocale();
+    updateDomainBanner();
     ui?.refreshLocale();
     sixViews.refreshLocale();
     colorsController?.refreshLocale();

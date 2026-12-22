@@ -1213,4 +1213,13 @@ fn session_supports_compact_flat_torus_and_poincare_s3_topologies() {
     assert_eq!(p_wire.len(), 120 * 8);
     let p_reps = session.topology_replicas_4d_key("A", 1000).unwrap();
     assert_eq!(p_reps.len(), 2 * 12 * 4);
+
+    // Export JSON with a selection mask preserves model A metadata + filtered object array.
+    let json_text = session.export_catalog_json_key(&[0, 1]).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(parsed["selected_count"].as_u64(), Some(1));
+    assert_eq!(parsed["total_count"].as_u64(), Some(2));
+    assert_eq!(parsed["model"]["id"].as_str(), Some("flrw_lcdm"));
+    assert_eq!(parsed["model"]["geometry"].as_str(), Some("closed"));
+    assert_eq!(parsed["objects"][0]["id"].as_str(), Some("B"));
 }

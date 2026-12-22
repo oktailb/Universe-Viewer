@@ -2467,6 +2467,38 @@ impl UniverseSession {
         ))
     }
 
+    /// Exports the active catalog (or masked selection when `mask` is non-empty) as structured JSON
+    /// containing active slot A model metadata + selected object array `(id, ra_deg, dec_deg, redshift, magnitude)`.
+    pub fn export_catalog_json_key(&self, mask: &[u8]) -> Result<String, &'static str> {
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        let selected = self.selected_objects(mask)?;
+        let model_a = self.slot_model(SLOT_A)?;
+        let mut parameters = BTreeMap::new();
+        for spec in model_a.parameters() {
+            if let Ok(val) = model_a.get_parameter(&spec.id) {
+                parameters.insert(spec.id.clone(), val);
+            }
+        }
+        let topology_str = match self.topology {
+            CompactTopologyConfig::None => TOPO_NONE,
+            CompactTopologyConfig::FlatTorus3 { .. } => TOPO_FLAT_TORUS,
+            CompactTopologyConfig::PoincareDodecahedron => TOPO_POINCARE_S3,
+        };
+        uv_core::catalog::export_objects_json(
+            &catalog.name,
+            catalog.objects.len(),
+            uv_core::catalog::CatalogJsonModelMetadata {
+                id: model_a.id().to_string(),
+                geometry: self.slot_geometry_key(SLOT_A)?.to_string(),
+                radial_mode: self.radial_mode.clone(),
+                topology: topology_str.to_string(),
+                parameters,
+            },
+            &selected,
+        )
+        .map_err(|_| ERR_SERIALIZE)
+    }
+
     /// Returns domain coverage stats (`SlotDomainStatus`) for `slot` against the loaded catalog.
     pub fn slot_domain_status_key(&self, slot: &str) -> Result<SlotDomainStatus, &'static str> {
         self.ensure_slot_distances(slot)?;
@@ -3125,6 +3157,12 @@ impl UniverseSession {
     /// Exports the active catalog (or masked selection when `mask` is non-empty) as IVOA VOTable 1.3 XML.
     pub fn export_catalog_votable_xml(&self, mask: &[u8]) -> Result<String, JsValue> {
         self.export_catalog_votable_xml_key(mask)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Exports active slot A metadata and selected catalog objects as JSON.
+    pub fn export_catalog_json(&self, mask: &[u8]) -> Result<String, JsValue> {
+        self.export_catalog_json_key(mask)
             .map_err(JsValue::from_str)
     }
 

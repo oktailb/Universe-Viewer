@@ -1924,3 +1924,62 @@ pub fn export_catalog_votable_xml(catalog: &Catalog) -> String {
     let refs: Vec<&CatalogObject> = catalog.objects.iter().collect();
     export_objects_votable_xml(&catalog.name, &refs)
 }
+
+/// Active model metadata recorded alongside exported catalog JSON selections.
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogJsonModelMetadata {
+    /// Active cosmological model identifier.
+    pub id: String,
+    /// Metric geometry tag (`"flat"`, `"closed"`, or `"open"`).
+    pub geometry: String,
+    /// Active radial distance convention (`"comoving"` or `"angular_diameter"`).
+    pub radial_mode: String,
+    /// Active compact quotient topology (`"none"`, `"flat_torus"`, `"poincare_s3"`).
+    pub topology: String,
+    /// Live scalar parameters mapped by ID.
+    pub parameters: std::collections::BTreeMap<String, f64>,
+}
+
+/// Serializes selected [`CatalogObject`] entries plus active model metadata into pretty JSON.
+pub fn export_objects_json(
+    catalog_name: &str,
+    total_count: usize,
+    model: CatalogJsonModelMetadata,
+    objects: &[&CatalogObject],
+) -> Result<String, serde_json::Error> {
+    #[derive(Serialize)]
+    struct JsonCatalogObject {
+        id: Option<String>,
+        ra_deg: f64,
+        dec_deg: f64,
+        redshift: f64,
+        magnitude: Option<f64>,
+    }
+
+    #[derive(Serialize)]
+    struct JsonCatalogExport<'a> {
+        catalog_name: &'a str,
+        selected_count: usize,
+        total_count: usize,
+        model: CatalogJsonModelMetadata,
+        objects: Vec<JsonCatalogObject>,
+    }
+
+    let payload = JsonCatalogExport {
+        catalog_name,
+        selected_count: objects.len(),
+        total_count,
+        model,
+        objects: objects
+            .iter()
+            .map(|obj| JsonCatalogObject {
+                id: obj.id.clone(),
+                ra_deg: obj.ra_rad.to_degrees().rem_euclid(360.0),
+                dec_deg: obj.dec_rad.to_degrees(),
+                redshift: obj.redshift,
+                magnitude: obj.magnitude,
+            })
+            .collect(),
+    };
+    serde_json::to_string_pretty(&payload)
+}

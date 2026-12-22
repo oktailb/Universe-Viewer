@@ -161,6 +161,14 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await isolateToggle.check();
     await expect(isolateToggle).toBeChecked();
 
+    const selJsonBtn = page.getByTestId("selection-export-json-btn");
+    await expect(selJsonBtn).toBeEnabled();
+    const [dlSelJson] = await Promise.all([
+      page.waitForEvent("download"),
+      selJsonBtn.click(),
+    ]);
+    expect(dlSelJson.suggestedFilename()).toMatch(/^universe_catalog_selection_\d+\.json$/);
+
     await page.getByTestId("selection-clear-btn").click();
     await expect(isolateToggle).not.toBeChecked();
     await expect(isolateToggle).toBeDisabled();

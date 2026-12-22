@@ -158,6 +158,7 @@ export interface UiCallbacks {
   onOpenOnlineCatalog: () => void;
   onExportCatalog: () => void;
   onExportVotable?: () => void;
+  onExportJson?: () => void;
   onRestoreCache: () => void;
   onModelChange: (slot: ModelSlot, modelId: string) => void;
   onParameterChange: (slot: ModelSlot, paramId: string, value: number) => void;
@@ -330,6 +331,8 @@ export class DomUniverseUiController implements UniverseUiController {
   private catalogStatus: HTMLElement | null = null;
   private exportCatalogBtn: HTMLButtonElement | null = null;
   private exportVotableBtn: HTMLButtonElement | null = null;
+  private exportJsonBtn: HTMLButtonElement | null = null;
+  private selectionExportJsonBtn: HTMLButtonElement | null = null;
   private restoreCacheBtn: HTMLButtonElement | null = null;
   private meanDiffEl: HTMLElement | null = null;
   private maxDiffEl: HTMLElement | null = null;
@@ -459,6 +462,15 @@ export class DomUniverseUiController implements UniverseUiController {
     exportVotBtn.addEventListener("click", () => {
       this.callbacks.onExportVotable?.();
     });
+    const exportJsonBtn = document.createElement("button");
+    exportJsonBtn.type = "button";
+    exportJsonBtn.className = "header-btn";
+    exportJsonBtn.dataset.testid = "catalog-export-json-btn";
+    this.bindText(exportJsonBtn, "ui.catalog.export_json");
+    exportJsonBtn.disabled = true;
+    exportJsonBtn.addEventListener("click", () => {
+      this.callbacks.onExportJson?.();
+    });
     const restoreBtn = document.createElement("button");
     restoreBtn.type = "button";
     restoreBtn.className = "header-btn";
@@ -467,9 +479,10 @@ export class DomUniverseUiController implements UniverseUiController {
     restoreBtn.addEventListener("click", () => {
       this.callbacks.onRestoreCache();
     });
-    ioRow.append(exportBtn, exportVotBtn, restoreBtn);
+    ioRow.append(exportBtn, exportVotBtn, exportJsonBtn, restoreBtn);
     this.exportCatalogBtn = exportBtn;
     this.exportVotableBtn = exportVotBtn;
+    this.exportJsonBtn = exportJsonBtn;
     this.restoreCacheBtn = restoreBtn;
 
     this.catalogStatus = document.createElement("p");
@@ -861,8 +874,16 @@ export class DomUniverseUiController implements UniverseUiController {
     clearBtn.dataset.testid = "selection-clear-btn";
     clearBtn.disabled = true;
     clearBtn.addEventListener("click", () => this.callbacks.onSelectionClear());
-    btnRow.append(centerBtn, clearBtn);
+    const selJsonBtn = document.createElement("button");
+    selJsonBtn.type = "button";
+    selJsonBtn.className = "header-btn";
+    this.bindText(selJsonBtn, "ui.selection.export_json");
+    selJsonBtn.dataset.testid = "selection-export-json-btn";
+    selJsonBtn.disabled = true;
+    selJsonBtn.addEventListener("click", () => this.callbacks.onExportJson?.());
+    btnRow.append(centerBtn, selJsonBtn, clearBtn);
     this.selectionCenterBtn = centerBtn;
+    this.selectionExportJsonBtn = selJsonBtn;
     this.selectionClearBtn = clearBtn;
 
     const hint = document.createElement("p");
@@ -1366,6 +1387,7 @@ export class DomUniverseUiController implements UniverseUiController {
       }
       if (this.selectionCenterBtn) this.selectionCenterBtn.disabled = true;
       if (this.centerSelectionBtn) this.centerSelectionBtn.disabled = true;
+      if (this.selectionExportJsonBtn) this.selectionExportJsonBtn.disabled = true;
       if (this.selectionClearBtn) this.selectionClearBtn.disabled = true;
       return;
     }
@@ -1397,6 +1419,9 @@ export class DomUniverseUiController implements UniverseUiController {
     if (this.centerSelectionBtn) {
       this.centerSelectionBtn.disabled =
         summary.selected_count === 0 || !summary.centroid_xyz;
+    }
+    if (this.selectionExportJsonBtn) {
+      this.selectionExportJsonBtn.disabled = summary.selected_count === 0;
     }
     if (this.selectionClearBtn) {
       this.selectionClearBtn.disabled = false;
@@ -2032,6 +2057,9 @@ export class DomUniverseUiController implements UniverseUiController {
     }
     if (this.exportVotableBtn) {
       this.exportVotableBtn.disabled = count === 0;
+    }
+    if (this.exportJsonBtn) {
+      this.exportJsonBtn.disabled = count === 0;
     }
     if (!this.catalogStatus) {
       return;

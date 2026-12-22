@@ -129,6 +129,7 @@ interface WasmSessionHandle {
   append_catalog_dedup(raw: string, format: string): number;
   export_catalog_csv(mask: Uint8Array): string;
   export_catalog_votable_xml(mask: Uint8Array): string;
+  export_catalog_json(mask: Uint8Array): string;
   load_catalog_bytes(bytes: Uint8Array, format: string): number;
   set_sandbox_model(
     slot: string,
@@ -1261,6 +1262,31 @@ export async function bootstrap(): Promise<void> {
           new TextEncoder().encode(xml),
           filename,
           "application/x-votable+xml;charset=utf-8",
+        );
+      } catch (err) {
+        statusEl.textContent = formatErrorMessage(err);
+        statusEl.dataset.state = "error";
+      }
+    },
+    onExportJson: () => {
+      if (!session || session.object_count() === 0) {
+        return;
+      }
+      try {
+        const hasSelection =
+          Boolean(selectionLockedMask) && (lastSelection?.selected_count ?? 0) > 0;
+        const mask =
+          hasSelection && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
+        const json = session.export_catalog_json(mask);
+        const count =
+          hasSelection && lastSelection ? lastSelection.selected_count : session.object_count();
+        const filename = hasSelection
+          ? `universe_catalog_selection_${count}.json`
+          : `universe_catalog_${count}.json`;
+        triggerBlobDownload(
+          new TextEncoder().encode(json),
+          filename,
+          "application/json;charset=utf-8",
         );
       } catch (err) {
         statusEl.textContent = formatErrorMessage(err);

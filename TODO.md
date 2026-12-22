@@ -46,8 +46,8 @@ Ce document détaille uniquement le travail d'ingénierie à réaliser par ordre
   - [x] `vsl.json` : vitesse de la lumière variable $c(z)$ paramétrée via expression Sandbox validée.
   - [x] `bounce_torsion.json` : cosmologie à rebond analytique non singulière (ex. terme $-\Omega_{\mathrm{tor}}(1+z)^6$) testant aussi les bornes de domaine.
   - [x] `mond_effective.json` : paramétrisation effective de gravité modifiée à grand redshift.
-- [ ] **Export JSON d'une sélection hypercube 4D (`uv-wasm`, `ui/`)** :
-  - Ajouter `export_catalog_json(mask)` exportant métadonnées du modèle actif + tableau d'objets sélectionnés (`id, ra_deg, dec_deg, redshift, magnitude`).
+- [x] **Export JSON d'une sélection hypercube 4D (`uv-wasm`, `ui/`)** :
+  - [x] Ajouter `export_catalog_json(mask)` exportant métadonnées du modèle actif + tableau d'objets sélectionnés (`id, ra_deg, dec_deg, redshift, magnitude`).
 - [ ] **Web Worker haute volumétrie ($> 10^6$ objets)** :
   - Instancier `UniverseSession` dans un Worker dédié et transférer les `Float32Array` de positions/scalaires vers le thread principal via buffers `Transferable`.
 - [ ] **Hygiène continue** :

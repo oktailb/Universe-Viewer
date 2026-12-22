@@ -171,6 +171,7 @@
     "ui.omega_plane.causal_unavailable": "Cellules causales (A) : hors domaine",
     "ui.diagnostics.toggle": "Graphes",
     "ui.diagnostics.title": "Courbes diagnostiques",
+    "ui.diagnostics.multi_mode": "Multi-courbes simultanées",
     "ui.diagnostics.kind.distance": "Distance comobile d(z) [Mpc]",
     "ui.diagnostics.kind.lookback": "Temps de regard en arrière t_L(z) [Gyr]",
     "ui.diagnostics.kind.scale_factor": "Facteur d'échelle a(t) [Gyr → a]",

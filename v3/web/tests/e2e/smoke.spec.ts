@@ -248,6 +248,18 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     const selBox = await kindSelect.boundingBox();
     expect(selBox?.width ?? 0).toBeGreaterThan(150);
 
+    // Mode multi-courbes simultanées : grille 2×2 + export SVG multi-panneaux.
+    await page.getByTestId("diagnostics-multi-toggle").check();
+    await expect(page.getByTestId("diagnostics-multi-chips")).toBeVisible();
+    await expect(kindSelect).toBeHidden();
+    const [dlMultiSvg] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByTestId("diagnostics-export-svg-btn").click(),
+    ]);
+    expect(dlMultiSvg.suggestedFilename()).toBe("universe_diagnostic_multi.svg");
+    await page.getByTestId("diagnostics-multi-toggle").uncheck();
+    await expect(kindSelect).toBeVisible();
+
     // Fenêtre Sandbox : ouverte par-dessus Diagnostics et appliquée sur le slot B sans écraser A.
     await page.getByTestId("sandbox-toggle").click();
     await expect(page.getByTestId("sandbox-window")).toBeVisible();

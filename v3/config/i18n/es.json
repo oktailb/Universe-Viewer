@@ -171,6 +171,7 @@
     "ui.omega_plane.causal_unavailable": "Celdas causales (A): fuera de dominio",
     "ui.diagnostics.toggle": "Gráficos",
     "ui.diagnostics.title": "Curvas diagnósticas",
+    "ui.diagnostics.multi_mode": "Cuadrícula multicurva",
     "ui.diagnostics.kind.distance": "Distancia comóvil d(z) [Mpc]",
     "ui.diagnostics.kind.lookback": "Tiempo retrospectivo t_L(z) [Gyr]",
     "ui.diagnostics.kind.scale_factor": "Factor de escala a(t) [Gyr → a]",

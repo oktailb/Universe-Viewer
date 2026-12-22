@@ -171,6 +171,7 @@
     "ui.omega_plane.causal_unavailable": "Causal cells (A): out of domain",
     "ui.diagnostics.toggle": "Graphs",
     "ui.diagnostics.title": "Diagnostic curves",
+    "ui.diagnostics.multi_mode": "Multi-curve grid",
     "ui.diagnostics.kind.distance": "Comoving distance d(z) [Mpc]",
     "ui.diagnostics.kind.lookback": "Lookback time t_L(z) [Gyr]",
     "ui.diagnostics.kind.scale_factor": "Scale factor a(t) [Gyr → a]",

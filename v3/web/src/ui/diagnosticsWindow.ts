@@ -1,5 +1,6 @@
 /**
- * Floating cosmological diagnostic curve viewer ($d_C(z)$, $t_L(z)$, $a(t)$, $1/\sqrt{P(a)}$, $N(z)$, $\xi(r)$).
+ * Floating cosmological diagnostic curve viewer ($d_C(z)$, $t_L(z)$, $a(t)$, $1/\sqrt{P(a)}$, $N(z)$, $\xi(r)$),
+ * supporting single-plot inspection as well as simultaneous multi-curve grid comparison.
  */
 
 import { t } from "../i18n.js";
@@ -73,11 +74,37 @@ export interface DiagnosticsCallbacks {
   getExportMetadata?: () => ExportMetadataHeader;
 }
 
-const CANVAS_WIDTH_PX = 350;
-const CANVAS_HEIGHT_PX = 220;
+interface DiagnosticPanelSnapshot {
+  kind: DiagnosticCurveKind;
+  labelKey: string;
+  curveA?: Curve2DDto | null;
+  curveB?: Curve2DDto | null;
+  histogram?: RedshiftHistogramDto | null;
+  correlation?: CorrelationReportDto | null;
+}
+
+const CURVE_DEFS: readonly { kind: DiagnosticCurveKind; labelKey: string; shortLabel: string }[] = [
+  { kind: "distance", labelKey: "ui.diagnostics.kind.distance", shortLabel: "d(z)" },
+  { kind: "lookback", labelKey: "ui.diagnostics.kind.lookback", shortLabel: "t_L(z)" },
+  { kind: "scale_factor", labelKey: "ui.diagnostics.kind.scale_factor", shortLabel: "a(t)" },
+  { kind: "integrand", labelKey: "ui.diagnostics.kind.integrand", shortLabel: "1/√P(a)" },
+  { kind: "redshift_hist", labelKey: "ui.diagnostics.kind.redshift_hist", shortLabel: "N(z)" },
+  { kind: "correlation_xi", labelKey: "ui.diagnostics.kind.correlation_xi", shortLabel: "ξ(r)" },
+];
+
+const CURVE_LABEL_KEY_BY_KIND = new Map<DiagnosticCurveKind, string>(
+  CURVE_DEFS.map((d) => [d.kind, d.labelKey]),
+);
+
+const CANVAS_WIDTH_PX = 420;
+const CANVAS_HEIGHT_PX = 260;
+const MULTI_SVG_CELL_W = 340;
+const MULTI_SVG_CELL_H = 210;
+const MULTI_GAP_PX = 10;
 const PAD_LEFT_PX = 46;
 const PAD_RIGHT_PX = 12;
-const PAD_TOP_PX = 12;
+const PAD_TOP_SINGLE_PX = 12;
+const PAD_TOP_TITLE_PX = 26;
 const PAD_BOTTOM_PX = 24;
 const DEFAULT_Z_MAX = 4.0;
 const DEFAULT_CORR_RMAX_MPC = 0;
@@ -85,6 +112,7 @@ const DEFAULT_HIST_BINS = 24;
 const MIN_HIST_BINS = 4;
 const MAX_HIST_BINS = 80;
 const BG_COLOR = "#080a12";
+const PANEL_BORDER_COLOR = "#1e293b";
 const GRID_COLOR = "rgba(147, 161, 190, 0.18)";
 const ZERO_LINE_COLOR = "rgba(147, 161, 190, 0.55)";
 const AXIS_COLOR = "rgba(147, 161, 190, 0.65)";
@@ -95,6 +123,15 @@ export class DiagnosticsWindow {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private kindSelect: HTMLSelectElement | null = null;
+  private multiToggleBox: HTMLInputElement | null = null;
+  private multiChipsEl: HTMLElement | null = null;
+  private multiMode = false;
+  private readonly selectedKinds = new Set<DiagnosticCurveKind>([
+    "distance",
+    "lookback",
+    "scale_factor",
+    "integrand",
+  ]);
   private zMaxWrap: HTMLElement | null = null;
   private zMaxInput: HTMLInputElement | null = null;
   private rMaxWrap: HTMLElement | null = null;
@@ -116,10 +153,7 @@ export class DiagnosticsWindow {
   private swatchB: HTMLElement | null = null;
   private legendObsItem: HTMLElement | null = null;
   private legendBItem: HTMLElement | null = null;
-  private lastCurveA: Curve2DDto | null = null;
-  private lastCurveB: Curve2DDto | null = null;
-  private lastHistogram: RedshiftHistogramDto | null = null;
-  private lastCorrelation: CorrelationReportDto | null = null;
+  private lastSnapshots: DiagnosticPanelSnapshot[] = [];
 
   mount(root: HTMLElement, onClose: () => void, callbacks: DiagnosticsCallbacks): void {
     this.callbacks = callbacks;
@@ -144,17 +178,10 @@ export class DiagnosticsWindow {
 
     const kindSelect = document.createElement("select");
     kindSelect.dataset.testid = "diagnostics-kind-select";
-    for (const [val, key] of [
-      ["distance", "ui.diagnostics.kind.distance"],
-      ["lookback", "ui.diagnostics.kind.lookback"],
-      ["scale_factor", "ui.diagnostics.kind.scale_factor"],
-      ["integrand", "ui.diagnostics.kind.integrand"],
-      ["redshift_hist", "ui.diagnostics.kind.redshift_hist"],
-      ["correlation_xi", "ui.diagnostics.kind.correlation_xi"],
-    ] as const) {
+    for (const def of CURVE_DEFS) {
       const opt = document.createElement("option");
-      opt.value = val;
-      bindText(opt, key);
+      opt.value = def.kind;
+      bindText(opt, def.labelKey);
       kindSelect.append(opt);
     }
     kindSelect.addEventListener("change", () => this.refresh());
@@ -214,6 +241,61 @@ export class DiagnosticsWindow {
     this.rMaxInput = rMaxInput;
     this.binsWrap = binsWrap;
     this.binsInput = binsInput;
+
+    const multiRow = document.createElement("label");
+    multiRow.className = "checkbox-row";
+    const multiBox = document.createElement("input");
+    multiBox.type = "checkbox";
+    multiBox.checked = this.multiMode;
+    multiBox.dataset.testid = "diagnostics-multi-toggle";
+    const multiText = document.createElement("span");
+    bindText(multiText, "ui.diagnostics.multi_mode");
+    multiRow.append(multiBox, multiText);
+    this.multiToggleBox = multiBox;
+
+    const multiChips = document.createElement("div");
+    multiChips.className = "diagnostics-multi-chips";
+    multiChips.dataset.testid = "diagnostics-multi-chips";
+    multiChips.hidden = !this.multiMode;
+    const chipInputs = new Map<DiagnosticCurveKind, HTMLInputElement>();
+    for (const def of CURVE_DEFS) {
+      const chip = document.createElement("label");
+      chip.className = "diagnostics-chip";
+      chip.title = t(def.labelKey);
+      this.i18nUpdaters.push(() => {
+        chip.title = t(def.labelKey);
+      });
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = this.selectedKinds.has(def.kind);
+      box.dataset.testid = `diagnostics-chip-${def.kind}`;
+      box.addEventListener("change", () => {
+        if (box.checked) {
+          this.selectedKinds.add(def.kind);
+        } else if (this.selectedKinds.size > 1) {
+          this.selectedKinds.delete(def.kind);
+        } else {
+          // Always keep at least one active curve plotted.
+          box.checked = true;
+          return;
+        }
+        this.refresh();
+      });
+      const span = document.createElement("span");
+      span.textContent = def.shortLabel;
+      chip.append(box, span);
+      multiChips.append(chip);
+      chipInputs.set(def.kind, box);
+    }
+    this.multiChipsEl = multiChips;
+
+    multiBox.addEventListener("change", () => {
+      this.multiMode = multiBox.checked;
+      kindSelect.hidden = this.multiMode;
+      multiChips.hidden = !this.multiMode;
+      root.classList.toggle("multi-active", this.multiMode);
+      this.refresh();
+    });
 
     const selRow = document.createElement("label");
     selRow.className = "checkbox-row";
@@ -291,8 +373,7 @@ export class DiagnosticsWindow {
     exportPngBtn.addEventListener("click", () => {
       const url = this.capturePngDataUrl();
       if (url) {
-        const kind = (this.kindSelect?.value ?? "distance") as DiagnosticCurveKind;
-        triggerDataUrlDownload(url, `universe_diagnostic_${kind}.png`);
+        triggerDataUrlDownload(url, `universe_diagnostic_${this.exportSlug()}.png`);
       }
     });
 
@@ -304,17 +385,16 @@ export class DiagnosticsWindow {
     exportSvgBtn.addEventListener("click", () => {
       const svg = this.exportSvg();
       if (svg) {
-        const kind = (this.kindSelect?.value ?? "distance") as DiagnosticCurveKind;
         triggerBlobDownload(
           new TextEncoder().encode(svg),
-          `universe_diagnostic_${kind}.svg`,
+          `universe_diagnostic_${this.exportSlug()}.svg`,
           "image/svg+xml;charset=utf-8",
         );
       }
     });
 
     exportRow.append(exportPngBtn, exportSvgBtn);
-    body.append(controls, selRow, canvasWrap, legend, statusEl, exportRow);
+    body.append(controls, multiRow, multiChips, selRow, canvasWrap, legend, statusEl, exportRow);
     root.append(titleBar, body);
 
     this.resizeObserver?.disconnect();
@@ -325,6 +405,13 @@ export class DiagnosticsWindow {
       this.resizeObserver.observe(canvasWrap);
     }
     this.syncCanvasSize(canvasWrap);
+  }
+
+  private exportSlug(): string {
+    if (this.multiMode && this.lastSnapshots.length > 1) {
+      return "multi";
+    }
+    return this.lastSnapshots[0]?.kind ?? this.kindSelect?.value ?? "distance";
   }
 
   private syncCanvasSize(host: HTMLElement): void {
@@ -342,8 +429,13 @@ export class DiagnosticsWindow {
   }
 
   exportSvg(): string | null {
-    const kind = (this.kindSelect?.value ?? "distance") as DiagnosticCurveKind;
-    const title = this.kindSelect?.selectedOptions[0]?.textContent ?? t("ui.diagnostics.title");
+    if (this.lastSnapshots.length === 0) {
+      return null;
+    }
+    const isMulti = this.multiMode && this.lastSnapshots.length > 1;
+    const title = isMulti
+      ? `${t("ui.diagnostics.title")} — ${t("ui.diagnostics.multi_mode")}`
+      : (this.kindSelect?.selectedOptions[0]?.textContent ?? t("ui.diagnostics.title"));
     const baseMeta: ExportMetadataHeader = this.callbacks?.getExportMetadata?.() ?? {
       title,
       modelSummary: title,
@@ -353,21 +445,506 @@ export class DiagnosticsWindow {
     };
     const meta: ExportMetadataHeader = { ...baseMeta, title };
     const pad = 16;
-    const w = CANVAS_WIDTH_PX;
-    const h = CANVAS_HEIGHT_PX;
-    const totalW = w + pad * 2;
-    const totalH = SVG_HEADER_HEIGHT_PX + pad + h + 32;
-    const plotW = w - PAD_LEFT_PX - PAD_RIGHT_PX;
-    const plotH = h - PAD_TOP_PX - PAD_BOTTOM_PX;
+
+    const cols = isMulti ? 2 : 1;
+    const rows = Math.ceil(this.lastSnapshots.length / cols);
+    const cellW = isMulti ? MULTI_SVG_CELL_W : Math.max(CANVAS_WIDTH_PX, this.canvas?.width ?? CANVAS_WIDTH_PX);
+    const cellH = isMulti ? MULTI_SVG_CELL_H : Math.max(CANVAS_HEIGHT_PX, this.canvas?.height ?? CANVAS_HEIGHT_PX);
+    const bodyW = cols * cellW + (cols - 1) * MULTI_GAP_PX;
+    const bodyH = rows * cellH + (rows - 1) * MULTI_GAP_PX;
+    const totalW = bodyW + pad * 2;
+    const totalH = SVG_HEADER_HEIGHT_PX + pad + bodyH + 32;
 
     const out: string[] = [
       `<?xml version="1.0" encoding="UTF-8"?>`,
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}">`,
       `<rect x="0" y="0" width="${totalW}" height="${totalH}" fill="#0b101b"/>`,
       renderMetadataCartoucheSvg(meta, totalW, pad),
-      `<svg x="${pad}" y="${SVG_HEADER_HEIGHT_PX + pad}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`,
-      `<rect x="0" y="0" width="${w}" height="${h}" fill="${BG_COLOR}" stroke="#334155" stroke-width="1"/>`,
     ];
+
+    this.lastSnapshots.forEach((snap, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const x = pad + col * (cellW + MULTI_GAP_PX);
+      const y = SVG_HEADER_HEIGHT_PX + pad + row * (cellH + MULTI_GAP_PX);
+      this.appendPanelSvgOnRect(out, x, y, cellW, cellH, snap, isMulti);
+    });
+
+    const summary = this.statusEl?.textContent ?? "";
+    if (summary) {
+      out.push(
+        `<text x="${pad}" y="${SVG_HEADER_HEIGHT_PX + pad + bodyH + 20}" font-family="system-ui,sans-serif" font-size="11" fill="#94a3b8">${escapeSvgText(summary)}</text>`,
+      );
+    }
+    out.push(`</svg>`);
+    return out.join("\n");
+  }
+
+  capturePngDataUrl(): string | null {
+    const src = this.canvas;
+    if (!src || src.width <= 0 || src.height <= 0) {
+      return null;
+    }
+    const pad = 16;
+    const headerH = 26;
+    const footerH = 24;
+    const out = document.createElement("canvas");
+    out.width = src.width + pad * 2;
+    out.height = src.height + headerH + footerH + pad;
+    const ctx = out.getContext("2d");
+    if (!ctx) {
+      return src.toDataURL("image/png");
+    }
+    ctx.fillStyle = BG_COLOR;
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.font = "bold 13px sans-serif";
+    ctx.fillStyle = "#e2e8f0";
+    const title =
+      this.multiMode && this.lastSnapshots.length > 1
+        ? `${t("ui.diagnostics.title")} — ${t("ui.diagnostics.multi_mode")}`
+        : (this.kindSelect?.selectedOptions[0]?.textContent ?? t("ui.diagnostics.title"));
+    ctx.fillText(title, pad, 18);
+    ctx.drawImage(src, pad, headerH);
+    const summary = this.statusEl?.textContent ?? "";
+    if (summary) {
+      ctx.font = "11px sans-serif";
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText(summary, pad, headerH + src.height + 16);
+    }
+    return out.toDataURL("image/png");
+  }
+
+  setAbEnabled(enabled: boolean): void {
+    this.abEnabled = enabled;
+    if (this.legendBItem) {
+      this.legendBItem.hidden = !enabled;
+    }
+    this.refresh();
+  }
+
+  refreshLocale(): void {
+    for (const fn of this.i18nUpdaters) {
+      fn();
+    }
+    if (this.rootEl) {
+      this.refresh();
+    }
+  }
+
+  setHasSelection(hasSelection: boolean): void {
+    this.hasSelection = hasSelection;
+    if (this.selectionOnlyBox) {
+      this.selectionOnlyBox.disabled = !hasSelection;
+      if (!hasSelection) {
+        this.selectionOnlyBox.checked = false;
+      }
+    }
+    const activeKinds = this.activeKinds();
+    if (activeKinds.includes("redshift_hist") || activeKinds.includes("correlation_xi")) {
+      this.refresh();
+    }
+  }
+
+  setColors(colorA: string, colorB: string): void {
+    this.colorA = colorA;
+    this.colorB = colorB;
+    if (this.swatchA) this.swatchA.style.background = colorA;
+    if (this.swatchB) this.swatchB.style.background = colorB;
+    this.refresh();
+  }
+
+  private activeKinds(): DiagnosticCurveKind[] {
+    if (!this.multiMode) {
+      return [(this.kindSelect?.value ?? "distance") as DiagnosticCurveKind];
+    }
+    return CURVE_DEFS.map((d) => d.kind).filter((k) => this.selectedKinds.has(k));
+  }
+
+  refresh(): void {
+    if (!this.callbacks || !this.canvas || !this.ctx || !this.kindSelect || !this.zMaxInput) {
+      return;
+    }
+    const kinds = this.activeKinds();
+    const hasHist = kinds.includes("redshift_hist");
+    const hasCorr = kinds.includes("correlation_xi");
+    const hasCosmo = kinds.some((k) => k !== "redshift_hist" && k !== "correlation_xi");
+    const hasCatalogStat = hasHist || hasCorr;
+
+    if (this.zMaxWrap) this.zMaxWrap.hidden = !hasCosmo;
+    if (this.rMaxWrap) this.rMaxWrap.hidden = !hasCorr;
+    if (this.binsWrap) this.binsWrap.hidden = !hasCatalogStat;
+    if (this.selectionOnlyRow) this.selectionOnlyRow.hidden = !hasCatalogStat;
+    if (this.legendObsItem) this.legendObsItem.hidden = !hasHist;
+
+    const zMax = Math.max(0.2, Number(this.zMaxInput.value) || DEFAULT_Z_MAX);
+    const bins = Math.max(
+      MIN_HIST_BINS,
+      Math.min(MAX_HIST_BINS, Math.round(Number(this.binsInput?.value) || DEFAULT_HIST_BINS)),
+    );
+    if (this.binsInput) this.binsInput.value = String(bins);
+    const rMax = Math.max(0, Number(this.rMaxInput?.value) || DEFAULT_CORR_RMAX_MPC);
+    const selOnly = Boolean(this.hasSelection && this.selectionOnlyBox?.checked);
+
+    const snapshots: DiagnosticPanelSnapshot[] = kinds.map((kind) => {
+      const labelKey = CURVE_LABEL_KEY_BY_KIND.get(kind) ?? "ui.diagnostics.title";
+      if (kind === "redshift_hist") {
+        return {
+          kind,
+          labelKey,
+          histogram: this.callbacks?.fetchRedshiftHistogram(bins, selOnly) ?? null,
+        };
+      }
+      if (kind === "correlation_xi") {
+        return {
+          kind,
+          labelKey,
+          correlation: this.callbacks?.fetchCorrelationXi(bins, rMax, selOnly) ?? null,
+        };
+      }
+      const curveA = this.callbacks?.fetchCurve("A", kind, zMax) ?? null;
+      const curveB = this.abEnabled ? (this.callbacks?.fetchCurve("B", kind, zMax) ?? null) : null;
+      return { kind, labelKey, curveA, curveB };
+    });
+    this.lastSnapshots = snapshots;
+
+    const ctx = this.ctx;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    ctx.fillStyle = BG_COLOR;
+    ctx.fillRect(0, 0, w, h);
+
+    const isMulti = this.multiMode && snapshots.length > 1;
+    const cols = isMulti ? 2 : 1;
+    const rows = Math.ceil(snapshots.length / cols);
+    const gap = isMulti ? MULTI_GAP_PX : 0;
+    const cellW = Math.floor((w - gap * (cols - 1)) / cols);
+    const cellH = Math.floor((h - gap * (rows - 1)) / rows);
+
+    const notes: string[] = [];
+    snapshots.forEach((snap, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const rx = col * (cellW + gap);
+      const ry = row * (cellH + gap);
+      const note = this.drawPanelOnCanvasRect(ctx, rx, ry, cellW, cellH, snap, isMulti);
+      if (note) {
+        notes.push(note);
+      }
+    });
+
+    if (this.statusEl) {
+      this.statusEl.textContent = isMulti ? notes.join(" · ") : (notes[0] ?? "");
+    }
+  }
+
+  private drawPlotFrame(
+    ctx: CanvasRenderingContext2D,
+    rx: number,
+    ry: number,
+    w: number,
+    h: number,
+    padTop: number,
+    xMin: number,
+    xMax: number,
+    yMin: number,
+    yMax: number,
+  ): { toCanvas: (x: number, y: number) => [number, number] } {
+    const plotW = Math.max(10, w - PAD_LEFT_PX - PAD_RIGHT_PX);
+    const plotH = Math.max(10, h - padTop - PAD_BOTTOM_PX);
+    const xSpan = Math.max(1e-9, xMax - xMin);
+    const ySpan = Math.max(1e-9, yMax - yMin);
+
+    const toCanvas = (x: number, y: number): [number, number] => [
+      rx + PAD_LEFT_PX + ((x - xMin) / xSpan) * plotW,
+      ry + padTop + (1 - (y - yMin) / ySpan) * plotH,
+    ];
+
+    ctx.strokeStyle = GRID_COLOR;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i <= 4; i += 1) {
+      const gx = rx + PAD_LEFT_PX + (i / 4) * plotW;
+      const gy = ry + padTop + (i / 4) * plotH;
+      ctx.moveTo(gx, ry + padTop);
+      ctx.lineTo(gx, ry + padTop + plotH);
+      ctx.moveTo(rx + PAD_LEFT_PX, gy);
+      ctx.lineTo(rx + PAD_LEFT_PX + plotW, gy);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = AXIS_COLOR;
+    ctx.font = "10px system-ui, sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText(yMax.toPrecision(3), rx + PAD_LEFT_PX - 4, ry + padTop + 8);
+    ctx.fillText(yMin.toPrecision(3), rx + PAD_LEFT_PX - 4, ry + padTop + plotH);
+    ctx.textAlign = "center";
+    ctx.fillText(xMin.toPrecision(3), rx + PAD_LEFT_PX + 8, ry + h - 6);
+    ctx.fillText(xMax.toPrecision(3), rx + PAD_LEFT_PX + plotW - 10, ry + h - 6);
+
+    return { toCanvas };
+  }
+
+  private drawPanelOnCanvasRect(
+    ctx: CanvasRenderingContext2D,
+    rx: number,
+    ry: number,
+    w: number,
+    h: number,
+    snap: DiagnosticPanelSnapshot,
+    showTitle: boolean,
+  ): string {
+    const padTop = showTitle ? PAD_TOP_TITLE_PX : PAD_TOP_SINGLE_PX;
+    if (showTitle) {
+      ctx.strokeStyle = PANEL_BORDER_COLOR;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = "600 11px system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(t(snap.labelKey), rx + 8, ry + 16, Math.max(40, w - 16));
+    }
+
+    const drawEmpty = (msg: string): string => {
+      if (showTitle) {
+        ctx.fillStyle = AXIS_COLOR;
+        ctx.font = "10.5px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(msg, rx + w / 2, ry + h / 2, Math.max(40, w - 20));
+        return "";
+      }
+      return msg;
+    };
+
+    if (snap.kind === "redshift_hist") {
+      const hist = snap.histogram ?? null;
+      if (!hist || hist.total_count === 0 || hist.bins.length === 0) {
+        return drawEmpty(t("ui.diagnostics.no_catalog"));
+      }
+      let yMax = 1;
+      for (const bin of hist.bins) {
+        if (bin.observed_count > yMax) yMax = bin.observed_count;
+        if (bin.expected_a !== null && bin.expected_a > yMax) yMax = bin.expected_a;
+        if (bin.expected_b !== null && bin.expected_b > yMax) yMax = bin.expected_b;
+      }
+      const { toCanvas } = this.drawPlotFrame(ctx, rx, ry, w, h, padTop, hist.z_min, hist.z_max, 0, yMax);
+      const [, yZero] = toCanvas(hist.z_min, 0);
+
+      ctx.fillStyle = HIST_BAR_COLOR;
+      ctx.strokeStyle = HIST_BAR_STROKE;
+      ctx.lineWidth = 1;
+      for (const bin of hist.bins) {
+        const [x0, yTop] = toCanvas(bin.z_low, bin.observed_count);
+        const [x1] = toCanvas(bin.z_high, 0);
+        const barW = Math.max(1, x1 - x0 - 1);
+        ctx.fillRect(x0, yTop, barW, Math.max(0, yZero - yTop));
+        if (bin.observed_count > 0) {
+          ctx.strokeRect(x0, yTop, barW, Math.max(0, yZero - yTop));
+        }
+      }
+
+      const drawExpected = (
+        pick: (b: RedshiftHistogramBinDto) => number | null,
+        color: string,
+        dash: number[],
+      ): boolean => {
+        const pts: [number, number][] = [];
+        for (const bin of hist.bins) {
+          const val = pick(bin);
+          if (val === null) return false;
+          pts.push(toCanvas(0.5 * (bin.z_low + bin.z_high), val));
+        }
+        if (pts.length < 2) return false;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.setLineDash(dash);
+        ctx.beginPath();
+        pts.forEach(([px, py], idx) => {
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+        ctx.setLineDash([]);
+        return true;
+      };
+
+      const okA = drawExpected((b) => b.expected_a, this.colorA, []);
+      const okB = this.abEnabled ? drawExpected((b) => b.expected_b, this.colorB, [5, 3]) : true;
+      const summary = t("ui.diagnostics.hist_summary", {
+        count: hist.total_count,
+        zMin: hist.z_min.toFixed(2),
+        zMax: hist.z_max.toFixed(2),
+      });
+      if (!okA) {
+        return `${summary} · ${t("ui.slot.a.label")} : ${t("ui.diagnostics.unavailable")}`;
+      }
+      if (this.abEnabled && !okB) {
+        return `${summary} · ${t("ui.slot.b.label")} : ${t("ui.diagnostics.unavailable")}`;
+      }
+      return summary;
+    }
+
+    if (snap.kind === "correlation_xi") {
+      const report = snap.correlation ?? null;
+      if (!report || report.bins.length === 0 || report.total_count < 2) {
+        return drawEmpty(t("ui.diagnostics.no_pairs"));
+      }
+      let yMin = -0.25;
+      let yMax = 0.25;
+      for (const bin of report.bins) {
+        if (bin.xi_a !== null) {
+          const sig = bin.sigma_a ?? 0;
+          yMin = Math.min(yMin, bin.xi_a - sig);
+          yMax = Math.max(yMax, bin.xi_a + sig);
+        }
+        if (bin.xi_b !== null) {
+          yMin = Math.min(yMin, bin.xi_b);
+          yMax = Math.max(yMax, bin.xi_b);
+        }
+      }
+      const yPad = (yMax - yMin) * 0.08;
+      const { toCanvas } = this.drawPlotFrame(
+        ctx,
+        rx,
+        ry,
+        w,
+        h,
+        padTop,
+        0,
+        report.r_max_mpc,
+        yMin - yPad,
+        yMax + yPad,
+      );
+
+      const [xStart, yZero] = toCanvas(0, 0);
+      const [xEnd] = toCanvas(report.r_max_mpc, 0);
+      ctx.save();
+      ctx.strokeStyle = ZERO_LINE_COLOR;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(xStart, yZero);
+      ctx.lineTo(xEnd, yZero);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.strokeStyle = this.colorA;
+      ctx.globalAlpha = 0.45;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      for (const bin of report.bins) {
+        if (bin.xi_a === null || bin.sigma_a === null) continue;
+        const [px, yLo] = toCanvas(bin.r_mid_mpc, bin.xi_a - bin.sigma_a);
+        const [, yHi] = toCanvas(bin.r_mid_mpc, bin.xi_a + bin.sigma_a);
+        ctx.moveTo(px, yLo);
+        ctx.lineTo(px, yHi);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      const drawXi = (pick: (b: CorrelationBinDto) => number | null, color: string, dash: number[]): void => {
+        const pts: [number, number][] = [];
+        for (const bin of report.bins) {
+          const val = pick(bin);
+          if (val !== null) pts.push(toCanvas(bin.r_mid_mpc, val));
+        }
+        if (pts.length === 0) return;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.setLineDash(dash);
+        if (pts.length >= 2) {
+          ctx.beginPath();
+          pts.forEach(([px, py], idx) => {
+            if (idx === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.fillStyle = color;
+        for (const [px, py] of pts) {
+          ctx.beginPath();
+          ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      };
+
+      drawXi((b) => b.xi_a, this.colorA, []);
+      if (this.abEnabled) drawXi((b) => b.xi_b, this.colorB, [5, 3]);
+
+      return t("ui.diagnostics.corr_summary", {
+        sampled: report.sampled_count,
+        total: report.total_count,
+        random: report.random_count,
+        rMax: Math.round(report.r_max_mpc),
+        meanXi: report.mean_xi_a !== null ? report.mean_xi_a.toFixed(2) : t("ui.ab.na"),
+        peakSig:
+          report.peak_significance !== null ? report.peak_significance.toFixed(1) : t("ui.ab.na"),
+      });
+    }
+
+    const curveA = snap.curveA ?? null;
+    const curveB = snap.curveB ?? null;
+    const allPts = [...(curveA?.points ?? []), ...(curveB?.points ?? [])];
+    if (allPts.length < 2) {
+      return drawEmpty(t("ui.diagnostics.unavailable"));
+    }
+    let xMin = Infinity;
+    let xMax = -Infinity;
+    let yMin = Infinity;
+    let yMax = -Infinity;
+    for (const pt of allPts) {
+      if (pt.x < xMin) xMin = pt.x;
+      if (pt.x > xMax) xMax = pt.x;
+      if (pt.y < yMin) yMin = pt.y;
+      if (pt.y > yMax) yMax = pt.y;
+    }
+    if (yMin > 0 && yMin < 0.25 * yMax) yMin = 0;
+
+    const { toCanvas } = this.drawPlotFrame(ctx, rx, ry, w, h, padTop, xMin, xMax, yMin, yMax);
+    const drawCurve = (curve: Curve2DDto | null, color: string, dash: number[]): void => {
+      if (!curve || curve.points.length < 2) return;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      curve.points.forEach((pt, idx) => {
+        const [cx, cy] = toCanvas(pt.x, pt.y);
+        if (idx === 0) ctx.moveTo(cx, cy);
+        else ctx.lineTo(cx, cy);
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+    };
+    drawCurve(curveA, this.colorA, []);
+    drawCurve(curveB, this.colorB, [5, 3]);
+
+    return this.abEnabled && !curveB && !showTitle
+      ? `${t("ui.slot.b.label")} : ${t("ui.diagnostics.unavailable")}`
+      : "";
+  }
+
+  private appendPanelSvgOnRect(
+    out: string[],
+    rx: number,
+    ry: number,
+    w: number,
+    h: number,
+    snap: DiagnosticPanelSnapshot,
+    showTitle: boolean,
+  ): void {
+    const padTop = showTitle ? PAD_TOP_TITLE_PX : PAD_TOP_SINGLE_PX;
+    const plotW = Math.max(10, w - PAD_LEFT_PX - PAD_RIGHT_PX);
+    const plotH = Math.max(10, h - padTop - PAD_BOTTOM_PX);
+    out.push(
+      `<svg x="${rx}" y="${ry}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`,
+      `<rect x="0" y="0" width="${w}" height="${h}" fill="${BG_COLOR}" stroke="#334155" stroke-width="1"/>`,
+    );
+    if (showTitle) {
+      out.push(
+        `<text x="8" y="16" font-family="system-ui,sans-serif" font-size="11" font-weight="600" fill="#cbd5e1">${escapeSvgText(t(snap.labelKey))}</text>`,
+      );
+    }
 
     const addFrame = (
       xMin: number,
@@ -379,26 +956,26 @@ export class DiagnosticsWindow {
       const ySpan = Math.max(1e-9, yMax - yMin);
       for (let i = 0; i <= 4; i += 1) {
         const gx = PAD_LEFT_PX + (i / 4) * plotW;
-        const gy = PAD_TOP_PX + (i / 4) * plotH;
+        const gy = padTop + (i / 4) * plotH;
         out.push(
-          `<line x1="${gx.toFixed(1)}" y1="${PAD_TOP_PX}" x2="${gx.toFixed(1)}" y2="${PAD_TOP_PX + plotH}" stroke="#93a1be" stroke-opacity="0.2"/>`,
+          `<line x1="${gx.toFixed(1)}" y1="${padTop}" x2="${gx.toFixed(1)}" y2="${padTop + plotH}" stroke="#93a1be" stroke-opacity="0.2"/>`,
           `<line x1="${PAD_LEFT_PX}" y1="${gy.toFixed(1)}" x2="${PAD_LEFT_PX + plotW}" y2="${gy.toFixed(1)}" stroke="#93a1be" stroke-opacity="0.2"/>`,
         );
       }
       out.push(
-        `<text x="${PAD_LEFT_PX - 4}" y="${PAD_TOP_PX + 8}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(yMax.toPrecision(3))}</text>`,
-        `<text x="${PAD_LEFT_PX - 4}" y="${PAD_TOP_PX + plotH}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(yMin.toPrecision(3))}</text>`,
-        `<text x="${PAD_LEFT_PX}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(xMin.toPrecision(3))}</text>`,
+        `<text x="${PAD_LEFT_PX - 4}" y="${padTop + 8}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(yMax.toPrecision(3))}</text>`,
+        `<text x="${PAD_LEFT_PX - 4}" y="${padTop + plotH}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(yMin.toPrecision(3))}</text>`,
+        `<text x="${PAD_LEFT_PX + 8}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(xMin.toPrecision(3))}</text>`,
         `<text x="${PAD_LEFT_PX + plotW - 10}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(xMax.toPrecision(3))}</text>`,
       );
       return (x: number, y: number): [number, number] => [
         PAD_LEFT_PX + ((x - xMin) / xSpan) * plotW,
-        PAD_TOP_PX + (1 - (y - yMin) / ySpan) * plotH,
+        padTop + (1 - (y - yMin) / ySpan) * plotH,
       ];
     };
 
-    if (kind === "redshift_hist" && this.lastHistogram && this.lastHistogram.bins.length > 0) {
-      const hist = this.lastHistogram;
+    if (snap.kind === "redshift_hist" && snap.histogram && snap.histogram.bins.length > 0) {
+      const hist = snap.histogram;
       let yMax = 1;
       for (const bin of hist.bins) {
         if (bin.observed_count > yMax) yMax = bin.observed_count;
@@ -431,8 +1008,8 @@ export class DiagnosticsWindow {
       };
       addExpected((b) => b.expected_a, this.colorA, "");
       if (this.abEnabled) addExpected((b) => b.expected_b, this.colorB, "5 3");
-    } else if (kind === "correlation_xi" && this.lastCorrelation && this.lastCorrelation.bins.length > 0) {
-      const report = this.lastCorrelation;
+    } else if (snap.kind === "correlation_xi" && snap.correlation && snap.correlation.bins.length > 0) {
+      const report = snap.correlation;
       let yMin = -0.25;
       let yMax = 0.25;
       for (const bin of report.bins) {
@@ -481,467 +1058,35 @@ export class DiagnosticsWindow {
       addXi((b) => b.xi_a, this.colorA, "");
       if (this.abEnabled) addXi((b) => b.xi_b, this.colorB, "5 3");
     } else {
-      const allPts = [...(this.lastCurveA?.points ?? []), ...(this.lastCurveB?.points ?? [])];
-      if (allPts.length < 2) {
-        return null;
-      }
-      let xMin = Infinity;
-      let xMax = -Infinity;
-      let yMin = Infinity;
-      let yMax = -Infinity;
-      for (const pt of allPts) {
-        if (pt.x < xMin) xMin = pt.x;
-        if (pt.x > xMax) xMax = pt.x;
-        if (pt.y < yMin) yMin = pt.y;
-        if (pt.y > yMax) yMax = pt.y;
-      }
-      if (yMin > 0 && yMin < 0.25 * yMax) yMin = 0;
-      const toPt = addFrame(xMin, xMax, yMin, yMax);
-      const addCurve = (curve: Curve2DDto | null, color: string, dash: string): void => {
-        if (!curve || curve.points.length < 2) return;
-        const pts = curve.points
-          .map((pt) => {
-            const [cx, cy] = toPt(pt.x, pt.y);
-            return `${cx.toFixed(1)},${cy.toFixed(1)}`;
-          })
-          .join(" ");
-        const dashAttr = dash ? ` stroke-dasharray="${dash}"` : "";
-        out.push(`<polyline fill="none" stroke="${color}" stroke-width="2"${dashAttr} points="${pts}"/>`);
-      };
-      addCurve(this.lastCurveA, this.colorA, "");
-      if (this.abEnabled) addCurve(this.lastCurveB, this.colorB, "5 3");
-    }
-
-    const summary = this.statusEl?.textContent ?? "";
-    out.push(`</svg>`);
-    if (summary) {
-      out.push(
-        `<text x="${pad}" y="${SVG_HEADER_HEIGHT_PX + pad + h + 20}" font-family="system-ui,sans-serif" font-size="11" fill="#94a3b8">${escapeSvgText(summary)}</text>`,
-      );
-    }
-    out.push(`</svg>`);
-    return out.join("\n");
-  }
-
-  capturePngDataUrl(): string | null {
-    const src = this.canvas;
-    if (!src || src.width <= 0 || src.height <= 0) {
-      return null;
-    }
-    const pad = 16;
-    const headerH = 26;
-    const footerH = 24;
-    const out = document.createElement("canvas");
-    out.width = src.width + pad * 2;
-    out.height = src.height + headerH + footerH + pad;
-    const ctx = out.getContext("2d");
-    if (!ctx) {
-      return src.toDataURL("image/png");
-    }
-    ctx.fillStyle = BG_COLOR;
-    ctx.fillRect(0, 0, out.width, out.height);
-    ctx.font = "bold 13px sans-serif";
-    ctx.fillStyle = "#e2e8f0";
-    const title = this.kindSelect?.selectedOptions[0]?.textContent ?? t("ui.diagnostics.title");
-    ctx.fillText(title, pad, 18);
-    ctx.drawImage(src, pad, headerH);
-    const summary = this.statusEl?.textContent ?? "";
-    if (summary) {
-      ctx.font = "11px sans-serif";
-      ctx.fillStyle = "#94a3b8";
-      ctx.fillText(summary, pad, headerH + src.height + 16);
-    }
-    return out.toDataURL("image/png");
-  }
-
-  setAbEnabled(enabled: boolean): void {
-    this.abEnabled = enabled;
-    if (this.legendBItem) {
-      this.legendBItem.hidden = !enabled;
-    }
-    this.refresh();
-  }
-
-  refreshLocale(): void {
-    for (const fn of this.i18nUpdaters) {
-      fn();
-    }
-    if (this.rootEl) {
-      this.refresh();
-    }
-  }
-
-  setHasSelection(hasSelection: boolean): void {
-    this.hasSelection = hasSelection;
-    if (this.selectionOnlyBox) {
-      this.selectionOnlyBox.disabled = !hasSelection;
-      if (!hasSelection) {
-        this.selectionOnlyBox.checked = false;
-      }
-    }
-    if (this.kindSelect?.value === "redshift_hist" || this.kindSelect?.value === "correlation_xi") {
-      this.refresh();
-    }
-  }
-
-  setColors(colorA: string, colorB: string): void {
-    this.colorA = colorA;
-    this.colorB = colorB;
-    if (this.swatchA) this.swatchA.style.background = colorA;
-    if (this.swatchB) this.swatchB.style.background = colorB;
-    this.refresh();
-  }
-
-  refresh(): void {
-    if (!this.callbacks || !this.canvas || !this.ctx || !this.kindSelect || !this.zMaxInput) {
-      return;
-    }
-    const kind = this.kindSelect.value as DiagnosticCurveKind;
-    const isHist = kind === "redshift_hist";
-    const isCorr = kind === "correlation_xi";
-    const isCatalogStat = isHist || isCorr;
-    if (this.zMaxWrap) this.zMaxWrap.hidden = isCatalogStat;
-    if (this.rMaxWrap) this.rMaxWrap.hidden = !isCorr;
-    if (this.binsWrap) this.binsWrap.hidden = !isCatalogStat;
-    if (this.selectionOnlyRow) this.selectionOnlyRow.hidden = !isCatalogStat;
-    if (this.legendObsItem) this.legendObsItem.hidden = !isHist;
-
-    if (isCatalogStat) {
-      const bins = Math.max(
-        MIN_HIST_BINS,
-        Math.min(MAX_HIST_BINS, Math.round(Number(this.binsInput?.value) || DEFAULT_HIST_BINS)),
-      );
-      if (this.binsInput) this.binsInput.value = String(bins);
-      const selOnly = Boolean(this.hasSelection && this.selectionOnlyBox?.checked);
-      if (isHist) {
-        this.renderHistogram(this.callbacks.fetchRedshiftHistogram(bins, selOnly));
-      } else {
-        const rMax = Math.max(0, Number(this.rMaxInput?.value) || DEFAULT_CORR_RMAX_MPC);
-        this.renderCorrelationXi(this.callbacks.fetchCorrelationXi(bins, rMax, selOnly));
-      }
-      return;
-    }
-
-    const zMax = Math.max(0.2, Number(this.zMaxInput.value) || DEFAULT_Z_MAX);
-    const curveA = this.callbacks.fetchCurve("A", kind, zMax);
-    const curveB = this.abEnabled ? this.callbacks.fetchCurve("B", kind, zMax) : null;
-    this.renderCurves(curveA, curveB);
-  }
-
-  private drawPlotFrame(
-    ctx: CanvasRenderingContext2D,
-    w: number,
-    h: number,
-    xMin: number,
-    xMax: number,
-    yMin: number,
-    yMax: number,
-  ): { toCanvas: (x: number, y: number) => [number, number] } {
-    const plotW = w - PAD_LEFT_PX - PAD_RIGHT_PX;
-    const plotH = h - PAD_TOP_PX - PAD_BOTTOM_PX;
-    const xSpan = Math.max(1e-9, xMax - xMin);
-    const ySpan = Math.max(1e-9, yMax - yMin);
-
-    const toCanvas = (x: number, y: number): [number, number] => [
-      PAD_LEFT_PX + ((x - xMin) / xSpan) * plotW,
-      PAD_TOP_PX + (1 - (y - yMin) / ySpan) * plotH,
-    ];
-
-    ctx.strokeStyle = GRID_COLOR;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let i = 0; i <= 4; i += 1) {
-      const gx = PAD_LEFT_PX + (i / 4) * plotW;
-      const gy = PAD_TOP_PX + (i / 4) * plotH;
-      ctx.moveTo(gx, PAD_TOP_PX);
-      ctx.lineTo(gx, PAD_TOP_PX + plotH);
-      ctx.moveTo(PAD_LEFT_PX, gy);
-      ctx.lineTo(PAD_LEFT_PX + plotW, gy);
-    }
-    ctx.stroke();
-
-    ctx.fillStyle = AXIS_COLOR;
-    ctx.font = "10px system-ui, sans-serif";
-    ctx.textAlign = "right";
-    ctx.fillText(yMax.toPrecision(3), PAD_LEFT_PX - 4, PAD_TOP_PX + 8);
-    ctx.fillText(yMin.toPrecision(3), PAD_LEFT_PX - 4, PAD_TOP_PX + plotH);
-    ctx.textAlign = "center";
-    ctx.fillText(xMin.toPrecision(3), PAD_LEFT_PX, h - 6);
-    ctx.fillText(xMax.toPrecision(3), PAD_LEFT_PX + plotW - 10, h - 6);
-
-    return { toCanvas };
-  }
-
-  private renderCurves(curveA: Curve2DDto | null, curveB: Curve2DDto | null): void {
-    this.lastCurveA = curveA;
-    this.lastCurveB = curveB;
-    const ctx = this.ctx;
-    const canvas = this.canvas;
-    if (!ctx || !canvas) {
-      return;
-    }
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.fillStyle = BG_COLOR;
-    ctx.fillRect(0, 0, w, h);
-
-    const allPts = [...(curveA?.points ?? []), ...(curveB?.points ?? [])];
-    if (allPts.length < 2) {
-      if (this.statusEl) {
-        this.statusEl.textContent = t("ui.diagnostics.unavailable");
-      }
-      return;
-    }
-
-    let xMin = Infinity;
-    let xMax = -Infinity;
-    let yMin = Infinity;
-    let yMax = -Infinity;
-    for (const pt of allPts) {
-      if (pt.x < xMin) xMin = pt.x;
-      if (pt.x > xMax) xMax = pt.x;
-      if (pt.y < yMin) yMin = pt.y;
-      if (pt.y > yMax) yMax = pt.y;
-    }
-    if (yMin > 0 && yMin < 0.25 * yMax) {
-      yMin = 0;
-    }
-
-    const { toCanvas } = this.drawPlotFrame(ctx, w, h, xMin, xMax, yMin, yMax);
-
-    const draw = (curve: Curve2DDto | null, color: string, dash: number[]): void => {
-      if (!curve || curve.points.length < 2) {
-        return;
-      }
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.setLineDash(dash);
-      ctx.beginPath();
-      curve.points.forEach((pt, idx) => {
-        const [cx, cy] = toCanvas(pt.x, pt.y);
-        if (idx === 0) ctx.moveTo(cx, cy);
-        else ctx.lineTo(cx, cy);
-      });
-      ctx.stroke();
-      ctx.setLineDash([]);
-    };
-
-    draw(curveA, this.colorA, []);
-    draw(curveB, this.colorB, [5, 3]);
-
-    if (this.statusEl) {
-      const note =
-        this.abEnabled && !curveB
-          ? `${t("ui.slot.b.label")} : ${t("ui.diagnostics.unavailable")}`
-          : "";
-      this.statusEl.textContent = note;
-    }
-  }
-
-  private renderHistogram(hist: RedshiftHistogramDto | null): void {
-    this.lastHistogram = hist;
-    const ctx = this.ctx;
-    const canvas = this.canvas;
-    if (!ctx || !canvas) {
-      return;
-    }
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.fillStyle = BG_COLOR;
-    ctx.fillRect(0, 0, w, h);
-
-    if (!hist || hist.total_count === 0 || hist.bins.length === 0) {
-      if (this.statusEl) {
-        this.statusEl.textContent = t("ui.diagnostics.no_catalog");
-      }
-      return;
-    }
-
-    let yMax = 1;
-    for (const bin of hist.bins) {
-      if (bin.observed_count > yMax) yMax = bin.observed_count;
-      if (bin.expected_a !== null && bin.expected_a > yMax) yMax = bin.expected_a;
-      if (bin.expected_b !== null && bin.expected_b > yMax) yMax = bin.expected_b;
-    }
-    const { toCanvas } = this.drawPlotFrame(ctx, w, h, hist.z_min, hist.z_max, 0, yMax);
-    const [, yZero] = toCanvas(hist.z_min, 0);
-
-    // Draw observed N(z) bars.
-    ctx.fillStyle = HIST_BAR_COLOR;
-    ctx.strokeStyle = HIST_BAR_STROKE;
-    ctx.lineWidth = 1;
-    for (const bin of hist.bins) {
-      const [x0, yTop] = toCanvas(bin.z_low, bin.observed_count);
-      const [x1] = toCanvas(bin.z_high, 0);
-      const barW = Math.max(1, x1 - x0 - 1);
-      ctx.fillRect(x0, yTop, barW, Math.max(0, yZero - yTop));
-      if (bin.observed_count > 0) {
-        ctx.strokeRect(x0, yTop, barW, Math.max(0, yZero - yTop));
-      }
-    }
-
-    // Draw expected isotropic distributions (bin-center polyline).
-    const drawExpected = (
-      pick: (b: RedshiftHistogramBinDto) => number | null,
-      color: string,
-      dash: number[],
-    ): boolean => {
-      const pts: [number, number][] = [];
-      for (const bin of hist.bins) {
-        const val = pick(bin);
-        if (val === null) return false;
-        pts.push(toCanvas(0.5 * (bin.z_low + bin.z_high), val));
-      }
-      if (pts.length < 2) return false;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.setLineDash(dash);
-      ctx.beginPath();
-      pts.forEach(([px, py], idx) => {
-        if (idx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.stroke();
-      ctx.setLineDash([]);
-      return true;
-    };
-
-    const okA = drawExpected((b) => b.expected_a, this.colorA, []);
-    const okB = this.abEnabled ? drawExpected((b) => b.expected_b, this.colorB, [5, 3]) : true;
-
-    if (this.statusEl) {
-      const summary = t("ui.diagnostics.hist_summary", {
-        count: hist.total_count,
-        zMin: hist.z_min.toFixed(2),
-        zMax: hist.z_max.toFixed(2),
-      });
-      if (!okA) {
-        this.statusEl.textContent = `${summary} · ${t("ui.slot.a.label")} : ${t("ui.diagnostics.unavailable")}`;
-      } else if (this.abEnabled && !okB) {
-        this.statusEl.textContent = `${summary} · ${t("ui.slot.b.label")} : ${t("ui.diagnostics.unavailable")}`;
-      } else {
-        this.statusEl.textContent = summary;
-      }
-    }
-  }
-
-  private renderCorrelationXi(report: CorrelationReportDto | null): void {
-    this.lastCorrelation = report;
-    const ctx = this.ctx;
-    const canvas = this.canvas;
-    if (!ctx || !canvas) {
-      return;
-    }
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.fillStyle = BG_COLOR;
-    ctx.fillRect(0, 0, w, h);
-
-    if (!report || report.bins.length === 0 || report.total_count < 2) {
-      if (this.statusEl) {
-        this.statusEl.textContent = t("ui.diagnostics.no_pairs");
-      }
-      return;
-    }
-
-    let yMin = -0.25;
-    let yMax = 0.25;
-    for (const bin of report.bins) {
-      if (bin.xi_a !== null) {
-        const sig = bin.sigma_a ?? 0;
-        yMin = Math.min(yMin, bin.xi_a - sig);
-        yMax = Math.max(yMax, bin.xi_a + sig);
-      }
-      if (bin.xi_b !== null) {
-        yMin = Math.min(yMin, bin.xi_b);
-        yMax = Math.max(yMax, bin.xi_b);
-      }
-    }
-    const yPad = (yMax - yMin) * 0.08;
-    const { toCanvas } = this.drawPlotFrame(
-      ctx,
-      w,
-      h,
-      0,
-      report.r_max_mpc,
-      yMin - yPad,
-      yMax + yPad,
-    );
-
-    // Draw isotropic Poisson baseline reference line at xi = 0.
-    const [xStart, yZero] = toCanvas(0, 0);
-    const [xEnd] = toCanvas(report.r_max_mpc, 0);
-    ctx.save();
-    ctx.strokeStyle = ZERO_LINE_COLOR;
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(xStart, yZero);
-    ctx.lineTo(xEnd, yZero);
-    ctx.stroke();
-    ctx.restore();
-
-    // Draw +-1 sigma Poisson uncertainty bars for slot A.
-    ctx.save();
-    ctx.strokeStyle = this.colorA;
-    ctx.globalAlpha = 0.45;
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    for (const bin of report.bins) {
-      if (bin.xi_a === null || bin.sigma_a === null) continue;
-      const [px, yLo] = toCanvas(bin.r_mid_mpc, bin.xi_a - bin.sigma_a);
-      const [, yHi] = toCanvas(bin.r_mid_mpc, bin.xi_a + bin.sigma_a);
-      ctx.moveTo(px, yLo);
-      ctx.lineTo(px, yHi);
-    }
-    ctx.stroke();
-    ctx.restore();
-
-    const drawXi = (pick: (b: CorrelationBinDto) => number | null, color: string, dash: number[]): boolean => {
-      const pts: [number, number][] = [];
-      for (const bin of report.bins) {
-        const val = pick(bin);
-        if (val !== null) {
-          pts.push(toCanvas(bin.r_mid_mpc, val));
+      const allPts = [...(snap.curveA?.points ?? []), ...(snap.curveB?.points ?? [])];
+      if (allPts.length >= 2) {
+        let xMin = Infinity;
+        let xMax = -Infinity;
+        let yMin = Infinity;
+        let yMax = -Infinity;
+        for (const pt of allPts) {
+          if (pt.x < xMin) xMin = pt.x;
+          if (pt.x > xMax) xMax = pt.x;
+          if (pt.y < yMin) yMin = pt.y;
+          if (pt.y > yMax) yMax = pt.y;
         }
+        if (yMin > 0 && yMin < 0.25 * yMax) yMin = 0;
+        const toPt = addFrame(xMin, xMax, yMin, yMax);
+        const addCurve = (curve: Curve2DDto | null | undefined, color: string, dash: string): void => {
+          if (!curve || curve.points.length < 2) return;
+          const pts = curve.points
+            .map((pt) => {
+              const [cx, cy] = toPt(pt.x, pt.y);
+              return `${cx.toFixed(1)},${cy.toFixed(1)}`;
+            })
+            .join(" ");
+          const dashAttr = dash ? ` stroke-dasharray="${dash}"` : "";
+          out.push(`<polyline fill="none" stroke="${color}" stroke-width="2"${dashAttr} points="${pts}"/>`);
+        };
+        addCurve(snap.curveA, this.colorA, "");
+        if (this.abEnabled) addCurve(snap.curveB, this.colorB, "5 3");
       }
-      if (pts.length === 0) return false;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.setLineDash(dash);
-      if (pts.length >= 2) {
-        ctx.beginPath();
-        pts.forEach(([px, py], idx) => {
-          if (idx === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        });
-        ctx.stroke();
-      }
-      ctx.setLineDash([]);
-      ctx.fillStyle = color;
-      for (const [px, py] of pts) {
-        ctx.beginPath();
-        ctx.arc(px, py, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      return true;
-    };
-
-    drawXi((b) => b.xi_a, this.colorA, []);
-    if (this.abEnabled) {
-      drawXi((b) => b.xi_b, this.colorB, [5, 3]);
     }
-
-    if (this.statusEl) {
-      this.statusEl.textContent = t("ui.diagnostics.corr_summary", {
-        sampled: report.sampled_count,
-        total: report.total_count,
-        random: report.random_count,
-        rMax: Math.round(report.r_max_mpc),
-        meanXi: report.mean_xi_a !== null ? report.mean_xi_a.toFixed(2) : t("ui.ab.na"),
-        peakSig:
-          report.peak_significance !== null ? report.peak_significance.toFixed(1) : t("ui.ab.na"),
-      });
-    }
+    out.push(`</svg>`);
   }
 }

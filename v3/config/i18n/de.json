@@ -171,6 +171,7 @@
     "ui.omega_plane.causal_unavailable": "Kausalzellen (A): ungültig",
     "ui.diagnostics.toggle": "Diagramme",
     "ui.diagnostics.title": "Diagnosekurven",
+    "ui.diagnostics.multi_mode": "Mehrkurven-Ansicht",
     "ui.diagnostics.kind.distance": "Mitbewegte Distanz d(z) [Mpc]",
     "ui.diagnostics.kind.lookback": "Rückblickzeit t_L(z) [Gyr]",
     "ui.diagnostics.kind.scale_factor": "Skalenfaktor a(t) [Gyr → a]",

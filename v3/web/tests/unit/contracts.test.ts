@@ -71,6 +71,7 @@ describe("Frontend contracts", () => {
         setLocale(locale);
         expect(activeLocale()).toBe(locale);
         expect(t("ui.diagnostics.toggle")).not.toBe("ui.diagnostics.toggle");
+        expect(t("ui.diagnostics.multi_mode")).not.toBe("ui.diagnostics.multi_mode");
         expect(t("ui.view.earth_marker")).not.toBe("ui.view.earth_marker");
         expect(t("ui.view.localize_zoom")).not.toBe("ui.view.localize_zoom");
         expect(t("ui.view.center_earth")).not.toBe("ui.view.center_earth");

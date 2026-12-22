@@ -333,6 +333,13 @@ export class SixViewsGridRenderer {
   private morph = 0;
   private palette: DisplayPalette = { ...DEFAULT_DISPLAY_PALETTE };
   private sceneDirty = true;
+  private readonly dirtyViews: boolean[] = Array.from({ length: VIEW_COUNT }, () => true);
+  private readonly viewZoom: number[] = Array.from({ length: VIEW_COUNT }, () => 1);
+  private readonly viewPanPx: { x: number; y: number }[] = Array.from(
+    { length: VIEW_COUNT },
+    () => ({ x: 0, y: 0 }),
+  );
+  private panViewIdx: number | null = null;
   private dragging = false;
   private movedSinceDown = false;
   private downClientX = 0;
@@ -365,6 +372,11 @@ export class SixViewsGridRenderer {
     this.viewTransforms.length = 0;
     this.cachedImages.length = 0;
     this.cachedPix32.length = 0;
+    this.viewZoom.fill(1);
+    for (let i = 0; i < VIEW_COUNT; i += 1) {
+      this.viewPanPx[i] = { x: 0, y: 0 };
+      this.dirtyViews[i] = true;
+    }
 
     for (let i = 0; i < VIEW_COUNT; i += 1) {
       const card = document.createElement("figure");
@@ -393,6 +405,18 @@ export class SixViewsGridRenderer {
           this.render(i);
           return;
         }
+        if (e.button === 2 || e.button === 1 || e.ctrlKey || e.metaKey) {
+          this.panViewIdx = i;
+          this.dragging = true;
+          this.movedSinceDown = false;
+          this.downClientX = e.clientX;
+          this.downClientY = e.clientY;
+          this.lastX = e.clientX;
+          this.lastY = e.clientY;
+          canvas.style.cursor = "move";
+          canvas.setPointerCapture(e.pointerId);
+          return;
+        }
         this.dragging = true;
         this.movedSinceDown = false;
         this.downClientX = e.clientX;
@@ -406,6 +430,30 @@ export class SixViewsGridRenderer {
           const rect = canvas.getBoundingClientRect();
           this.selCurrX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
           this.selCurrY = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+          this.render(i);
+          return;
+        }
+        if (this.panViewIdx === i) {
+          if (
+            !this.movedSinceDown &&
+            Math.hypot(e.clientX - this.downClientX, e.clientY - this.downClientY) >=
+              RULER_CLICK_DRAG_TOLERANCE_PX
+          ) {
+            this.movedSinceDown = true;
+          }
+          const dx = e.clientX - this.lastX;
+          const dy = e.clientY - this.lastY;
+          this.lastX = e.clientX;
+          this.lastY = e.clientY;
+          if (!this.movedSinceDown) {
+            return;
+          }
+          const rect = canvas.getBoundingClientRect();
+          const scaleToBufX = canvas.width / Math.max(1, rect.width);
+          const scaleToBufY = canvas.height / Math.max(1, rect.height);
+          this.viewPanPx[i].x += dx * scaleToBufX;
+          this.viewPanPx[i].y += dy * scaleToBufY;
+          this.dirtyViews[i] = true;
           this.render(i);
           return;
         }
@@ -443,6 +491,12 @@ export class SixViewsGridRenderer {
         }
       });
       const finishPointer = (e: PointerEvent, allowPick: boolean): void => {
+        if (this.panViewIdx === i) {
+          this.panViewIdx = null;
+          this.dragging = false;
+          this.syncCursor();
+          return;
+        }
         if (this.selectingViewIdx === i) {
           const tf = this.viewTransforms[i];
           this.selectingViewIdx = null;
@@ -483,6 +537,41 @@ export class SixViewsGridRenderer {
       };
       canvas.addEventListener("pointerup", (e) => finishPointer(e, true));
       canvas.addEventListener("pointercancel", (e) => finishPointer(e, false));
+      canvas.addEventListener(
+        "wheel",
+        (e) => {
+          e.preventDefault();
+          const rect = canvas.getBoundingClientRect();
+          const mx =
+            rect.width > 0 ? ((e.clientX - rect.left) / rect.width) * canvas.width : canvas.width / 2;
+          const my =
+            rect.height > 0 ? ((e.clientY - rect.top) / rect.height) * canvas.height : canvas.height / 2;
+          const oldZoom = this.viewZoom[i];
+          const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+          const newZoom = Math.max(0.25, Math.min(25, oldZoom * factor));
+          if (newZoom !== oldZoom) {
+            const ratio = newZoom / oldZoom;
+            const halfW = canvas.width / 2;
+            const halfH = canvas.height / 2;
+            this.viewPanPx[i].x = mx - halfW - ratio * (mx - halfW - this.viewPanPx[i].x);
+            this.viewPanPx[i].y = my - halfH - ratio * (my - halfH - this.viewPanPx[i].y);
+            this.viewZoom[i] = newZoom;
+            this.dirtyViews[i] = true;
+            this.render(i);
+          }
+        },
+        { passive: false },
+      );
+      canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+      canvas.addEventListener("dblclick", () => {
+        if (this.rulerMode || this.selectMode) {
+          return;
+        }
+        this.viewZoom[i] = 1;
+        this.viewPanPx[i] = { x: 0, y: 0 };
+        this.dirtyViews[i] = true;
+        this.render(i);
+      });
 
       card.append(caption, canvas);
       root.append(card);
@@ -573,6 +662,24 @@ export class SixViewsGridRenderer {
     }
     this.rulerIndices = [indexA, indexB];
     // Reuses cached base ImageData without re-rasterizing 600k points.
+    this.render();
+  }
+
+  getViewNavigationState(viewIdx: number): { zoom: number; panX: number; panY: number } {
+    const pan = this.viewPanPx[viewIdx] ?? { x: 0, y: 0 };
+    return {
+      zoom: this.viewZoom[viewIdx] ?? 1,
+      panX: pan.x,
+      panY: pan.y,
+    };
+  }
+
+  resetViews(): void {
+    this.viewZoom.fill(1);
+    for (let i = 0; i < VIEW_COUNT; i += 1) {
+      this.viewPanPx[i] = { x: 0, y: 0 };
+      this.dirtyViews[i] = true;
+    }
     this.render();
   }
 
@@ -832,18 +939,22 @@ export class SixViewsGridRenderer {
         this.sceneDirty = true;
       }
 
-      const cx = Math.floor(w / 2);
-      const cy = Math.floor(h / 2);
+      const cx = Math.round(w / 2 + this.viewPanPx[v].x);
+      const cy = Math.round(h / 2 + this.viewPanPx[v].y);
 
-      if (this.sceneDirty) {
+      if (this.sceneDirty || this.dirtyViews[v]) {
         pix.fill(bgU32);
-        // Bake centered 1px reference axes into pixel buffer before plotting points.
-        const rowOff = cy * w;
-        for (let px = 0; px < w; px += 1) {
-          pix[rowOff + px] = axisU32;
+        // Bake 1px reference axes (clamped when panned) into pixel buffer before plotting points.
+        if (cy >= 0 && cy < h) {
+          const rowOff = cy * w;
+          for (let px = 0; px < w; px += 1) {
+            pix[rowOff + px] = axisU32;
+          }
         }
-        for (let py = 0; py < h; py += 1) {
-          pix[py * w + cx] = axisU32;
+        if (cx >= 0 && cx < w) {
+          for (let py = 0; py < h; py += 1) {
+            pix[py * w + cx] = axisU32;
+          }
         }
 
         if (pointsPerView > 0 || isoPointsPerView > 0) {
@@ -922,12 +1033,15 @@ export class SixViewsGridRenderer {
 
           const spanY = maxY - minY;
           const useEdgeAutoFrame = isEdgeView && Number.isFinite(spanY) && spanY > 1e-3;
-          const scaleX = useEdgeAutoFrame
+          const zoom = this.viewZoom[v];
+          const baseScaleX = useEdgeAutoFrame
             ? ((w / 2) * PLOT_PADDING_RATIO) / maxAbsX
             : ((Math.min(w, h) / 2) * PLOT_PADDING_RATIO) / maxExtent;
-          const scaleY = useEdgeAutoFrame
+          const baseScaleY = useEdgeAutoFrame
             ? ((h / 2) * PLOT_PADDING_RATIO) / (0.5 * spanY)
-            : scaleX;
+            : baseScaleX;
+          const scaleX = baseScaleX * zoom;
+          const scaleY = baseScaleY * zoom;
           const yCenter = useEdgeAutoFrame ? 0.5 * (minY + maxY) : 0;
           this.viewTransforms[v] = { cx: cx + 0.5, cy: cy + 0.5, yCenter, scaleX, scaleY };
 
@@ -1164,6 +1278,7 @@ export class SixViewsGridRenderer {
         ctx.fillRect(x0, y0, rw, rh);
         ctx.strokeRect(x0, y0, rw, rh);
       }
+      this.dirtyViews[v] = false;
     }
 
     if (onlyViewIdx === undefined) {

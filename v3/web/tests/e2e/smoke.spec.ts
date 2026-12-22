@@ -482,4 +482,72 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("zoome, déplace (pan) et réinitialise par double-clic en vue 3D et mode 6 vues", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+    await page.getByTestId("catalog-file-input").setInputFiles(CATALOG_HTML_PATH);
+    await expect(page.getByTestId("catalog-status")).toContainText("1000");
+
+    // 1) Vue 3D : zoom molette, déplacement (Ctrl + glisser / bouton droit), puis double-clic reset.
+    const viewport = page.getByTestId("uv-viewport");
+    const vpBox = await viewport.boundingBox();
+    expect(vpBox).not.toBeNull();
+    if (vpBox) {
+      const vpBefore = await viewport.screenshot();
+      const cx = vpBox.x + vpBox.width / 2;
+      const cy = vpBox.y + vpBox.height / 2;
+      await page.mouse.move(cx, cy);
+      await page.mouse.wheel(0, -360);
+      await page.keyboard.down("Control");
+      await page.mouse.down();
+      await page.mouse.move(cx + 80, cy - 40, { steps: 6 });
+      await page.mouse.up();
+      await page.keyboard.up("Control");
+      const vpMoved = await viewport.screenshot();
+      expect(Buffer.compare(vpMoved, vpBefore)).not.toBe(0);
+      await page.mouse.dblclick(cx, cy);
+      const vpReset = await viewport.screenshot();
+      expect(Buffer.compare(vpReset, vpBefore)).toBe(0);
+    }
+
+    // 2) Mode 6 vues : zoom molette + pan modifie le canvas et double-clic réinitialise exactement.
+    await page.getByTestId("tab-view").click();
+    await page.getByTestId("view-mode-select").selectOption("six");
+    await expect(page.getByTestId("six-views")).toBeVisible();
+
+    const tile0 = page.getByTestId("six-view-0");
+    await expect(tile0).toBeVisible();
+    const initialPng = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+
+    const tileBox = await tile0.boundingBox();
+    expect(tileBox).not.toBeNull();
+    if (tileBox) {
+      const tx = tileBox.x + tileBox.width * 0.6;
+      const ty = tileBox.y + tileBox.height * 0.4;
+      await page.mouse.move(tx, ty);
+      await page.mouse.wheel(0, -480);
+      const zoomedPng = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      expect(zoomedPng).not.toBe(initialPng);
+
+      await page.keyboard.down("Control");
+      await page.mouse.down();
+      await page.mouse.move(tx + 60, ty + 35, { steps: 6 });
+      await page.mouse.up();
+      await page.keyboard.up("Control");
+      const pannedPng = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      expect(pannedPng).not.toBe(zoomedPng);
+
+      await page.mouse.dblclick(tx, ty);
+      const resetPng = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      expect(resetPng).toBe(initialPng);
+    }
+
+    expect(pageErrors).toEqual([]);
+  });
 });

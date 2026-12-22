@@ -376,6 +376,9 @@ function buildMvpMatrix(
   roll: number,
   distance: number,
   aspect: number,
+  targetX = 0,
+  targetY = 0,
+  targetZ = 0,
 ): Float32Array {
   const { ex, ey, ez, rx, ry, rz, ux, uy, uz, fx, fy, fz } = computeCameraBasis(
     yaw,
@@ -383,11 +386,14 @@ function buildMvpMatrix(
     roll,
     distance,
   );
+  const camX = ex + targetX;
+  const camY = ey + targetY;
+  const camZ = ez + targetZ;
 
   // View matrix (column-major).
-  const tx = -(rx * ex + ry * ey + rz * ez);
-  const ty = -(ux * ex + uy * ey + uz * ez);
-  const tz = fx * ex + fy * ey + fz * ez;
+  const tx = -(rx * camX + ry * camY + rz * camZ);
+  const ty = -(ux * camX + uy * camY + uz * camZ);
+  const tz = fx * camX + fy * camY + fz * camZ;
 
   const view = new Float32Array([
     rx, ux, -fx, 0,
@@ -490,9 +496,13 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private yaw = 0.6;
   private pitch = 0.35;
   private roll = 0;
+  private targetX = 0;
+  private targetY = 0;
+  private targetZ = 0;
   private onFrameDrag: FrameDragCallback | null = null;
   private distance = DEFAULT_CAMERA_DISTANCE_MPC;
   private dragging = false;
+  private panDragging = false;
   private movedSinceDown = false;
   private downClientX = 0;
   private downClientY = 0;
@@ -503,11 +513,15 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   private readonly onPointerDown = (e: PointerEvent): void => {
     this.dragging = true;
+    this.panDragging = e.button === 2 || e.button === 1 || e.ctrlKey || e.metaKey;
     this.movedSinceDown = false;
     this.downClientX = e.clientX;
     this.downClientY = e.clientY;
     this.lastX = e.clientX;
     this.lastY = e.clientY;
+    if (this.canvas && this.panDragging) {
+      this.canvas.style.cursor = "move";
+    }
     this.canvas?.setPointerCapture(e.pointerId);
   };
 
@@ -527,6 +541,28 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.lastX = e.clientX;
     this.lastY = e.clientY;
     if (!this.movedSinceDown) {
+      return;
+    }
+    if (this.panDragging) {
+      const viewHeightPx = Math.max(1, this.canvas?.clientHeight ?? 600);
+      const worldPerPx = (2 * this.distance * Math.tan(FOV_Y_RAD / 2)) / viewHeightPx;
+      const { rx, ry, rz, ux, uy, uz } = computeCameraBasis(
+        this.yaw,
+        this.pitch,
+        this.roll,
+        this.distance,
+      );
+      const stepR = -dx * worldPerPx;
+      const stepU = dy * worldPerPx;
+      const nx = this.targetX + rx * stepR + ux * stepU;
+      const ny = this.targetY + ry * stepR + uy * stepU;
+      const nz = this.targetZ + rz * stepR + uz * stepU;
+      const clampTarget = (v: number): number =>
+        Math.max(-MAX_CAMERA_DISTANCE_MPC, Math.min(MAX_CAMERA_DISTANCE_MPC, v));
+      this.targetX = clampTarget(nx);
+      this.targetY = clampTarget(ny);
+      this.targetZ = clampTarget(nz);
+      this.render();
       return;
     }
     const dYawRad = -dx * ORBIT_SENSITIVITY_RAD_PER_PX;
@@ -554,6 +590,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     if (
       e.type === "pointerup" &&
       this.dragging &&
+      !this.panDragging &&
       !this.movedSinceDown &&
       this.rulerMode &&
       this.onObjectPick
@@ -564,6 +601,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       }
     }
     this.dragging = false;
+    this.panDragging = false;
+    if (this.canvas) {
+      this.canvas.style.cursor = this.rulerMode ? "crosshair" : "";
+    }
   };
 
   private readonly onWheel = (e: WheelEvent): void => {
@@ -576,6 +617,32 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.render();
   };
 
+  private readonly onContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private readonly onDoubleClick = (): void => {
+    if (this.rulerMode) {
+      return;
+    }
+    this.resetView();
+  };
+
+  resetView(): void {
+    this.targetX = 0;
+    this.targetY = 0;
+    this.targetZ = 0;
+    this.distance = DEFAULT_CAMERA_DISTANCE_MPC;
+    this.render();
+  }
+
+  getCameraViewState(): { distance: number; target: [number, number, number] } {
+    return {
+      distance: this.distance,
+      target: [this.targetX, this.targetY, this.targetZ],
+    };
+  }
+
   attach(canvas: HTMLCanvasElement): void {
     this.canvas = canvas;
     canvas.addEventListener("pointerdown", this.onPointerDown);
@@ -583,6 +650,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     canvas.addEventListener("pointerup", this.onPointerUp);
     canvas.addEventListener("pointercancel", this.onPointerUp);
     canvas.addEventListener("wheel", this.onWheel, { passive: false });
+    canvas.addEventListener("contextmenu", this.onContextMenu);
+    canvas.addEventListener("dblclick", this.onDoubleClick);
 
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => {
@@ -863,7 +932,18 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
     const useGlMvp = this.gl !== null && this.program !== null;
     const aspect = vpWidth / Math.max(1, rect.height);
-    const mvp = useGlMvp ? buildMvpMatrix(this.yaw, this.pitch, this.roll, this.distance, aspect) : null;
+    const mvp = useGlMvp
+      ? buildMvpMatrix(
+          this.yaw,
+          this.pitch,
+          this.roll,
+          this.distance,
+          aspect,
+          this.targetX,
+          this.targetY,
+          this.targetZ,
+        )
+      : null;
     const basis = mvp
       ? null
       : computeCameraBasis(this.yaw, this.pitch, this.roll, this.distance);
@@ -892,8 +972,11 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         sx = vpOriginX + ((ndcX + 1) * 0.5) * vpWidth;
         sy = ((1 - ndcY) * 0.5) * rect.height;
       } else if (basis) {
-        const px = x * basis.rx + y * basis.ry + z * basis.rz;
-        const py = x * basis.ux + y * basis.uy + z * basis.uz;
+        const dx = x - this.targetX;
+        const dy = y - this.targetY;
+        const dz = z - this.targetZ;
+        const px = dx * basis.rx + dy * basis.ry + dz * basis.rz;
+        const py = dx * basis.ux + dy * basis.uy + dz * basis.uz;
         sx = vpOriginX + vpWidth / 2 + px * scale2d;
         sy = rect.height / 2 - py * scale2d;
       } else {
@@ -960,7 +1043,16 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const aspect = width / Math.max(1, height);
-    const mvp = buildMvpMatrix(this.yaw, this.pitch, this.roll, this.distance, aspect);
+    const mvp = buildMvpMatrix(
+      this.yaw,
+      this.pitch,
+      this.roll,
+      this.distance,
+      aspect,
+      this.targetX,
+      this.targetY,
+      this.targetZ,
+    );
     const pointPx = Math.max(0.5, this.appearance.pointSizePx) * this.currentDpr;
     const baseAlpha = Math.max(0.02, Math.min(1, this.appearance.opacity));
     const useScalar = this.appearance.colorBy !== "solid";
@@ -1165,8 +1257,11 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
           ctx.fillStyle = `rgba(${sr}, ${sg}, ${sb}, ${ptAlpha})`;
         }
         const idx = i * POSITION_STRIDE;
-        const px = buf[idx] * rx + buf[idx + 1] * ry + buf[idx + 2] * rz;
-        const py = buf[idx] * ux + buf[idx + 1] * uy + buf[idx + 2] * uz;
+        const dx = buf[idx] - this.targetX;
+        const dy = buf[idx + 1] - this.targetY;
+        const dz = buf[idx + 2] - this.targetZ;
+        const px = dx * rx + dy * ry + dz * rz;
+        const py = dx * ux + dy * uy + dz * uz;
         ctx.fillRect(cx + px * scale, cy - py * scale, sizePx, sizePx);
       }
     };
@@ -1217,8 +1312,11 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       if (n <= 0) return;
       const toScreen = (idx: number): [number, number] => {
         const b = idx * POSITION_STRIDE;
-        const px = buf[b] * rx + buf[b + 1] * ry + buf[b + 2] * rz;
-        const py = buf[b] * ux + buf[b + 1] * uy + buf[b + 2] * uz;
+        const dx = buf[b] - this.targetX;
+        const dy = buf[b + 1] - this.targetY;
+        const dz = buf[b + 2] - this.targetZ;
+        const px = dx * rx + dy * ry + dz * rz;
+        const py = dx * ux + dy * uy + dz * uz;
         return [cx + px * scale, cy - py * scale];
       };
       ctx.save();
@@ -1368,6 +1466,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.canvas.removeEventListener("pointerup", this.onPointerUp);
       this.canvas.removeEventListener("pointercancel", this.onPointerUp);
       this.canvas.removeEventListener("wheel", this.onWheel);
+      this.canvas.removeEventListener("contextmenu", this.onContextMenu);
+      this.canvas.removeEventListener("dblclick", this.onDoubleClick);
     }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;

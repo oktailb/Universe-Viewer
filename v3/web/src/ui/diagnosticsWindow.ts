@@ -109,6 +109,7 @@ export class DiagnosticsWindow {
   private callbacks: DiagnosticsCallbacks | null = null;
   private abEnabled = false;
   private hasSelection = false;
+  private resizeObserver: ResizeObserver | null = null;
   private colorA = "#59c7ff";
   private colorB = "#ffa640";
   private swatchA: HTMLElement | null = null;
@@ -228,11 +229,14 @@ export class DiagnosticsWindow {
     this.selectionOnlyRow = selRow;
     this.selectionOnlyBox = selBox;
 
+    const canvasWrap = document.createElement("div");
+    canvasWrap.className = "diagnostics-canvas-wrap";
     const canvas = document.createElement("canvas");
     canvas.width = CANVAS_WIDTH_PX;
     canvas.height = CANVAS_HEIGHT_PX;
     canvas.className = "diagnostics-canvas";
     canvas.dataset.testid = "diagnostics-canvas";
+    canvasWrap.append(canvas);
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
 
@@ -310,8 +314,31 @@ export class DiagnosticsWindow {
     });
 
     exportRow.append(exportPngBtn, exportSvgBtn);
-    body.append(controls, selRow, canvas, legend, statusEl, exportRow);
+    body.append(controls, selRow, canvasWrap, legend, statusEl, exportRow);
     root.append(titleBar, body);
+
+    this.resizeObserver?.disconnect();
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.syncCanvasSize(canvasWrap);
+      });
+      this.resizeObserver.observe(canvasWrap);
+    }
+    this.syncCanvasSize(canvasWrap);
+  }
+
+  private syncCanvasSize(host: HTMLElement): void {
+    const canvas = this.canvas;
+    if (!canvas) {
+      return;
+    }
+    const nextW = host.clientWidth > 40 ? host.clientWidth : CANVAS_WIDTH_PX;
+    const nextH = host.clientHeight > 40 ? host.clientHeight : CANVAS_HEIGHT_PX;
+    if (canvas.width !== nextW || canvas.height !== nextH) {
+      canvas.width = nextW;
+      canvas.height = nextH;
+      this.refresh();
+    }
   }
 
   exportSvg(): string | null {

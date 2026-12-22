@@ -47,13 +47,16 @@ export const OMEGA_PLANE_OL_MAX = 2.5;
 export const OMEGA_PLANE_SAMPLES = 128;
 export const OMEGA_PLANE_CAUSAL_SAMPLES = 48;
 
-const CANVAS_WIDTH_PX = 280;
-const CANVAS_HEIGHT_PX = 210;
-const PAD_LEFT_PX = 30;
+const CANVAS_WIDTH_PX = 340;
+const CANVAS_HEIGHT_PX = 240;
+const PAD_LEFT_PX = 38;
 const PAD_RIGHT_PX = 10;
 const PAD_TOP_PX = 10;
 const PAD_BOTTOM_PX = 22;
 const MARKER_RADIUS_PX = 5;
+const OMEGA_ZOOM_STEP = 1.15;
+const MIN_PLANE_SPAN = 0.02;
+const MAX_PLANE_SPAN = 10.0;
 const BG_COLOR = "#080a12";
 const GRID_COLOR = "rgba(147, 161, 190, 0.2)";
 const AXIS_COLOR = "rgba(147, 161, 190, 0.55)";
@@ -83,7 +86,18 @@ export class OmegaPlaneWidget {
   private causalCellsCount: number | null = null;
   private currentOm = 0.30966;
   private currentOl = 0.6902479;
+  private viewOmMin = OMEGA_PLANE_OM_MIN;
+  private viewOmMax = OMEGA_PLANE_OM_MAX;
+  private viewOlMin = OMEGA_PLANE_OL_MIN;
+  private viewOlMax = OMEGA_PLANE_OL_MAX;
   private dragging = false;
+  private panning = false;
+  private lastPanX = 0;
+  private lastPanY = 0;
+  private preClickOm: number | null = null;
+  private preClickOl: number | null = null;
+  private preClickTimeMs = 0;
+  private resizeObserver: ResizeObserver | null = null;
   private onPick: ((om0: number, ode0: number) => void) | null = null;
   private onParamsChange: ((params: OmegaPlaneParams) => void) | null = null;
 
@@ -111,46 +125,130 @@ export class OmegaPlaneWidget {
     const body = document.createElement("div");
     body.className = "floating-body";
 
+    const canvasWrap = document.createElement("div");
+    canvasWrap.className = "omega-canvas-wrap";
     const canvas = document.createElement("canvas");
     canvas.width = CANVAS_WIDTH_PX;
     canvas.height = CANVAS_HEIGHT_PX;
     canvas.className = "omega-plane-canvas";
     canvas.dataset.testid = "omega-plane-canvas";
+    canvasWrap.append(canvas);
+
+    const toPlane = (e: { clientX: number; clientY: number }): { om: number; ol: number; u: number; v: number } => {
+      const rect = canvas.getBoundingClientRect();
+      const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
+      const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+      const plotW = Math.max(1, canvas.width - PAD_LEFT_PX - PAD_RIGHT_PX);
+      const plotH = Math.max(1, canvas.height - PAD_TOP_PX - PAD_BOTTOM_PX);
+      const u = (px - PAD_LEFT_PX) / plotW;
+      const v = 1 - (py - PAD_TOP_PX) / plotH;
+      return {
+        om: this.viewOmMin + u * (this.viewOmMax - this.viewOmMin),
+        ol: this.viewOlMin + v * (this.viewOlMax - this.viewOlMin),
+        u,
+        v,
+      };
+    };
 
     const pickFromEvent = (e: PointerEvent): void => {
       if (!this.onPick) {
         return;
       }
-      const rect = canvas.getBoundingClientRect();
-      const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
-      const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
-      const plotW = canvas.width - PAD_LEFT_PX - PAD_RIGHT_PX;
-      const plotH = canvas.height - PAD_TOP_PX - PAD_BOTTOM_PX;
-      const u = Math.max(0, Math.min(1, (px - PAD_LEFT_PX) / plotW));
-      const v = Math.max(0, Math.min(1, 1 - (py - PAD_TOP_PX) / plotH));
-      const om = OMEGA_PLANE_OM_MIN + u * (OMEGA_PLANE_OM_MAX - OMEGA_PLANE_OM_MIN);
-      const ol = OMEGA_PLANE_OL_MIN + v * (OMEGA_PLANE_OL_MAX - OMEGA_PLANE_OL_MIN);
-      this.currentOm = om;
-      this.currentOl = ol;
+      const { om, ol } = toPlane(e);
+      const clampedOm = Math.max(0, Math.min(OMEGA_PLANE_OM_MAX, om));
+      const clampedOl = Math.max(OMEGA_PLANE_OL_MIN, Math.min(OMEGA_PLANE_OL_MAX, ol));
+      this.currentOm = clampedOm;
+      this.currentOl = clampedOl;
       this.render();
-      this.onPick(om, ol);
+      this.onPick(clampedOm, clampedOl);
     };
 
     canvas.addEventListener("pointerdown", (e) => {
+      if (e.button === 2 || e.button === 1 || e.ctrlKey || e.metaKey) {
+        this.panning = true;
+        this.lastPanX = e.clientX;
+        this.lastPanY = e.clientY;
+        canvas.style.cursor = "move";
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+      const now = performance.now();
+      if (now - this.preClickTimeMs > 450 || this.preClickOm === null) {
+        this.preClickOm = this.currentOm;
+        this.preClickOl = this.currentOl;
+      }
+      this.preClickTimeMs = now;
       this.dragging = true;
       canvas.setPointerCapture(e.pointerId);
       pickFromEvent(e);
     });
     canvas.addEventListener("pointermove", (e) => {
+      if (this.panning) {
+        const dx = e.clientX - this.lastPanX;
+        const dy = e.clientY - this.lastPanY;
+        this.lastPanX = e.clientX;
+        this.lastPanY = e.clientY;
+        const rect = canvas.getBoundingClientRect();
+        const plotCssW = Math.max(1, (rect.width * (canvas.width - PAD_LEFT_PX - PAD_RIGHT_PX)) / Math.max(1, canvas.width));
+        const plotCssH = Math.max(1, (rect.height * (canvas.height - PAD_TOP_PX - PAD_BOTTOM_PX)) / Math.max(1, canvas.height));
+        const dOm = -(dx / plotCssW) * (this.viewOmMax - this.viewOmMin);
+        const dOl = (dy / plotCssH) * (this.viewOlMax - this.viewOlMin);
+        this.viewOmMin += dOm;
+        this.viewOmMax += dOm;
+        this.viewOlMin += dOl;
+        this.viewOlMax += dOl;
+        this.render();
+        return;
+      }
       if (this.dragging) {
         pickFromEvent(e);
       }
     });
-    canvas.addEventListener("pointerup", () => {
+    const endPointer = (): void => {
       this.dragging = false;
-    });
-    canvas.addEventListener("pointercancel", () => {
-      this.dragging = false;
+      this.panning = false;
+      canvas.style.cursor = "crosshair";
+    };
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", endPointer);
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+    canvas.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        const { om, ol, u, v } = toPlane(e);
+        const factor = e.deltaY < 0 ? 1 / OMEGA_ZOOM_STEP : OMEGA_ZOOM_STEP;
+        const nextSpanOm = Math.max(
+          MIN_PLANE_SPAN,
+          Math.min(MAX_PLANE_SPAN, (this.viewOmMax - this.viewOmMin) * factor),
+        );
+        const nextSpanOl = Math.max(
+          MIN_PLANE_SPAN,
+          Math.min(MAX_PLANE_SPAN, (this.viewOlMax - this.viewOlMin) * factor),
+        );
+        const uc = Math.max(0, Math.min(1, u));
+        const vc = Math.max(0, Math.min(1, v));
+        this.viewOmMin = om - uc * nextSpanOm;
+        this.viewOmMax = this.viewOmMin + nextSpanOm;
+        this.viewOlMin = ol - vc * nextSpanOl;
+        this.viewOlMax = this.viewOlMin + nextSpanOl;
+        this.render();
+      },
+      { passive: false },
+    );
+    canvas.addEventListener("dblclick", () => {
+      if (
+        performance.now() - this.preClickTimeMs < 550 &&
+        this.preClickOm !== null &&
+        this.preClickOl !== null
+      ) {
+        this.currentOm = this.preClickOm;
+        this.currentOl = this.preClickOl;
+        this.preClickOm = null;
+        this.preClickOl = null;
+        this.onPick?.(this.currentOm, this.currentOl);
+      }
+      this.resetZoom();
     });
 
     const legend = document.createElement("ul");
@@ -265,10 +363,39 @@ export class OmegaPlaneWidget {
     hint.textContent = t("ui.omega_plane.hint");
     this.hintEl = hint;
 
-    body.append(canvas, legend, paramsGrid, readout, hint);
+    body.append(canvasWrap, legend, paramsGrid, readout, hint);
     root.append(titleBar, body);
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
+    this.resizeObserver?.disconnect();
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.syncCanvasSize(canvasWrap);
+      });
+      this.resizeObserver.observe(canvasWrap);
+    }
+    this.syncCanvasSize(canvasWrap);
+  }
+
+  resetZoom(): void {
+    this.viewOmMin = OMEGA_PLANE_OM_MIN;
+    this.viewOmMax = OMEGA_PLANE_OM_MAX;
+    this.viewOlMin = OMEGA_PLANE_OL_MIN;
+    this.viewOlMax = OMEGA_PLANE_OL_MAX;
+    this.render();
+  }
+
+  private syncCanvasSize(host: HTMLElement): void {
+    const canvas = this.canvas;
+    if (!canvas) {
+      return;
+    }
+    const nextW = host.clientWidth > 40 ? host.clientWidth : CANVAS_WIDTH_PX;
+    const nextH = host.clientHeight > 40 ? host.clientHeight : CANVAS_HEIGHT_PX;
+    if (canvas.width !== nextW || canvas.height !== nextH) {
+      canvas.width = nextW;
+      canvas.height = nextH;
+    }
     this.render();
   }
 
@@ -341,14 +468,34 @@ export class OmegaPlaneWidget {
   private toCanvas(om: number, ol: number): [number, number] {
     const w = this.canvas?.width ?? CANVAS_WIDTH_PX;
     const h = this.canvas?.height ?? CANVAS_HEIGHT_PX;
-    const plotW = w - PAD_LEFT_PX - PAD_RIGHT_PX;
-    const plotH = h - PAD_TOP_PX - PAD_BOTTOM_PX;
+    const plotW = Math.max(1, w - PAD_LEFT_PX - PAD_RIGHT_PX);
+    const plotH = Math.max(1, h - PAD_TOP_PX - PAD_BOTTOM_PX);
     const x =
-      PAD_LEFT_PX + ((om - OMEGA_PLANE_OM_MIN) / (OMEGA_PLANE_OM_MAX - OMEGA_PLANE_OM_MIN)) * plotW;
+      PAD_LEFT_PX + ((om - this.viewOmMin) / Math.max(1e-9, this.viewOmMax - this.viewOmMin)) * plotW;
     const y =
       PAD_TOP_PX +
-      (1 - (ol - OMEGA_PLANE_OL_MIN) / (OMEGA_PLANE_OL_MAX - OMEGA_PLANE_OL_MIN)) * plotH;
+      (1 - (ol - this.viewOlMin) / Math.max(1e-9, this.viewOlMax - this.viewOlMin)) * plotH;
     return [x, y];
+  }
+
+  private computeNiceTicks(minVal: number, maxVal: number, targetCount: number): {
+    step: number;
+    ticks: number[];
+    decimals: number;
+  } {
+    const span = Math.max(1e-6, maxVal - minVal);
+    const rawStep = span / Math.max(2, targetCount);
+    const mag = 10 ** Math.floor(Math.log10(rawStep));
+    const norm = rawStep / mag;
+    const mult = norm <= 1.2 ? 1 : norm <= 2.5 ? 2 : norm <= 5 ? 5 : 10;
+    const step = mult * mag;
+    const decimals = step < 0.05 ? 2 : step < 0.5 ? 1 : step < 1 ? 1 : 0;
+    const first = Math.ceil(minVal / step - 1e-9) * step;
+    const ticks: number[] = [];
+    for (let v = first; v <= maxVal + step * 1e-6; v += step) {
+      ticks.push(Math.abs(v) < step * 1e-6 ? 0 : v);
+    }
+    return { step, ticks, decimals };
   }
 
   render(): void {
@@ -360,23 +507,26 @@ export class OmegaPlaneWidget {
 
     const w = canvas.width;
     const h = canvas.height;
-    const plotW = w - PAD_LEFT_PX - PAD_RIGHT_PX;
-    const plotH = h - PAD_TOP_PX - PAD_BOTTOM_PX;
+    const plotW = Math.max(1, w - PAD_LEFT_PX - PAD_RIGHT_PX);
+    const plotH = Math.max(1, h - PAD_TOP_PX - PAD_BOTTOM_PX);
 
     ctx.fillStyle = BG_COLOR;
     ctx.fillRect(0, 0, w, h);
 
-    // Grid and zero lines.
+    const omTicks = this.computeNiceTicks(this.viewOmMin, this.viewOmMax, 5);
+    const olTicks = this.computeNiceTicks(this.viewOlMin, this.viewOlMax, 5);
+
+    // Grid lines (clipped horizontally/vertically to plot rect).
     ctx.strokeStyle = GRID_COLOR;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    for (const om of [0, 0.5, 1.0, 1.5, 2.0, 2.5]) {
-      const [x] = this.toCanvas(om, 0);
+    for (const om of omTicks.ticks) {
+      const [x] = this.toCanvas(om, this.viewOlMin);
       ctx.moveTo(x, PAD_TOP_PX);
       ctx.lineTo(x, PAD_TOP_PX + plotH);
     }
-    for (const ol of [-1, 0, 1, 2]) {
-      const [, y] = this.toCanvas(0, ol);
+    for (const ol of olTicks.ticks) {
+      const [, y] = this.toCanvas(this.viewOmMin, ol);
       ctx.moveTo(PAD_LEFT_PX, y);
       ctx.lineTo(PAD_LEFT_PX + plotW, y);
     }
@@ -386,14 +536,18 @@ export class OmegaPlaneWidget {
     ctx.fillStyle = AXIS_COLOR;
     ctx.font = "10px system-ui, sans-serif";
     ctx.textAlign = "center";
-    for (const om of [0, 1, 2]) {
-      const [x] = this.toCanvas(om, 0);
-      ctx.fillText(String(om), x, h - 6);
+    for (const om of omTicks.ticks) {
+      const [x] = this.toCanvas(om, this.viewOlMin);
+      if (x >= PAD_LEFT_PX - 2 && x <= PAD_LEFT_PX + plotW + 2) {
+        ctx.fillText(om.toFixed(omTicks.decimals), x, h - 6);
+      }
     }
     ctx.textAlign = "right";
-    for (const ol of [-1, 0, 1, 2]) {
-      const [, y] = this.toCanvas(0, ol);
-      ctx.fillText(String(ol), PAD_LEFT_PX - 5, y + 3);
+    for (const ol of olTicks.ticks) {
+      const [, y] = this.toCanvas(this.viewOmMin, ol);
+      if (y >= PAD_TOP_PX + 4 && y <= PAD_TOP_PX + plotH + 4) {
+        ctx.fillText(ol.toFixed(olTicks.decimals), PAD_LEFT_PX - 5, y + 3);
+      }
     }
 
     // Clip curves to plot box.

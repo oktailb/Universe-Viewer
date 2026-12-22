@@ -242,6 +242,11 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
       await kindSelect.selectOption(kind);
       await expect(page.getByTestId("diagnostics-status")).toHaveText("");
     }
+    await expect(page.getByTestId("diagnostics-rmax")).toBeHidden();
+    await expect(page.getByTestId("diagnostics-bins")).toBeHidden();
+    await expect(page.getByTestId("diagnostics-selection-only")).toBeHidden();
+    const selBox = await kindSelect.boundingBox();
+    expect(selBox?.width ?? 0).toBeGreaterThan(150);
 
     // Fenêtre Sandbox : ouverte par-dessus Diagnostics et appliquée sur le slot B sans écraser A.
     await page.getByTestId("sandbox-toggle").click();
@@ -629,6 +634,28 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("omega-causal-target").fill("500");
     await page.getByTestId("omega-causal-target").dispatchEvent("change");
     await expect(readout).toContainText("1090");
+
+    // Zoom molette, pan Ctrl+glisser et réinitialisation double-clic sur le plan (Ω_m, Ω_Λ).
+    const omegaCanvas = page.getByTestId("omega-plane-canvas");
+    const initialOmegaImg = await omegaCanvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    const oBox = await omegaCanvas.boundingBox();
+    expect(oBox).not.toBeNull();
+    if (oBox) {
+      const ox = oBox.x + oBox.width * 0.4;
+      const oy = oBox.y + oBox.height * 0.5;
+      await page.mouse.move(ox, oy);
+      await page.mouse.wheel(0, -480);
+      const zoomedOmegaImg = await omegaCanvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      expect(zoomedOmegaImg).not.toBe(initialOmegaImg);
+      await page.keyboard.down("Control");
+      await page.mouse.down();
+      await page.mouse.move(ox + 35, oy + 20, { steps: 4 });
+      await page.mouse.up();
+      await page.keyboard.up("Control");
+      await page.mouse.dblclick(ox, oy);
+      const resetOmegaImg = await omegaCanvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      expect(resetOmegaImg).toBe(initialOmegaImg);
+    }
 
     expect(pageErrors).toEqual([]);
   });

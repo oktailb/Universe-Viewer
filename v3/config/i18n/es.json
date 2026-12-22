@@ -156,7 +156,7 @@
     "diagnostic.plane.iso_age": "Iso-edad (t₀ constante)",
     "diagnostic.plane.iso_causal_cells": "Iso-celdas causales",
     "ui.omega_plane.title": "Plano interactivo (Ω_m, Ω_Λ)",
-    "ui.omega_plane.hint": "Haga clic o arrastre para ajustar el Modelo A.",
+    "ui.omega_plane.hint": "Haga clic o arrastre para ajustar A · Rueda: zoom · Ctrl/clic derecho: mover · Doble clic: restablecer.",
     "ui.omega_plane.toggle": "Plano (Ω_m, Ω_Λ)",
     "ui.omega_plane.close": "Cerrar",
     "ui.omega_plane.iso_age_10": "Iso-edad 10 Gyr",

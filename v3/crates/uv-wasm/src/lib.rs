@@ -15,11 +15,11 @@ use uv_core::catalog::{
 };
 use uv_core::config::{CustomModelConfig, NumericsConfig, PhysicalConstants};
 use uv_core::diagnostics::{
-    ComparisonReport, CorrelationReport, Curve2D, OmegaPlaneCurves, RedshiftHistogram,
-    compute_causal_cells, compute_correlation_xi, compute_distance_curve, compute_integrand_curve,
-    compute_iso_age_curve, compute_iso_causal_cells_curve, compute_lookback_curve,
-    compute_omega_plane_curves, compute_redshift_histogram, compute_scale_factor_curve,
-    summarize_distance_comparison,
+    ComparisonReport, Correlation2DReport, CorrelationReport, Curve2D, OmegaPlaneCurves,
+    RedshiftHistogram, compute_causal_cells, compute_correlation_2d, compute_correlation_xi,
+    compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
+    compute_iso_causal_cells_curve, compute_lookback_curve, compute_omega_plane_curves,
+    compute_redshift_histogram, compute_scale_factor_curve, summarize_distance_comparison,
 };
 use uv_core::geometry::{
     Hypercube4D, MetricSignature, ObserverFrame, Projection3D, ProjectionBasis, Vec4, ViewKind,
@@ -27,9 +27,7 @@ use uv_core::geometry::{
 };
 use uv_core::model::{CosmologyModel, ModelError, ModelRegistry, ParameterSpec};
 use uv_core::models::custom::{CustomEquationModel, SANDBOX_MODEL_ID};
-use uv_core::numerics::{
-    DistanceTable, IsotropicConeConfig, generate_isotropic_catalog_with_config,
-};
+use uv_core::numerics::{DistanceTable, IsotropicConeConfig, generate_isotropic_catalog_with_rsd};
 use uv_core::sandbox::{EquationProgram, EquationSource};
 
 /// Slot identifier for model A in comparative A/B mode.
@@ -334,11 +332,14 @@ fn project_embedded_six_views(
 struct IsotropicCache {
     slot: String,
     model_id: String,
-    config_key: (usize, u64, u64, u64, u64, u64, u64),
+    config_key: (usize, u64, u64, u64, u64, u64, u64, u64),
     embedded_4d: Vec<Vec4>,
 }
 
-fn iso_config_key(cfg: &IsotropicConeConfig) -> (usize, u64, u64, u64, u64, u64, u64) {
+fn iso_config_key(
+    cfg: &IsotropicConeConfig,
+    sigma_v_km_s: f64,
+) -> (usize, u64, u64, u64, u64, u64, u64, u64) {
     (
         cfg.count,
         cfg.z_min.to_bits(),
@@ -347,6 +348,7 @@ fn iso_config_key(cfg: &IsotropicConeConfig) -> (usize, u64, u64, u64, u64, u64,
         cfg.center_dec_rad.to_bits(),
         cfg.half_angle_rad.to_bits(),
         cfg.seed,
+        sigma_v_km_s.to_bits(),
     )
 }
 
@@ -1268,11 +1270,12 @@ impl UniverseSession {
         &self,
         slot: &str,
         config: IsotropicConeConfig,
+        sigma_v_km_s: f64,
         f: impl FnOnce(&[Vec4]) -> R,
     ) -> Result<R, &'static str> {
         let model = self.slot_model(slot)?;
         let model_id = model.id().to_string();
-        let key = iso_config_key(&config);
+        let key = iso_config_key(&config, sigma_v_km_s);
         let needs_rebuild = {
             let guard = self.iso_cache.borrow();
             !guard
@@ -1280,8 +1283,9 @@ impl UniverseSession {
                 .is_some_and(|c| c.slot == slot && c.model_id == model_id && c.config_key == key)
         };
         if needs_rebuild {
-            let objs = generate_isotropic_catalog_with_config(model, config, &self.numerics)
-                .map_err(|err| err.i18n_key())?;
+            let objs =
+                generate_isotropic_catalog_with_rsd(model, config, sigma_v_km_s, &self.numerics)
+                    .map_err(|err| err.i18n_key())?;
             let mut embedded_4d = Vec::with_capacity(objs.len());
             for obj in &objs {
                 embedded_4d.push(model.embed_object(obj).map_err(|err| err.i18n_key())?);
@@ -1298,19 +1302,51 @@ impl UniverseSession {
         Ok(f(&entry.embedded_4d))
     }
 
-    /// Returns Earth `(z = 0)` marker coordinates in 3D and 4D observer-basis space.
-    pub fn get_earth_marker(
+    /// Generates an isotropic synthetic cone with optional peculiar-velocity RSD $\sigma_v$ (km/s)
+    /// and returns projected flat `[x, y, z, ...]` (`f32`).
+    pub fn generate_isotropic_projected_with_rsd_xyz_key(
         &self,
         slot: &str,
-        ra_rad: f64,
-        dec_rad: f64,
-        beta_rad: f64,
+        config: IsotropicConeConfig,
+        sigma_v_km_s: f64,
         projection: &str,
-    ) -> Result<JsValue, JsValue> {
-        let marker = self
-            .earth_marker_key(slot, ra_rad, dec_rad, beta_rad, projection)
-            .map_err(JsValue::from_str)?;
-        serde_wasm_bindgen::to_value(&marker).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    ) -> Result<Vec<f32>, &'static str> {
+        let mode = parse_projection_3d(projection)?;
+        let model = self.slot_model(slot)?;
+        let signature = model.metric_signature();
+        let r0 = model.curvature_radius();
+        self.with_isotropic_embedded(slot, config, sigma_v_km_s, |embedded| {
+            let mut out = Vec::with_capacity(embedded.len() * STRIDE_XYZ);
+            for &p in embedded {
+                if let Ok(xyz) = project_4d_to_3d(p, signature, r0, mode) {
+                    out.push(xyz[0] as f32);
+                    out.push(xyz[1] as f32);
+                    out.push(xyz[2] as f32);
+                } else {
+                    out.push(p.x as f32);
+                    out.push(p.y as f32);
+                    out.push(p.z as f32);
+                }
+            }
+            out
+        })
+    }
+
+    /// Generates an isotropic synthetic cone with optional peculiar-velocity RSD $\sigma_v$ (km/s)
+    /// and returns all 6 orthogonal 2D projections.
+    pub fn generate_isotropic_six_projections_with_rsd_xy_key(
+        &self,
+        slot: &str,
+        config: IsotropicConeConfig,
+        sigma_v_km_s: f64,
+        obs_ra_rad: f64,
+        obs_dec_rad: f64,
+        obs_beta_rad: f64,
+    ) -> Result<Vec<f32>, &'static str> {
+        let signature = self.slot_model(slot)?.metric_signature();
+        self.with_isotropic_embedded(slot, config, sigma_v_km_s, |embedded| {
+            project_embedded_six_views(embedded, signature, obs_ra_rad, obs_dec_rad, obs_beta_rad)
+        })
     }
 
     /// Generates an isotropic synthetic cone for `slot` and returns flat `[x, y, z, ...]` (`f32`).
@@ -1330,25 +1366,7 @@ impl UniverseSession {
         config: IsotropicConeConfig,
         projection: &str,
     ) -> Result<Vec<f32>, &'static str> {
-        let mode = parse_projection_3d(projection)?;
-        let model = self.slot_model(slot)?;
-        let signature = model.metric_signature();
-        let r0 = model.curvature_radius();
-        self.with_isotropic_embedded(slot, config, |embedded| {
-            let mut out = Vec::with_capacity(embedded.len() * STRIDE_XYZ);
-            for &p in embedded {
-                if let Ok(xyz) = project_4d_to_3d(p, signature, r0, mode) {
-                    out.push(xyz[0] as f32);
-                    out.push(xyz[1] as f32);
-                    out.push(xyz[2] as f32);
-                } else {
-                    out.push(p.x as f32);
-                    out.push(p.y as f32);
-                    out.push(p.z as f32);
-                }
-            }
-            out
-        })
+        self.generate_isotropic_projected_with_rsd_xyz_key(slot, config, 0.0, projection)
     }
 
     /// Generates an isotropic synthetic cone and returns all 6 orthogonal 2D projections.
@@ -1360,10 +1378,14 @@ impl UniverseSession {
         obs_dec_rad: f64,
         obs_beta_rad: f64,
     ) -> Result<Vec<f32>, &'static str> {
-        let signature = self.slot_model(slot)?.metric_signature();
-        self.with_isotropic_embedded(slot, config, |embedded| {
-            project_embedded_six_views(embedded, signature, obs_ra_rad, obs_dec_rad, obs_beta_rad)
-        })
+        self.generate_isotropic_six_projections_with_rsd_xy_key(
+            slot,
+            config,
+            0.0,
+            obs_ra_rad,
+            obs_dec_rad,
+            obs_beta_rad,
+        )
     }
 
     /// Computes the orthonormal observer basis `[Px, Py, Pz, Qx, Qy, Qz, Rx, Ry, Rz, tScale]`
@@ -1749,6 +1771,41 @@ impl UniverseSession {
             model_b,
             &selected,
             bins,
+            r_max,
+            None,
+            &self.numerics,
+        )
+        .map_err(|err| err.i18n_key())
+    }
+
+    /// Computes the 2D anisotropic correlation $\xi(r_\perp, r_\parallel)$ for the full catalog
+    /// or active selection `mask` (`r_max_mpc == 0.0` triggers automatic scale selection).
+    pub fn compute_correlation_xi_2d_key(
+        &self,
+        mask: &[u8],
+        bins_perp: usize,
+        bins_para: usize,
+        r_max_mpc: f64,
+        include_b: bool,
+    ) -> Result<Correlation2DReport, &'static str> {
+        let selected = self.selected_objects(mask)?;
+        let model_a = self.slot_model(SLOT_A)?;
+        let model_b = if include_b {
+            Some(self.slot_model(SLOT_B)?)
+        } else {
+            None
+        };
+        let r_max = if r_max_mpc == 0.0 {
+            None
+        } else {
+            Some(r_max_mpc)
+        };
+        compute_correlation_2d(
+            model_a,
+            model_b,
+            &selected,
+            bins_perp,
+            bins_para,
             r_max,
             None,
             &self.numerics,
@@ -2214,6 +2271,21 @@ impl UniverseSession {
         serde_wasm_bindgen::to_value(&curve).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 
+    /// Returns Earth `(z = 0)` marker coordinates in 3D and 4D observer-basis space.
+    pub fn get_earth_marker(
+        &self,
+        slot: &str,
+        ra_rad: f64,
+        dec_rad: f64,
+        beta_rad: f64,
+        projection: &str,
+    ) -> Result<JsValue, JsValue> {
+        let marker = self
+            .earth_marker_key(slot, ra_rad, dec_rad, beta_rad, projection)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&marker).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
     /// Generates an isotropic synthetic cone for `slot` and returns flat `[x, y, z, ...]` (`f32`).
     #[allow(clippy::too_many_arguments)]
     pub fn generate_isotropic_cone_f32(
@@ -2226,6 +2298,7 @@ impl UniverseSession {
         center_dec_rad: f64,
         half_angle_rad: f64,
         seed: u64,
+        sigma_v_km_s: Option<f64>,
     ) -> Result<Vec<f32>, JsValue> {
         let config = IsotropicConeConfig {
             count,
@@ -2236,8 +2309,13 @@ impl UniverseSession {
             half_angle_rad,
             seed,
         };
-        self.generate_isotropic_xyz_key(slot, config)
-            .map_err(JsValue::from_str)
+        self.generate_isotropic_projected_with_rsd_xyz_key(
+            slot,
+            config,
+            sigma_v_km_s.unwrap_or(0.0),
+            PROJ_ORTHOGONAL,
+        )
+        .map_err(JsValue::from_str)
     }
 
     /// Generates an isotropic synthetic cone projected from 4D into 3D via `projection`.
@@ -2253,6 +2331,7 @@ impl UniverseSession {
         half_angle_rad: f64,
         seed: u64,
         projection: &str,
+        sigma_v_km_s: Option<f64>,
     ) -> Result<Vec<f32>, JsValue> {
         let config = IsotropicConeConfig {
             count,
@@ -2263,8 +2342,13 @@ impl UniverseSession {
             half_angle_rad,
             seed,
         };
-        self.generate_isotropic_projected_xyz_key(slot, config, projection)
-            .map_err(JsValue::from_str)
+        self.generate_isotropic_projected_with_rsd_xyz_key(
+            slot,
+            config,
+            sigma_v_km_s.unwrap_or(0.0),
+            projection,
+        )
+        .map_err(JsValue::from_str)
     }
 
     /// Generates an isotropic synthetic cone projected onto the 6 historical 2D views.
@@ -2282,6 +2366,7 @@ impl UniverseSession {
         obs_ra_rad: f64,
         obs_dec_rad: f64,
         obs_beta_rad: f64,
+        sigma_v_km_s: Option<f64>,
     ) -> Result<Vec<f32>, JsValue> {
         let config = IsotropicConeConfig {
             count,
@@ -2292,9 +2377,10 @@ impl UniverseSession {
             half_angle_rad,
             seed,
         };
-        self.generate_isotropic_six_projections_xy_key(
+        self.generate_isotropic_six_projections_with_rsd_xy_key(
             slot,
             config,
+            sigma_v_km_s.unwrap_or(0.0),
             obs_ra_rad,
             obs_dec_rad,
             obs_beta_rad,
@@ -2344,6 +2430,21 @@ impl UniverseSession {
     ) -> Result<JsValue, JsValue> {
         let report = self
             .compute_correlation_xi_key(mask, bins, r_max_mpc, include_b)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Computes 2D anisotropic Landy-Szalay correlation $\xi(r_\perp, r_\parallel)$ for the catalog or selection.
+    pub fn compute_correlation_xi_2d(
+        &self,
+        mask: &[u8],
+        bins_perp: usize,
+        bins_para: usize,
+        r_max_mpc: f64,
+        include_b: bool,
+    ) -> Result<JsValue, JsValue> {
+        let report = self
+            .compute_correlation_xi_2d_key(mask, bins_perp, bins_para, r_max_mpc, include_b)
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }

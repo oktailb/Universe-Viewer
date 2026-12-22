@@ -413,3 +413,39 @@ fn distance_table_handles_small_steps_degenerate_span_and_errors() {
         "error.model.invalid_domain"
     );
 }
+
+#[test]
+fn isotropic_cone_with_rsd_applies_radial_doppler_without_changing_sky_angles() {
+    use uv_core::numerics::generate_isotropic_catalog_with_rsd;
+
+    let flrw = FlrwModel::new_planck18();
+    let numerics = NumericsConfig::default_preset().unwrap();
+    let cfg = IsotropicConeConfig {
+        count: 150,
+        z_min: 0.4,
+        z_max: 2.0,
+        center_ra_rad: 1.0,
+        center_dec_rad: 0.2,
+        half_angle_rad: 0.35,
+        seed: 77,
+    };
+    let clean = generate_isotropic_catalog_with_rsd(&flrw, cfg, 0.0, &numerics).unwrap();
+    let rsd = generate_isotropic_catalog_with_rsd(&flrw, cfg, 1500.0, &numerics).unwrap();
+    assert_eq!(clean.len(), rsd.len());
+    let mut shifted = 0usize;
+    for (a, b) in clean.iter().zip(rsd.iter()) {
+        assert!((a.ra_rad - b.ra_rad).abs() < 1e-12);
+        assert!((a.dec_rad - b.dec_rad).abs() < 1e-12);
+        assert!(b.redshift >= 0.0 && b.redshift.is_finite());
+        if (a.redshift - b.redshift).abs() > 1e-6 {
+            shifted += 1;
+        }
+    }
+    assert!(shifted > 140);
+    assert_eq!(
+        generate_isotropic_catalog_with_rsd(&flrw, cfg, -10.0, &numerics)
+            .unwrap_err()
+            .i18n_key(),
+        "error.model.out_of_range"
+    );
+}

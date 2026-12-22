@@ -999,3 +999,49 @@ fn session_projects_and_reports_out_of_domain_objects_for_small_and_large_catalo
         50
     );
 }
+
+#[test]
+fn session_computes_correlation_xi_2d_and_caches_rsd_isotropic_cone() {
+    let mut session = UniverseSession::new();
+    let mut csv = String::from("ra,dec,z\n");
+    for i in 0..16 {
+        let off = i as f64 * 0.02;
+        csv.push_str(&format!(
+            "{:.4},{:.4},{:.4}\n",
+            30.0 + off,
+            12.0 + off * 0.5,
+            0.8 + off * 0.1
+        ));
+    }
+    session.load_catalog_key(&csv, "csv").unwrap();
+
+    let c2d = session
+        .compute_correlation_xi_2d_key(&[], 6, 6, 0.0, true)
+        .unwrap();
+    assert_eq!(c2d.bins_perp, 6);
+    assert_eq!(c2d.bins_para, 6);
+    assert_eq!(c2d.cells.len(), 36);
+    assert!(
+        c2d.cells
+            .iter()
+            .any(|c| c.xi_a.is_some() && c.xi_b.is_some())
+    );
+
+    let iso_cfg = IsotropicConeConfig {
+        count: 64,
+        z_min: 0.2,
+        z_max: 2.0,
+        center_ra_rad: 0.0,
+        center_dec_rad: 0.0,
+        half_angle_rad: 0.5,
+        seed: 7,
+    };
+    let clean = session
+        .generate_isotropic_projected_with_rsd_xyz_key("A", iso_cfg, 0.0, "orthogonal")
+        .unwrap();
+    let rsd = session
+        .generate_isotropic_projected_with_rsd_xyz_key("A", iso_cfg, 1800.0, "orthogonal")
+        .unwrap();
+    assert_eq!(clean.len(), rsd.len());
+    assert_ne!(clean, rsd);
+}

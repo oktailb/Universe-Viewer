@@ -563,3 +563,74 @@ fn distance_curve_and_ab_comparison_handle_partial_redshift_domains_cleanly() {
     assert!((report.mean_relative_distance_diff.unwrap() - 0.5).abs() < 1e-12);
     assert!((report.max_relative_distance_diff.unwrap() - 0.5).abs() < 1e-12);
 }
+
+#[test]
+fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
+    use uv_core::diagnostics::compute_correlation_2d;
+
+    let flrw = FlrwModel::new_planck18();
+    let numerics = NumericsConfig::default_preset().unwrap();
+
+    // Create a Finger-of-God radial filament (narrow in sky angles, stretched in redshift)
+    // alongside a broader background so DD spikes strictly along rp_bin == 0 over multiple pi_bins.
+    let mut objs = Vec::new();
+    for i in 0..36 {
+        objs.push(CatalogObject {
+            id: None,
+            ra_rad: 0.5 + (i as f64) * 0.0001,
+            dec_rad: 0.2 + ((i % 3) as f64) * 0.0001,
+            redshift: 0.90 + (i as f64) * 0.004,
+            magnitude: None,
+        });
+    }
+    for i in 0..36 {
+        objs.push(CatalogObject {
+            id: None,
+            ra_rad: 0.4 + ((i % 6) as f64) * 0.04,
+            dec_rad: 0.1 + ((i / 6) as f64) * 0.04,
+            redshift: 0.85 + ((i * 7 % 36) as f64) * 0.008,
+            magnitude: None,
+        });
+    }
+    let refs: Vec<&CatalogObject> = objs.iter().collect();
+    let report = compute_correlation_2d(
+        &flrw,
+        Some(&flrw),
+        &refs,
+        6,
+        6,
+        Some(300.0),
+        Some(19),
+        &numerics,
+    )
+    .unwrap();
+    assert_eq!(report.bins_perp, 6);
+    assert_eq!(report.bins_para, 6);
+    assert_eq!(report.cells.len(), 36);
+    assert!(report.max_abs_xi_a.unwrap() > 0.5);
+
+    // Along r_perp ~ 0 (rp_bin == 0), line-of-sight clustering (pi_bin 0..2) exceeds outer transverse bin (rp_bin == 5).
+    let fog_ridge: f64 = report
+        .cells
+        .iter()
+        .filter(|c| c.rp_bin == 0 && c.pi_bin <= 2)
+        .filter_map(|c| c.xi_a)
+        .sum();
+    let trans_outer: f64 = report
+        .cells
+        .iter()
+        .filter(|c| c.rp_bin == 5 && c.pi_bin <= 2)
+        .filter_map(|c| c.xi_a)
+        .sum();
+    assert!(
+        fog_ridge > trans_outer,
+        "expected FoG ridge ({fog_ridge}) > transverse ({trans_outer})"
+    );
+
+    assert_eq!(
+        compute_correlation_2d(&flrw, None, &refs, 1, 6, None, None, &numerics)
+            .unwrap_err()
+            .i18n_key(),
+        "error.diagnostics.invalid_samples"
+    );
+}

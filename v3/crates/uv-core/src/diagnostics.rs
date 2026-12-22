@@ -26,6 +26,8 @@ const DEGENERATE_Z_HALF_SPAN: f64 = 0.05;
 /// Bounds and sampling caps for two-point correlation function $\xi(r)$ pair counts ($O(N^2)$).
 const MIN_CORR_BINS: usize = 2;
 const MAX_CORR_BINS: usize = 80;
+const MIN_CORR2D_BINS: usize = 2;
+const MAX_CORR2D_BINS: usize = 32;
 const MAX_CORR_DATA_SAMPLES: usize = 600;
 const MIN_CORR_RANDOM_SAMPLES: usize = 200;
 const MAX_CORR_RANDOM_SAMPLES: usize = 800;
@@ -1068,6 +1070,49 @@ pub struct CorrelationReport {
     pub peak_significance: Option<f64>,
 }
 
+/// Single $(r_\perp, r_\parallel)$ cell of the 2D anisotropic correlation function $\xi(r_\perp, r_\parallel)$.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Correlation2DCell {
+    /// Transverse separation bin index (`0..bins_perp`).
+    pub rp_bin: usize,
+    /// Line-of-sight separation bin index (`0..bins_para`).
+    pub pi_bin: usize,
+    /// Raw data-data pair count $DD(r_\perp, r_\parallel)$ under model A.
+    pub dd_count: usize,
+    /// Raw data-random pair count $DR(r_\perp, r_\parallel)$ under model A.
+    pub dr_count: usize,
+    /// Raw random-random pair count $RR(r_\perp, r_\parallel)$ under model A.
+    pub rr_count: usize,
+    /// Landy-Szalay correlation $\xi_A(r_\perp, r_\parallel)$.
+    pub xi_a: Option<f64>,
+    /// Optional Landy-Szalay correlation $\xi_B(r_\perp, r_\parallel)$ under model B.
+    pub xi_b: Option<f64>,
+}
+
+/// 2D anisotropic pair correlation $\xi(r_\perp, r_\parallel)$ probing redshift-space distortions
+/// (transverse $r_\perp$ vs line-of-sight $r_\parallel$, e.g. *Fingers of God* & Kaiser squashing).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Correlation2DReport {
+    /// Total valid objects in the input sample (full catalog or active selection).
+    pub total_count: usize,
+    /// Number of observed objects included in pair counting.
+    pub sampled_count: usize,
+    /// Number of isotropic random objects generated for the baseline.
+    pub random_count: usize,
+    /// Upper transverse separation bound $r_{\perp,\max}$ (Mpc).
+    pub r_perp_max_mpc: f64,
+    /// Upper line-of-sight separation bound $r_{\parallel,\max}$ (Mpc).
+    pub r_para_max_mpc: f64,
+    /// Number of transverse bins $N_\perp$.
+    pub bins_perp: usize,
+    /// Number of line-of-sight bins $N_\parallel$.
+    pub bins_para: usize,
+    /// Flattened row-major grid (`pi_bin * bins_perp + rp_bin`).
+    pub cells: Vec<Correlation2DCell>,
+    /// Peak absolute correlation magnitude $\max |\xi_A|$ across populated cells.
+    pub max_abs_xi_a: Option<f64>,
+}
+
 fn sample_uniform_strided<'a>(
     objects: &[&'a CatalogObject],
     max_len: usize,
@@ -1291,6 +1336,24 @@ fn pair_chord_sq(a: Vec4, b: Vec4, signature: MetricSignature) -> f64 {
     }
 }
 
+#[inline]
+fn landy_szalay_xi(
+    dd: usize,
+    dr: usize,
+    rr: usize,
+    norm_dd: f64,
+    norm_dr: f64,
+    norm_rr: f64,
+) -> Option<f64> {
+    if rr == 0 || norm_rr <= 0.0 || norm_dd <= 0.0 || norm_dr <= 0.0 {
+        return None;
+    }
+    let dd_hat = dd as f64 / norm_dd;
+    let dr_hat = dr as f64 / norm_dr;
+    let rr_hat = rr as f64 / norm_rr;
+    Some((dd_hat - 2.0 * dr_hat + rr_hat) / rr_hat)
+}
+
 struct SlotPairCounts {
     dd: Vec<usize>,
     dr: Vec<usize>,
@@ -1369,15 +1432,11 @@ fn count_slot_correlation(
     let mut xi = Vec::with_capacity(bins);
     let mut sigma = Vec::with_capacity(bins);
     for b in 0..bins {
-        if rr[b] == 0 || norm_rr <= 0.0 || norm_dd <= 0.0 || norm_dr <= 0.0 {
+        let Some(val) = landy_szalay_xi(dd[b], dr[b], rr[b], norm_dd, norm_dr, norm_rr) else {
             xi.push(None);
             sigma.push(None);
             continue;
-        }
-        let dd_hat = dd[b] as f64 / norm_dd;
-        let dr_hat = dr[b] as f64 / norm_dr;
-        let rr_hat = rr[b] as f64 / norm_rr;
-        let val = (dd_hat - 2.0 * dr_hat + rr_hat) / rr_hat;
+        };
         let sig_est = (1.0 + val.max(-0.99)) / (dd[b].max(1) as f64).sqrt();
         xi.push(Some(val));
         sigma.push(Some(sig_est));
@@ -1512,5 +1571,246 @@ pub fn compute_correlation_xi(
         bins: out_bins,
         mean_xi_a: (xi_count > 0).then(|| xi_sum / xi_count as f64),
         peak_significance: peak_sig,
+    })
+}
+
+/// Decomposes pair separation `(a, b)` into `(r_perp, r_parallel)` along the midpoint line of sight.
+fn pair_perp_para(
+    a: Vec4,
+    b: Vec4,
+    sig: MetricSignature,
+    r0: Option<f64>,
+) -> Result<(f64, f64), ModelError> {
+    let sx = b.x - a.x;
+    let sy = b.y - a.y;
+    let sz = b.z - a.z;
+    let s_sq = sx * sx + sy * sy + sz * sz;
+    if s_sq <= 0.0 {
+        return Ok((0.0, 0.0));
+    }
+    let s_norm = s_sq.sqrt();
+
+    let mut mx = 0.5 * (a.x + b.x);
+    let mut my = 0.5 * (a.y + b.y);
+    let mut mz = 0.5 * (a.z + b.z);
+    let mut m_norm = (mx * mx + my * my + mz * mz).sqrt();
+    if m_norm <= 1e-12 {
+        mx = a.x;
+        my = a.y;
+        mz = a.z;
+        m_norm = (mx * mx + my * my + mz * mz).sqrt();
+    }
+    let (pi_flat, rp_flat) = if m_norm > 1e-12 {
+        let dot = (sx * mx + sy * my + sz * mz) / m_norm;
+        let pi = dot.abs();
+        let rp = (s_sq - pi * pi).max(0.0).sqrt();
+        (pi, rp)
+    } else {
+        (s_norm, 0.0)
+    };
+
+    match sig {
+        MetricSignature::Flat3D => Ok((rp_flat, pi_flat)),
+        MetricSignature::Euclidean4D | MetricSignature::Minkowski31 => {
+            let d_geod = geodesic_distance_4d(a, b, sig, r0)?;
+            let scale = d_geod / s_norm;
+            Ok((rp_flat * scale, pi_flat * scale))
+        }
+    }
+}
+
+struct SlotPairCounts2D {
+    dd: Vec<usize>,
+    dr: Vec<usize>,
+    rr: Vec<usize>,
+    xi: Vec<Option<f64>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn count_slot_correlation_2d(
+    model: &dyn CosmologyModel,
+    sampled: &[&CatalogObject],
+    randoms: &[CatalogObject],
+    bins_perp: usize,
+    bins_para: usize,
+    r_perp_max: f64,
+    r_para_max: f64,
+    numerics: &NumericsConfig,
+    pre_embedded_data: Option<Vec<Vec4>>,
+) -> Result<SlotPairCounts2D, ModelError> {
+    let total_cells = bins_perp * bins_para;
+    let data_pts = match pre_embedded_data {
+        Some(v) => v,
+        None => embed_for_correlation(model, sampled, numerics)?,
+    };
+    let rand_refs: Vec<&CatalogObject> = randoms.iter().collect();
+    let rand_pts = embed_for_correlation(model, &rand_refs, numerics)?;
+    let sig = model.metric_signature();
+    let r0 = model.curvature_radius();
+
+    let bin_pair = |a: Vec4, b: Vec4| -> Result<Option<usize>, ModelError> {
+        let (rp, pi) = pair_perp_para(a, b, sig, r0)?;
+        if rp > r_perp_max || pi > r_para_max {
+            return Ok(None);
+        }
+        let rp_idx = ((rp / r_perp_max) * bins_perp as f64)
+            .floor()
+            .clamp(0.0, (bins_perp - 1) as f64) as usize;
+        let pi_idx = ((pi / r_para_max) * bins_para as f64)
+            .floor()
+            .clamp(0.0, (bins_para - 1) as f64) as usize;
+        Ok(Some(pi_idx * bins_perp + rp_idx))
+    };
+
+    let mut dd = vec![0usize; total_cells];
+    for i in 0..data_pts.len() {
+        let pi = data_pts[i];
+        for &pj in &data_pts[(i + 1)..] {
+            if let Some(idx) = bin_pair(pi, pj)? {
+                dd[idx] += 1;
+            }
+        }
+    }
+
+    let mut dr = vec![0usize; total_cells];
+    for &pi in &data_pts {
+        for &rj in &rand_pts {
+            if let Some(idx) = bin_pair(pi, rj)? {
+                dr[idx] += 1;
+            }
+        }
+    }
+
+    let mut rr = vec![0usize; total_cells];
+    for i in 0..rand_pts.len() {
+        let ri = rand_pts[i];
+        for &rj in &rand_pts[(i + 1)..] {
+            if let Some(idx) = bin_pair(ri, rj)? {
+                rr[idx] += 1;
+            }
+        }
+    }
+
+    let nd = data_pts.len() as f64;
+    let nr = rand_pts.len() as f64;
+    let norm_dd = 0.5 * nd * (nd - 1.0);
+    let norm_dr = nd * nr;
+    let norm_rr = 0.5 * nr * (nr - 1.0);
+
+    let xi = (0..total_cells)
+        .map(|k| landy_szalay_xi(dd[k], dr[k], rr[k], norm_dd, norm_dr, norm_rr))
+        .collect();
+
+    Ok(SlotPairCounts2D { dd, dr, rr, xi })
+}
+
+/// Computes the 2D anisotropic Landy-Szalay correlation $\xi(r_\perp, r_\parallel)$
+/// decomposing pair separations into transverse $r_\perp$ and line-of-sight $r_\parallel$ bins.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_correlation_2d(
+    model_a: &dyn CosmologyModel,
+    model_b: Option<&dyn CosmologyModel>,
+    objects: &[&CatalogObject],
+    bins_perp: usize,
+    bins_para: usize,
+    r_max_mpc: Option<f64>,
+    seed: Option<u64>,
+    numerics: &NumericsConfig,
+) -> Result<Correlation2DReport, ModelError> {
+    if !(MIN_CORR2D_BINS..=MAX_CORR2D_BINS).contains(&bins_perp)
+        || !(MIN_CORR2D_BINS..=MAX_CORR2D_BINS).contains(&bins_para)
+    {
+        return Err(ModelError::numerical("error.diagnostics.invalid_samples"));
+    }
+    if let Some(rmax) = r_max_mpc
+        && (!rmax.is_finite() || rmax <= 0.0)
+    {
+        return Err(ModelError::OutOfRange {
+            name: "r_max_mpc".to_string(),
+            value: rmax,
+        });
+    }
+
+    let valid: Vec<&CatalogObject> = objects
+        .iter()
+        .copied()
+        .filter(|o| o.redshift.is_finite() && o.redshift >= 0.0)
+        .collect();
+    if valid.len() < 2 {
+        return Ok(Correlation2DReport {
+            total_count: valid.len(),
+            ..Correlation2DReport::default()
+        });
+    }
+
+    let sampled = sample_uniform_strided(&valid, MAX_CORR_DATA_SAMPLES);
+    let random_count = (sampled.len() * CORR_RANDOM_MULTIPLIER)
+        .clamp(MIN_CORR_RANDOM_SAMPLES, MAX_CORR_RANDOM_SAMPLES);
+    let cone = bounding_cone_config(&sampled, random_count, seed.unwrap_or(DEFAULT_RANDOM_SEED));
+
+    let embedded_a = embed_for_correlation(model_a, &sampled, numerics)?;
+    let r_max = match r_max_mpc {
+        Some(v) => v,
+        None => estimate_auto_r_max(
+            &embedded_a,
+            model_a.metric_signature(),
+            model_a.curvature_radius(),
+        )?,
+    };
+
+    let randoms_a = generate_random_baseline(model_a, &sampled, cone, numerics)?;
+    let counts_a = count_slot_correlation_2d(
+        model_a,
+        &sampled,
+        &randoms_a,
+        bins_perp,
+        bins_para,
+        r_max,
+        r_max,
+        numerics,
+        Some(embedded_a),
+    )?;
+
+    let counts_b = match model_b {
+        Some(mb) => {
+            let randoms_b = generate_random_baseline(mb, &sampled, cone, numerics)?;
+            Some(count_slot_correlation_2d(
+                mb, &sampled, &randoms_b, bins_perp, bins_para, r_max, r_max, numerics, None,
+            )?)
+        }
+        None => None,
+    };
+
+    let mut cells = Vec::with_capacity(bins_perp * bins_para);
+    let mut max_abs_xi_a: Option<f64> = None;
+    for pi_bin in 0..bins_para {
+        for rp_bin in 0..bins_perp {
+            let idx = pi_bin * bins_perp + rp_bin;
+            let xi_a = counts_a.xi[idx];
+            if let Some(xv) = xi_a {
+                max_abs_xi_a = Some(max_abs_xi_a.map_or(xv.abs(), |m| m.max(xv.abs())));
+            }
+            cells.push(Correlation2DCell {
+                rp_bin,
+                pi_bin,
+                dd_count: counts_a.dd[idx],
+                dr_count: counts_a.dr[idx],
+                rr_count: counts_a.rr[idx],
+                xi_a,
+                xi_b: counts_b.as_ref().and_then(|cb| cb.xi[idx]),
+            });
+        }
+    }
+
+    Ok(Correlation2DReport {
+        total_count: valid.len(),
+        sampled_count: sampled.len(),
+        random_count: randoms_a.len(),
+        r_perp_max_mpc: r_max,
+        r_para_max_mpc: r_max,
+        bins_perp,
+        bins_para,
+        cells,
+        max_abs_xi_a,
     })
 }

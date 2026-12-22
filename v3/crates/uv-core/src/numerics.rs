@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::CatalogObject;
-use crate::config::NumericsConfig;
+use crate::config::{NumericsConfig, PhysicalConstants};
 use crate::geometry::{MetricSignature, ObserverFrame, ProjectionBasis};
 use crate::model::{CosmologyModel, ModelError};
 
@@ -31,6 +31,12 @@ const SPLITMIX64_SHIFT_1: u32 = 30;
 const SPLITMIX64_SHIFT_2: u32 = 27;
 /// Third right shift in SplitMix64 finalizer.
 const SPLITMIX64_SHIFT_3: u32 = 31;
+/// Deterministic seed salt separating peculiar-velocity draws from cone sampling.
+const RSD_SEED_SALT: u64 = 0x5253_445F_5645_4C31;
+/// Maximum peculiar-velocity fraction $|v_\parallel|/c$ keeping Doppler factor strictly positive.
+const MAX_PECULIAR_BETA: f64 = 0.9;
+/// Minimum uniform $(0, 1)$ draw floor for Box–Muller $\ln(u_1)$.
+const BOX_MULLER_U_MIN: f64 = 1e-12;
 /// Number of low bits discarded to obtain the 53-bit IEEE-754 `f64` significand.
 const UNIT_F64_DISCARD_BITS: u32 = 11;
 /// Mantissa precision of IEEE-754 `f64` ($2^{53}$ values in $[0, 1)$).
@@ -757,5 +763,55 @@ pub fn generate_isotropic_catalog_with_config(
         });
     }
 
+    Ok(objects)
+}
+
+/// Generates a homogeneous, isotropic synthetic cone with optional Gaussian line-of-sight
+/// peculiar-velocity dispersion $\sigma_v$ (km/s) applied via radial Doppler redshift distortion:
+///
+/// $$1 + z_{\mathrm{obs}} = (1 + z_{\mathrm{cosmo}}) \sqrt{\frac{1 + \beta}{1 - \beta}}, \quad \beta = \frac{v_\parallel}{c} \in (-0.9, 0.9)$$
+///
+/// At small $\beta \ll 1$, this reduces to $z_{\mathrm{obs}} \approx (1 + z_{\mathrm{cosmo}})(1 + v_\parallel / c) - 1$,
+/// illustrating radial redshift-space distortions (*Fingers of God*) without altering real catalogs.
+pub fn generate_isotropic_catalog_with_rsd(
+    model: &dyn CosmologyModel,
+    config: IsotropicConeConfig,
+    sigma_v_km_s: f64,
+    numerics: &NumericsConfig,
+) -> Result<Vec<CatalogObject>, ModelError> {
+    if !sigma_v_km_s.is_finite() || sigma_v_km_s < 0.0 {
+        return Err(ModelError::OutOfRange {
+            name: "sigma_v_km_s".to_string(),
+            value: sigma_v_km_s,
+        });
+    }
+    let mut objects = generate_isotropic_catalog_with_config(model, config, numerics)?;
+    if sigma_v_km_s == 0.0 || objects.is_empty() {
+        return Ok(objects);
+    }
+
+    let c_km_s = PhysicalConstants::default_preset()?.speed_of_light_km_s;
+    let mut rng = SeededRng::new(config.seed ^ RSD_SEED_SALT);
+    let mut pair = objects.chunks_exact_mut(2);
+    let apply_doppler = |obj: &mut CatalogObject, z_std_norm: f64| {
+        let v_para = z_std_norm * sigma_v_km_s;
+        let beta = (v_para / c_km_s).clamp(-MAX_PECULIAR_BETA, MAX_PECULIAR_BETA);
+        let doppler = ((1.0 + beta) / (1.0 - beta)).sqrt();
+        obj.redshift = ((1.0 + obj.redshift) * doppler - 1.0).max(0.0);
+    };
+
+    for chunk in &mut pair {
+        let u1 = rng.next_unit_f64().max(BOX_MULLER_U_MIN);
+        let u2 = rng.next_unit_f64() * std::f64::consts::TAU;
+        let mag = (-2.0 * u1.ln()).sqrt();
+        apply_doppler(&mut chunk[0], mag * u2.cos());
+        apply_doppler(&mut chunk[1], mag * u2.sin());
+    }
+    if let Some(last) = pair.into_remainder().first_mut() {
+        let u1 = rng.next_unit_f64().max(BOX_MULLER_U_MIN);
+        let u2 = rng.next_unit_f64() * std::f64::consts::TAU;
+        let mag = (-2.0 * u1.ln()).sqrt();
+        apply_doppler(last, mag * u2.cos());
+    }
     Ok(objects)
 }

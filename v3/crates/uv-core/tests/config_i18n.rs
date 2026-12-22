@@ -470,9 +470,7 @@ fn config_validation_mutation_hardening() {
             _ => bad.1.step = f64::NAN,
         }
         assert_eq!(
-            validate_parameter_specs(&[bad.1])
-                .unwrap_err()
-                .i18n_key(),
+            validate_parameter_specs(&[bad.1]).unwrap_err().i18n_key(),
             "error.config.invalid_bounds"
         );
     }
@@ -546,6 +544,9 @@ fn config_validation_mutation_hardening() {
             1 => cfg.embed_z_expr = Some("d".to_string()),
             _ => cfg.embed_t_expr = Some("0".to_string()),
         }
-        assert!(cfg.validate().is_ok(), "standalone embed slot {slot} should be valid");
+        assert!(
+            cfg.validate().is_ok(),
+            "standalone embed slot {slot} should be valid"
+        );
     }
 }

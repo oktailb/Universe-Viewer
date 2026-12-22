@@ -567,3 +567,410 @@ fn parse_html_table_and_votable_html_formats() {
         "error.catalog.invalid_format"
     );
 }
+
+#[test]
+fn parse_catalog_mutation_hardening_text_and_markup() {
+    // 1) Quoted delimiter/escaped quotes in CSV header + mixed ';' & ',' prefers ',' + absent id is None.
+    let quoted_hdr_csv = "\"id\"\"s;1\",ra,dec,z\n\"x\",180.0,-45.0,1.25\n";
+    let cat_qh = parse_catalog(quoted_hdr_csv, CatalogFormat::Csv).unwrap();
+    assert_eq!(cat_qh.objects.len(), 1);
+    assert!(cat_qh.objects[0].id.is_none());
+    assert!((cat_qh.objects[0].ra_rad - CSV_TEST_RA_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+
+    // Quoted comma inside semicolon-delimited header (with escaped "") still selects ';'.
+    let quoted_comma_semi = "\"id\"\"s,1\";ra;dec;z\n\"x\";180.0;-45.0;1.25\n";
+    let cat_qcs = parse_catalog(quoted_comma_semi, CatalogFormat::Csv).unwrap();
+    assert_eq!(cat_qcs.objects.len(), 1);
+    assert!((cat_qcs.objects[0].ra_rad - CSV_TEST_RA_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+
+    let mixed_delim_csv = "ra,dec,z,note;1\n180.0,-45.0,1.25,ok\n";
+    let cat_mix = parse_catalog(mixed_delim_csv, CatalogFormat::Csv).unwrap();
+    assert_eq!(cat_mix.objects.len(), 1);
+    assert!(cat_mix.objects[0].id.is_none());
+
+    // Header unclosed quote after comment reports exact 1-based line 2 (not 0 or 1).
+    let err_hdr = parse_catalog("# cmt\n\"unclosed,ra,dec,z\n", CatalogFormat::Csv).unwrap_err();
+    assert_eq!(err_hdr.i18n_key(), "error.catalog.parse_line");
+    assert_eq!(err_hdr.i18n_params()[0], ("line", "2".to_string()));
+
+    // Strict CSV rejects malformed exponent, while VOTable/numeric-prefix stops at the first exponent.
+    let dup_exp_csv = "ra,dec,z\n1e2e3,-45.0,1.5\n";
+    assert_eq!(
+        parse_catalog(dup_exp_csv, CatalogFormat::Csv)
+            .unwrap_err()
+            .i18n_key(),
+        "error.catalog.parse_line"
+    );
+
+    // 2) VOTable: '>' in quoted attr BEFORE required attrs, spaces around '=', unquoted bool attr,
+    // UCD fallback with generic field names, trailing whitespace in closing tag, <TD / >, and row 2 error line.
+    let vot_ucd = r#"<VOTABLE><RESOURCE><TABLE>
+      <FIELD description='RA > 0' flag name = "c0" ucd="pos.eq.ra" datatype="double" unit="deg"/>
+      <FIELD name="c1" ucd="pos.eq.dec" datatype="double" unit="deg"/>
+      <FIELD name="c2" ucd="src.redshift" datatype="float"/>
+      <FIELD name="c3" ucd="phot.mag" datatype="float"/>
+      <FIELD name="c4" ucd="meta.id" datatype="char"/>
+      <DATA><TABLEDATA>
+        <TR><TD>1e2e3</TD><TD>-45.0</TD><TD>1.25</TD><TD / ><TD>Q-1</TD></TR  >
+        <TR><TD>90.0</TD><TD>30.0</TD><TD>bad</TD><TD>20.0</TD><TD/></TR>
+      </TABLEDATA></DATA>
+    </TABLE></RESOURCE></VOTABLE>"#;
+    let err_vot = parse_catalog(vot_ucd, CatalogFormat::VoTableXml).unwrap_err();
+    assert_eq!(err_vot.i18n_key(), "error.catalog.parse_line");
+    assert_eq!(err_vot.i18n_params()[0], ("line", "2".to_string()));
+
+    let vot_ok = vot_ucd.replace("<TD>bad</TD>", "<TD>0.75</TD>");
+    let cat_vot = parse_catalog(&vot_ok, CatalogFormat::VoTableXml).unwrap();
+    assert_eq!(cat_vot.objects.len(), 2);
+    assert!((cat_vot.objects[0].ra_rad - 100.0_f64.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert_eq!(cat_vot.objects[0].id.as_deref(), Some("Q-1"));
+    assert!(cat_vot.objects[0].magnitude.is_none());
+    assert!(cat_vot.objects[1].id.is_none());
+    assert!((cat_vot.objects[1].magnitude.unwrap() - 20.0).abs() < ANGLE_CONV_EPS);
+
+    // 3) HTML table: rule row skipped, non-rule data row after it parsed, and row 2 error reports redshift at line 2.
+    let html_rule_ok = r#"<table><tr><th>ra</th><th>dec</th><th>z</th></tr>
+      <tr><td>180.0</td><td>-45.0</td><td>1.25</td></tr>
+      <tr><td>---</td><td></td><td></td></tr>
+      <tr><td>90.0</td><td>30.0</td><td>0.5</td></tr></table>"#;
+    assert_eq!(
+        parse_catalog(html_rule_ok, CatalogFormat::Html)
+            .unwrap()
+            .objects
+            .len(),
+        2
+    );
+    let html_bad = html_rule_ok.replace("0.5", "oops");
+    let err_html = parse_catalog(&html_bad, CatalogFormat::Html).unwrap_err();
+    assert_eq!(err_html.i18n_key(), "error.catalog.parse_line");
+    assert_eq!(err_html.i18n_params()[0], ("line", "2".to_string()));
+
+    // 4) JSON array & TAP JSON: row 2 errors, null vs invalid mag, absent id -> None.
+    let json_bad_r2 = r#"[{"ra":10,"dec":20,"z":1.0},{"ra":10,"dec":20,"z":"bad"}]"#;
+    let err_j = parse_catalog(json_bad_r2, CatalogFormat::Json).unwrap_err();
+    assert_eq!(err_j.i18n_params()[0], ("line", "2".to_string()));
+
+    let json_bad_mag =
+        r#"[{"ra":10,"dec":20,"z":1.0,"mag":null},{"ra":10,"dec":20,"z":1.0,"mag":"bad"}]"#;
+    let err_jm = parse_catalog(json_bad_mag, CatalogFormat::Json).unwrap_err();
+    assert_eq!(err_jm.i18n_params()[0], ("line", "2".to_string()));
+
+    let tap_ok = r#"{
+      "metadata": [{"name": "RA"}, {"name": "Dec"}, {"name": "z"}, {"name": "mag"}],
+      "data": [[180.0, -45.0, 1.25, null], [90.0, 30.0, 0.5, 20.5]]
+    }"#;
+    let cat_tap = parse_catalog(tap_ok, CatalogFormat::Json).unwrap();
+    assert_eq!(cat_tap.objects.len(), 2);
+    assert!(cat_tap.objects[0].id.is_none());
+    assert!(cat_tap.objects[0].magnitude.is_none());
+    assert!((cat_tap.objects[1].magnitude.unwrap() - 20.5).abs() < ANGLE_CONV_EPS);
+
+    let tap_bad_mag = r#"{
+      "metadata": [{"name": "RA"}, {"name": "Dec"}, {"name": "z"}, {"name": "mag"}],
+      "data": [[180.0, -45.0, 1.25, 19.0], [90.0, 30.0, 0.5, "oops"]]
+    }"#;
+    let err_tap = parse_catalog(tap_bad_mag, CatalogFormat::Json).unwrap_err();
+    assert_eq!(err_tap.i18n_params()[0], ("line", "2".to_string()));
+}
+
+#[test]
+fn parse_catalog_mutation_hardening_fits() {
+    // 1) Multi-HDU FITS: primary image with BITPIX=8, NAXIS=2 (100x20=2000), PCOUNT=1000, GCOUNT=2
+    // -> data_len = 2 * (2000 + 1000) = 6000 > 2880 (3 FITS blocks) skipped cleanly before BINTABLE.
+    // Payload starts with a deceptive card so skipping wrong block count would corrupt the next HDU.
+    let mut fits = Vec::new();
+    push_fits_header_cards(
+        &mut fits,
+        &[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    2",
+            "NAXIS1  =                  100",
+            "NAXIS2  =                   20",
+            "NAXIS65 =                    1",
+            "PCOUNT  =                 1000",
+            "GCOUNT  =                    2",
+        ],
+    );
+    let mut img_payload = vec![b' '; 6000];
+    img_payload[..30].copy_from_slice(b"XTENSION= 'CORRUPT '          ");
+    fits.extend_from_slice(&img_payload);
+    pad_fits_data_block(&mut fits);
+
+    push_fits_header_cards(
+        &mut fits,
+        &[
+            "XTENSION= 'BINTABLE'",
+            "BITPIX  =                    8",
+            "NAXIS   =                    2",
+            "NAXIS1  =                   70",
+            "NAXIS2  =                    2",
+            "PCOUNT  =                    4",
+            "GCOUNT  =                    1",
+            "TFIELDS =                   11",
+            "TTYPE1  = 'L_PAD   '",
+            "TFORM1  = '1L      '",
+            "TTYPE2  = 'X_PAD   '",
+            "TFORM2  = '9X      '",
+            "TTYPE3  = 'C_PAD   '",
+            "TFORM3  = '1C      '",
+            "TTYPE4  = 'M_PAD   '",
+            "TFORM4  = '1M      '",
+            "TTYPE5  = 'P_PAD   '",
+            "TFORM5  = '1P      '",
+            "TTYPE6  = 'Q_PAD   '",
+            "TFORM6  = '1Q      '",
+            "TTYPE7  = 'RA      ' / ''quoted'' comment",
+            "TFORM7  = '1B      '",
+            "TUNIT7  = 'radians '",
+            "TSCAL7  =                 0.01",
+            "TZERO7  =                  0.5",
+            "TNULL7  =                  255",
+            "TTYPE8  = 'DEC_RAD '",
+            "TFORM8  = '1I      '",
+            "TUNIT8  = 'degree  '",
+            "TSCAL8  =                  0.5",
+            "TZERO8  =                 -5.0",
+            "TNULL8  =               -32768",
+            "TTYPE9  = 'Z       '",
+            "TFORM9  = '1K      '",
+            "TSCAL9  =                0.001",
+            "TZERO9  =                 0.25",
+            "TNULL9  =                 -999",
+            "TTYPE10 = 'MAG     '",
+            "TFORM10 = '6A      '",
+            "TSCAL10 =                  2.0",
+            "TZERO10 =                  1.0",
+            "TTYPE11 = 'ID      '",
+            "TFORM11 = '1I      '",
+            "TSCAL11 =                  2.0",
+            "TZERO11 =                 10.0",
+            "TNULL11 =                  999",
+        ],
+    );
+    // Row 1: RA_raw=100 (1.5 rad), Dec_raw=-80 (-45 deg via TUNIT8='degree' override on DEC_RAD),
+    // Z_raw=1000 (1.25), Mag="9.20\0\0" (19.4 with NUL padding), ID=15 (40).
+    fits.extend_from_slice(&[0u8; 51]); // 1L + 9X(2) + 1C(8) + 1M(16) + 1P(8) + 1Q(16) = 51 bytes
+    fits.push(100u8);
+    fits.extend_from_slice(&(-80i16).to_be_bytes());
+    fits.extend_from_slice(&1000i64.to_be_bytes());
+    fits.extend_from_slice(b"9.20\0\0");
+    fits.extend_from_slice(&15i16.to_be_bytes());
+    // Row 2: RA_raw=50 (1.0 rad), Dec_raw=70 (30 deg), Z_raw=250 (0.5), Mag="      " (None), ID=999 (TNULL -> None)
+    fits.extend_from_slice(&[0u8; 51]);
+    fits.push(50u8);
+    fits.extend_from_slice(&70i16.to_be_bytes());
+    fits.extend_from_slice(&250i64.to_be_bytes());
+    fits.extend_from_slice(b"      ");
+    fits.extend_from_slice(&999i16.to_be_bytes());
+    fits.extend_from_slice(&[0u8; 4]); // PCOUNT=4 heap bytes
+    pad_fits_data_block(&mut fits);
+
+    let bin_cat = parse_fits_bytes(&fits).unwrap();
+    assert_eq!(bin_cat.objects.len(), 2);
+    assert_eq!(bin_cat.objects[0].id.as_deref(), Some("40"));
+    assert!((bin_cat.objects[0].ra_rad - 1.5).abs() < ANGLE_CONV_EPS);
+    assert!((bin_cat.objects[0].dec_rad - (-45.0_f64).to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((bin_cat.objects[0].redshift - 1.25).abs() < ANGLE_CONV_EPS);
+    assert!((bin_cat.objects[0].magnitude.unwrap() - 19.4).abs() < ANGLE_CONV_EPS);
+    assert!(bin_cat.objects[1].id.is_none());
+    assert!(bin_cat.objects[1].magnitude.is_none());
+
+    // Row 2 TNULL error on Z reports exact row_no=2 on BINTABLE.
+    let mut fits_err_r2 = fits.clone();
+    let z_r2_off = fits_err_r2.len() - 2880 + 70 + 51 + 1 + 2;
+    fits_err_r2[z_r2_off..z_r2_off + 8].copy_from_slice(&(-999i64).to_be_bytes());
+    let err_b2 = parse_fits_bytes(&fits_err_r2).unwrap_err();
+    assert_eq!(err_b2.i18n_key(), "error.catalog.parse_line");
+    assert_eq!(err_b2.i18n_params()[0], ("line", "2".to_string()));
+
+    // 2) TNULL triggers ParseLine with exact row_no=2 on BINTABLE, plus large 64-bit >2^53 ID precision and F32/F64 scaling.
+    let mut fits_types = Vec::new();
+    push_fits_header_cards(
+        &mut fits_types,
+        &[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    0",
+        ],
+    );
+    push_fits_header_cards(
+        &mut fits_types,
+        &[
+            "XTENSION= 'BINTABLE'",
+            "BITPIX  =                    8",
+            "NAXIS   =                    2",
+            "NAXIS1  =                   22",
+            "NAXIS2  =                    1",
+            "PCOUNT  =                    0",
+            "GCOUNT  =                    1",
+            "TFIELDS =                    5",
+            "TTYPE1  = 'ID      '",
+            "TFORM1  = '1K      '",
+            "TTYPE2  = 'RA      '",
+            "TFORM2  = '1E      '",
+            "TUNIT2  = 'radian  '",
+            "TSCAL2  =                  2.0",
+            "TZERO2  =                  0.5",
+            "TTYPE3  = 'DEC_RAD '",
+            "TFORM3  = '1D      '",
+            "TUNIT3  = 'degrees '",
+            "TSCAL3  =                  0.5",
+            "TZERO3  =                -10.0",
+            "TTYPE4  = 'Z       '",
+            "TFORM4  = '1B      '",
+            "TNULL4  =                    0",
+            "TTYPE5  = 'MAG     '",
+            "TFORM5  = '1B      '",
+        ],
+    );
+    let large_id: i64 = 4_611_686_018_427_387_905; // > 2^53 so f64 cast would lose low bits
+    fits_types.extend_from_slice(&large_id.to_be_bytes());
+    fits_types.extend_from_slice(&0.5f32.to_be_bytes()); // 0.5 * 2 + 0.5 = 1.5 rad
+    fits_types.extend_from_slice(&(-20.0f64).to_be_bytes()); // -20 * 0.5 - 10 = -20 deg via TUNIT='degrees' override on DEC_RAD
+    fits_types.push(2u8);
+    fits_types.push(19u8);
+    pad_fits_data_block(&mut fits_types);
+    let t_cat = parse_fits_bytes(&fits_types).unwrap();
+    assert_eq!(t_cat.objects[0].id.as_deref(), Some("4611686018427387905"));
+    assert!((t_cat.objects[0].ra_rad - 1.5).abs() < 1e-6);
+    assert!((t_cat.objects[0].dec_rad - (-20.0_f64).to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((t_cat.objects[0].redshift - 2.0).abs() < ANGLE_CONV_EPS);
+    assert!((t_cat.objects[0].magnitude.unwrap() - 19.0).abs() < ANGLE_CONV_EPS);
+
+    // 3) Multi-row FITS ASCII TABLE with TSCAL/TZERO on all numeric cols + row 2 verification + error line=2.
+    let mut fits_ascii2 = Vec::new();
+    push_fits_header_cards(
+        &mut fits_ascii2,
+        &[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    0",
+        ],
+    );
+    push_fits_header_cards(
+        &mut fits_ascii2,
+        &[
+            "XTENSION= 'TABLE   '",
+            "BITPIX  =                    8",
+            "NAXIS   =                    2",
+            "NAXIS1  =                   48",
+            "NAXIS2  =                    2",
+            "PCOUNT  =                    0",
+            "GCOUNT  =                    1",
+            "TFIELDS =                    5",
+            "TTYPE1  = 'OBJID   '",
+            "TBCOL1  =                    1",
+            "TFORM1  = 'A8      '",
+            "TTYPE2  = 'RA      '",
+            "TBCOL2  =                    9",
+            "TFORM2  = 'F10.4   '",
+            "TSCAL2  =                  2.0",
+            "TZERO2  =                 10.0",
+            "TTYPE3  = 'DEC     '",
+            "TBCOL3  =                   19",
+            "TFORM3  = 'F10.4   '",
+            "TSCAL3  =                  0.5",
+            "TZERO3  =                 -5.0",
+            "TTYPE4  = 'Z       '",
+            "TBCOL4  =                   29",
+            "TFORM4  = 'F10.4   '",
+            "TSCAL4  =                  0.5",
+            "TZERO4  =                  0.25",
+            "TTYPE5  = 'MAG     '",
+            "TBCOL5  =                   39",
+            "TFORM5  = 'F10.4   '",
+            "TSCAL5  =                  2.0",
+            "TZERO5  =                  1.0",
+        ],
+    );
+    // Row 1: ID="ASC-1   ", RA=85 (180), Dec=-80 (-45), Z=2.0 (1.25), Mag=9.2 (19.4)
+    // Row 2: ID="        " (None), RA=40 (90), Dec=70 (30), Z=0.5 (0.5), Mag="          " (None)
+    fits_ascii2.extend_from_slice(b"ASC-1      85.0000  -80.0000    2.0000    9.2000");
+    fits_ascii2.extend_from_slice(b"           40.0000   70.0000    0.5000          ");
+    pad_fits_data_block(&mut fits_ascii2);
+    let a2_cat = parse_fits_bytes(&fits_ascii2).unwrap();
+    assert_eq!(a2_cat.objects.len(), 2);
+    assert_eq!(a2_cat.objects[0].id.as_deref(), Some("ASC-1"));
+    assert!((a2_cat.objects[0].ra_rad - CSV_TEST_RA_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((a2_cat.objects[0].dec_rad - CSV_TEST_DEC_DEG.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((a2_cat.objects[0].redshift - CSV_TEST_Z).abs() < ANGLE_CONV_EPS);
+    assert!((a2_cat.objects[0].magnitude.unwrap() - CSV_TEST_MAG).abs() < ANGLE_CONV_EPS);
+    assert!(a2_cat.objects[1].id.is_none());
+    assert!((a2_cat.objects[1].ra_rad - 90.0_f64.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((a2_cat.objects[1].dec_rad - 30.0_f64.to_radians()).abs() < ANGLE_CONV_EPS);
+    assert!((a2_cat.objects[1].redshift - 0.5).abs() < ANGLE_CONV_EPS);
+    assert!(a2_cat.objects[1].magnitude.is_none());
+
+    // Exact 2880-byte boundary check: 2879 bytes starting with "SIMPLE  " is still rejected.
+    // Exact 2880-byte boundary check + U8 integer ID + row_len < cursor error.
+    let mut fits_u8_id = Vec::new();
+    push_fits_header_cards(
+        &mut fits_u8_id,
+        &[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    0",
+        ],
+    );
+    push_fits_header_cards(
+        &mut fits_u8_id,
+        &[
+            "XTENSION= 'BINTABLE'",
+            "BITPIX  =                    8",
+            "NAXIS   =                    2",
+            "NAXIS1  =                   25",
+            "NAXIS2  =                    1",
+            "PCOUNT  =                    0",
+            "GCOUNT  =                    1",
+            "TFIELDS =                    4",
+            "TTYPE1  = 'ID      '",
+            "TFORM1  = '1B      '",
+            "TTYPE2  = 'RA      '",
+            "TFORM2  = '1D      '",
+            "TTYPE3  = 'DEC     '",
+            "TFORM3  = '1D      '",
+            "TTYPE4  = 'Z       '",
+            "TFORM4  = '1D      '",
+        ],
+    );
+    fits_u8_id.push(77u8);
+    fits_u8_id.extend_from_slice(&180.0f64.to_be_bytes());
+    fits_u8_id.extend_from_slice(&(-45.0f64).to_be_bytes());
+    fits_u8_id.extend_from_slice(&1.25f64.to_be_bytes());
+    pad_fits_data_block(&mut fits_u8_id);
+    let u8_cat = parse_fits_bytes(&fits_u8_id).unwrap();
+    assert_eq!(u8_cat.objects[0].id.as_deref(), Some("77"));
+
+    // Row 2 error on ASCII TABLE reports line=2.
+    let mut bad_ascii2 = fits_ascii2.clone();
+    let r2_z_off = bad_ascii2.len() - 2880 + 48 + 28;
+    bad_ascii2[r2_z_off..r2_z_off + 4].copy_from_slice(b"BAD ");
+    let err_a2 = parse_fits_bytes(&bad_ascii2).unwrap_err();
+    assert_eq!(err_a2.i18n_key(), "error.catalog.parse_line");
+    assert_eq!(err_a2.i18n_params()[0], ("line", "2".to_string()));
+
+    // Corrupt row_len < cursor triggers InvalidFormat.
+    let bad_rowlen_fits = String::from_utf8_lossy(&fits_u8_id).replace(
+        "NAXIS1  =                   25",
+        "NAXIS1  =                   10",
+    );
+    assert_eq!(
+        parse_fits_bytes(bad_rowlen_fits.as_bytes())
+            .unwrap_err()
+            .i18n_key(),
+        "error.catalog.invalid_format"
+    );
+
+    let mut short_fits = vec![b' '; 2879];
+    short_fits[..8].copy_from_slice(b"SIMPLE  ");
+    assert_eq!(
+        parse_fits_bytes(&short_fits).unwrap_err().i18n_key(),
+        "error.catalog.invalid_format"
+    );
+    // Exact 2880-byte non-SIMPLE file tests `len < 2880 || !starts_with(SIMPLE)`.
+    assert_eq!(
+        parse_fits_bytes(&vec![b' '; 2880]).unwrap_err().i18n_key(),
+        "error.catalog.invalid_format"
+    );
+}

@@ -1216,3 +1216,112 @@ fn sandbox_extended_mutation_hardening() {
         "error.config.invalid_value"
     );
 }
+
+#[test]
+fn extended_builtin_presets_match_analytical_identities_and_export_templates() {
+    let constants = PhysicalConstants::default_preset().unwrap();
+    let dh = constants.speed_of_light_km_s / TEST_H0;
+
+    // 1. Pure de Sitter: E(z) = 1, D_C(z) = D_H * z, D_L(z) = D_H * z * (1 + z).
+    let ds = CustomEquationModel::de_sitter();
+    assert_rel_close(
+        ds.dimensionless_hubble_at(TEST_Z).unwrap().unwrap(),
+        1.0,
+        ANALYTICAL_REL_TOL,
+        "de Sitter E(z)",
+    );
+    assert_rel_close(
+        ds.observables_at(TEST_Z)
+            .unwrap()
+            .comoving_distance_mpc
+            .unwrap(),
+        dh * TEST_Z,
+        ANALYTICAL_REL_TOL,
+        "de Sitter D_C(z)",
+    );
+
+    // 2. Pure radiation: E(z) = (1 + z)^2, D_C(z) = D_H * z / (1 + z).
+    let rad = CustomEquationModel::radiation();
+    assert_rel_close(
+        rad.dimensionless_hubble_at(TEST_Z).unwrap().unwrap(),
+        (1.0 + TEST_Z).powi(2),
+        ANALYTICAL_REL_TOL,
+        "radiation E(z)",
+    );
+    assert_rel_close(
+        rad.observables_at(TEST_Z)
+            .unwrap()
+            .comoving_distance_mpc
+            .unwrap(),
+        dh * TEST_Z / (1.0 + TEST_Z),
+        ANALYTICAL_REL_TOL,
+        "radiation D_C(z)",
+    );
+
+    // 3. DGP, Chaplygin, Cardassian, SIV satisfy E(0) = 1 and positive monotone distances.
+    for (label, m) in [
+        ("dgp", CustomEquationModel::dgp()),
+        ("chaplygin", CustomEquationModel::chaplygin()),
+        ("cardassian", CustomEquationModel::cardassian()),
+        ("siv", CustomEquationModel::siv()),
+    ] {
+        assert_rel_close(
+            m.dimensionless_hubble_at(0.0).unwrap().unwrap(),
+            1.0,
+            ANALYTICAL_REL_TOL,
+            &format!("{label} E(0) == 1"),
+        );
+        let d_a = m.comoving_distance_at(0.5).unwrap().unwrap();
+        let d_b = m.comoving_distance_at(1.5).unwrap().unwrap();
+        assert!(d_a > 0.0 && d_b > d_a, "{label} monotone D_C");
+    }
+
+    // 4. Cardassian with n = 0 reduces to flat LCDM with Om0 = 0.3, Ode0 = 0.7.
+    let mut card = CustomEquationModel::cardassian();
+    card.set_parameter("n", 0.0).unwrap();
+    card.set_parameter("Om0", 0.3).unwrap();
+    let e_card = card.dimensionless_hubble_at(TEST_Z).unwrap().unwrap();
+    let e_expected = (0.3 * (1.0 + TEST_Z).powi(3) + 0.7).sqrt();
+    assert_rel_close(
+        e_card,
+        e_expected,
+        ANALYTICAL_REL_TOL,
+        "Cardassian n=0 == LCDM",
+    );
+
+    // 5. Kinematic cosmography: D_C(0) == 0 and Hubble law slope near z -> 0.
+    let cosmo = CustomEquationModel::cosmography();
+    assert_rel_close(
+        cosmo.comoving_distance_at(0.0).unwrap().unwrap(),
+        0.0,
+        ANALYTICAL_REL_TOL,
+        "cosmography D_C(0)",
+    );
+    assert!(cosmo.comoving_distance_at(1.5).unwrap().unwrap() > 0.0);
+
+    // 6. Janus bimetric model: exact Mattig-like formula on valid domain and domain error past z >= 1/(2|q0|).
+    let janus = CustomEquationModel::janus();
+    let q0 = janus.get_parameter("q0").unwrap();
+    let h0_janus = janus.get_parameter("H0").unwrap();
+    let z_ok = 1.5_f64;
+    let d_l_janus = janus
+        .observables_at(z_ok)
+        .unwrap()
+        .luminosity_distance_mpc
+        .unwrap();
+    let expected_dl = (constants.speed_of_light_km_s / h0_janus)
+        * (z_ok + (1.0 - q0) * z_ok * z_ok / (1.0 + q0 * z_ok + (1.0 + 2.0 * q0 * z_ok).sqrt()));
+    assert_rel_close(d_l_janus, expected_dl, ANALYTICAL_REL_TOL, "Janus d_L(z)");
+    assert!(janus.comoving_distance_at(6.5).is_err());
+
+    // 7. Template roundtrip on default registry preserves distances (including FLRW & TiredLight).
+    let reg = uv_core::model::ModelRegistry::with_default_models();
+    for id in reg.list_ids() {
+        let m = reg.get(id).unwrap();
+        let tpl = m.export_custom_config().unwrap();
+        let rebuilt = CustomEquationModel::from_config(tpl).unwrap();
+        let d_orig = m.comoving_distance_at(1.0).unwrap().unwrap();
+        let d_rebuilt = rebuilt.comoving_distance_at(1.0).unwrap().unwrap();
+        assert_rel_close(d_orig, d_rebuilt, 1e-9, &format!("template roundtrip {id}"));
+    }
+}

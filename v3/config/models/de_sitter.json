@@ -1,0 +1,19 @@
+{
+  "id": "de_sitter",
+  "name_key": "model.de_sitter.name",
+  "description_key": "model.de_sitter.description",
+  "signature": "flat",
+  "hubble_expr": "1",
+  "parameters": [
+    {
+      "id": "H0",
+      "label": "param.h0.label",
+      "symbol": "H₀",
+      "unit": "unit.km_s_mpc",
+      "default_value": 67.66,
+      "min": 10.0,
+      "max": 200.0,
+      "step": 0.1
+    }
+  ]
+}

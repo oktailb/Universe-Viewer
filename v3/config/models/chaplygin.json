@@ -1,0 +1,49 @@
+{
+  "id": "chaplygin",
+  "name_key": "model.chaplygin.name",
+  "description_key": "model.chaplygin.description",
+  "signature": "flat",
+  "hubble_expr": "sqrt(Ob0 * (1 + z)^3 + (1 - Ob0) * (As + (1 - As) * (1 + z)^(3 * (1 + alpha)))^(1 / (1 + alpha)))",
+  "parameters": [
+    {
+      "id": "H0",
+      "label": "param.h0.label",
+      "symbol": "H₀",
+      "unit": "unit.km_s_mpc",
+      "default_value": 67.66,
+      "min": 10.0,
+      "max": 200.0,
+      "step": 0.1
+    },
+    {
+      "id": "Ob0",
+      "label": "param.ob0.label",
+      "symbol": "Ω_b",
+      "unit": null,
+      "default_value": 0.049,
+      "min": 0.0,
+      "max": 0.3,
+      "step": 0.005
+    },
+    {
+      "id": "As",
+      "label": "param.as.label",
+      "symbol": "A_s",
+      "unit": null,
+      "default_value": 0.73,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "alpha",
+      "label": "param.alpha_gcg.label",
+      "symbol": "α",
+      "unit": null,
+      "default_value": 0.0,
+      "min": -0.5,
+      "max": 1.5,
+      "step": 0.05
+    }
+  ]
+}

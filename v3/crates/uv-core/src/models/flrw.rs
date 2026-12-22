@@ -15,7 +15,7 @@
 //! - `astropy.cosmology.FLRW` reference implementation.
 
 use crate::catalog::CatalogObject;
-use crate::config::{FlrwConfig, PhysicalConstants};
+use crate::config::{CustomModelConfig, FlrwConfig, PhysicalConstants};
 use crate::geometry::{
     MetricSignature, Vec4, comoving_volume_full_sky, embed_spherical_comoving,
     geodesic_distance_4d, transverse_comoving_distance,
@@ -443,6 +443,61 @@ impl CosmologyModel for FlrwModel {
 
     fn hubble_time_gyr_opt(&self) -> Option<f64> {
         Some(self.hubble_time_gyr())
+    }
+
+    fn export_custom_config(&self) -> Option<CustomModelConfig> {
+        let signature = match self.metric_signature() {
+            MetricSignature::Flat3D => "flat",
+            MetricSignature::Euclidean4D => "closed",
+            MetricSignature::Minkowski31 => "open",
+        };
+        let curvature_ok0 = match self.metric_signature() {
+            MetricSignature::Flat3D => None,
+            MetricSignature::Euclidean4D | MetricSignature::Minkowski31 => Some(self.ok0),
+        };
+        let is_pure_lambda = (self.w0 + 1.0).abs() < 1e-6 && self.wa.abs() < 1e-6;
+        let de_term = if is_pure_lambda {
+            "Ode0"
+        } else {
+            "Ode0 * (1 + z)^(3 * (1 + w0 + wa)) * exp(-3 * wa * z / (1 + z))"
+        };
+        let hubble_expr = format!(
+            "let ok = 1 - Om0 - Ode0 - Or0; sqrt(Om0 * (1 + z)^3 + Or0 * (1 + z)^4 + ok * (1 + z)^2 + {de_term})"
+        );
+        let parameters = self
+            .specs
+            .iter()
+            .filter(|spec| spec.id != PARAM_OK0)
+            .map(|spec| {
+                let mut cloned = spec.clone();
+                if let Ok(val) = self.get_parameter(&spec.id) {
+                    cloned.default_value = val;
+                }
+                cloned
+            })
+            .collect();
+        Some(CustomModelConfig {
+            id: self.id.clone(),
+            name_key: self.name_key.clone(),
+            description_key: self.description_key.clone(),
+            signature: signature.to_string(),
+            curvature_ok0,
+            curvature_radius_mpc: None,
+            hubble_expr: Some(hubble_expr),
+            distance_expr: None,
+            luminosity_distance_expr: None,
+            angular_diameter_distance_expr: None,
+            lookback_time_expr: None,
+            comoving_volume_expr: None,
+            embed_x_expr: None,
+            embed_y_expr: None,
+            embed_z_expr: None,
+            embed_t_expr: None,
+            quadrature: Some(self.quadrature),
+            small_chi_taylor_threshold: Some(self.small_chi_taylor_threshold),
+            constants: Some(self.constants),
+            parameters,
+        })
     }
 
     fn tabulate_comoving_distance(

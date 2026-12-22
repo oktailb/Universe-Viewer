@@ -43,6 +43,23 @@ pub const DEFAULT_RH_CT_JSON: &str = include_str!("../../../../config/models/rh_
 /// Embedded Einstein–de Sitter preset loaded from `v3/config/models/einstein_de_sitter.json`.
 pub const DEFAULT_EDS_JSON: &str =
     include_str!("../../../../config/models/einstein_de_sitter.json");
+/// Embedded pure de Sitter preset loaded from `v3/config/models/de_sitter.json`.
+pub const DEFAULT_DE_SITTER_JSON: &str = include_str!("../../../../config/models/de_sitter.json");
+/// Embedded radiation-dominated preset loaded from `v3/config/models/radiation.json`.
+pub const DEFAULT_RADIATION_JSON: &str = include_str!("../../../../config/models/radiation.json");
+/// Embedded flat DGP 5D braneworld preset loaded from `v3/config/models/dgp.json`.
+pub const DEFAULT_DGP_JSON: &str = include_str!("../../../../config/models/dgp.json");
+/// Embedded Generalized Chaplygin Gas preset loaded from `v3/config/models/chaplygin.json`.
+pub const DEFAULT_CHAPLYGIN_JSON: &str = include_str!("../../../../config/models/chaplygin.json");
+/// Embedded Power-Law Cardassian preset loaded from `v3/config/models/cardassian.json`.
+pub const DEFAULT_CARDASSIAN_JSON: &str = include_str!("../../../../config/models/cardassian.json");
+/// Embedded Scale-Invariant Vacuum (SIV) preset loaded from `v3/config/models/siv.json`.
+pub const DEFAULT_SIV_JSON: &str = include_str!("../../../../config/models/siv.json");
+/// Embedded Cattoën–Visser cosmography preset loaded from `v3/config/models/cosmography.json`.
+pub const DEFAULT_COSMOGRAPHY_JSON: &str =
+    include_str!("../../../../config/models/cosmography.json");
+/// Embedded Janus bimetric alternative preset loaded from `v3/config/models/janus.json`.
+pub const DEFAULT_JANUS_JSON: &str = include_str!("../../../../config/models/janus.json");
 
 /// Default identifier assigned when building a model directly via [`CustomEquationModel::from_program`].
 pub const SANDBOX_MODEL_ID: &str = "sandbox_custom";
@@ -190,22 +207,63 @@ impl CustomEquationModel {
         Self::from_config(config)
     }
 
+    fn load_embedded_preset(json: &str, name: &str) -> Self {
+        Self::from_json(json).unwrap_or_else(|err| panic!("embedded {name} must be valid: {err}"))
+    }
+
     /// Instantiates the empty open Milne preset from `v3/config/models/milne.json`.
     pub fn milne() -> Self {
-        Self::from_json(DEFAULT_MILNE_JSON)
-            .expect("embedded v3/config/models/milne.json must be valid")
+        Self::load_embedded_preset(DEFAULT_MILNE_JSON, "milne.json")
     }
 
     /// Instantiates the flat $R_h = ct$ preset from `v3/config/models/rh_ct.json`.
     pub fn rh_ct() -> Self {
-        Self::from_json(DEFAULT_RH_CT_JSON)
-            .expect("embedded v3/config/models/rh_ct.json must be valid")
+        Self::load_embedded_preset(DEFAULT_RH_CT_JSON, "rh_ct.json")
     }
 
     /// Instantiates the flat matter-dominated Einstein–de Sitter preset from `v3/config/models/einstein_de_sitter.json`.
     pub fn einstein_de_sitter() -> Self {
-        Self::from_json(DEFAULT_EDS_JSON)
-            .expect("embedded v3/config/models/einstein_de_sitter.json must be valid")
+        Self::load_embedded_preset(DEFAULT_EDS_JSON, "einstein_de_sitter.json")
+    }
+
+    /// Instantiates the pure flat de Sitter ($\Omega_\Lambda = 1$) preset.
+    pub fn de_sitter() -> Self {
+        Self::load_embedded_preset(DEFAULT_DE_SITTER_JSON, "de_sitter.json")
+    }
+
+    /// Instantiates the pure flat radiation-dominated ($\Omega_r = 1$) preset.
+    pub fn radiation() -> Self {
+        Self::load_embedded_preset(DEFAULT_RADIATION_JSON, "radiation.json")
+    }
+
+    /// Instantiates the flat 5D self-accelerating DGP braneworld preset.
+    pub fn dgp() -> Self {
+        Self::load_embedded_preset(DEFAULT_DGP_JSON, "dgp.json")
+    }
+
+    /// Instantiates the Generalized Chaplygin Gas (GCG) preset.
+    pub fn chaplygin() -> Self {
+        Self::load_embedded_preset(DEFAULT_CHAPLYGIN_JSON, "chaplygin.json")
+    }
+
+    /// Instantiates the Power-Law Cardassian preset.
+    pub fn cardassian() -> Self {
+        Self::load_embedded_preset(DEFAULT_CARDASSIAN_JSON, "cardassian.json")
+    }
+
+    /// Instantiates the Scale-Invariant Vacuum (SIV) preset.
+    pub fn siv() -> Self {
+        Self::load_embedded_preset(DEFAULT_SIV_JSON, "siv.json")
+    }
+
+    /// Instantiates the kinematic Cattoën–Visser cosmography $(H_0, q_0, j_0)$ preset.
+    pub fn cosmography() -> Self {
+        Self::load_embedded_preset(DEFAULT_COSMOGRAPHY_JSON, "cosmography.json")
+    }
+
+    /// Instantiates the alternative bimetric Janus preset (D'Agostini & Petit 2018).
+    pub fn janus() -> Self {
+        Self::load_embedded_preset(DEFAULT_JANUS_JSON, "janus.json")
     }
 
     /// Returns the compiled equation program backing this model.
@@ -666,6 +724,10 @@ impl CosmologyModel for CustomEquationModel {
         } else {
             None
         }
+    }
+
+    fn export_custom_config(&self) -> Option<CustomModelConfig> {
+        Some(self.to_config())
     }
 
     fn tabulate_comoving_distance(

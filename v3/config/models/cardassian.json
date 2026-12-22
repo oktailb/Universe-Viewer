@@ -1,0 +1,39 @@
+{
+  "id": "cardassian",
+  "name_key": "model.cardassian.name",
+  "description_key": "model.cardassian.description",
+  "signature": "flat",
+  "hubble_expr": "sqrt(Om0 * (1 + z)^3 + (1 - Om0) * (1 + z)^(3 * n))",
+  "parameters": [
+    {
+      "id": "H0",
+      "label": "param.h0.label",
+      "symbol": "H₀",
+      "unit": "unit.km_s_mpc",
+      "default_value": 67.66,
+      "min": 10.0,
+      "max": 200.0,
+      "step": 0.1
+    },
+    {
+      "id": "Om0",
+      "label": "param.om0.label",
+      "symbol": "Ω_m",
+      "unit": null,
+      "default_value": 0.3,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "n",
+      "label": "param.n_card.label",
+      "symbol": "n",
+      "unit": null,
+      "default_value": 0.0,
+      "min": -1.0,
+      "max": 0.65,
+      "step": 0.02
+    }
+  ]
+}

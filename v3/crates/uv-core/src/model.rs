@@ -175,6 +175,12 @@ pub trait CosmologyModel: Send + Sync {
         Ok(None)
     }
 
+    /// Exports this model (with live parameter values) as an editable [`crate::config::CustomModelConfig`]
+    /// template for the Sandbox or scientific report.
+    fn export_custom_config(&self) -> Option<crate::config::CustomModelConfig> {
+        None
+    }
+
     /// Returns the Hubble time $t_H = 1 / H_0$ in Julian Gyr, if the model has an expansion rate.
     fn hubble_time_gyr_opt(&self) -> Option<f64> {
         None
@@ -241,16 +247,23 @@ impl ModelRegistry {
         Self::default()
     }
 
-    /// Creates a registry populated with default built-in models (FLRW Planck18, tired light, Milne, $R_h = ct$, and Einstein–de Sitter).
+    /// Creates a registry populated with all built-in standard and alternative cosmological models.
     pub fn with_default_models() -> Self {
+        use crate::models::custom::CustomEquationModel;
         let mut registry = Self::new();
         registry.register(Box::new(crate::models::flrw::FlrwModel::new_planck18()));
         registry.register(Box::new(crate::models::tired_light::TiredLightModel::new()));
-        registry.register(Box::new(crate::models::custom::CustomEquationModel::milne()));
-        registry.register(Box::new(crate::models::custom::CustomEquationModel::rh_ct()));
-        registry.register(Box::new(
-            crate::models::custom::CustomEquationModel::einstein_de_sitter(),
-        ));
+        registry.register(Box::new(CustomEquationModel::milne()));
+        registry.register(Box::new(CustomEquationModel::rh_ct()));
+        registry.register(Box::new(CustomEquationModel::einstein_de_sitter()));
+        registry.register(Box::new(CustomEquationModel::de_sitter()));
+        registry.register(Box::new(CustomEquationModel::radiation()));
+        registry.register(Box::new(CustomEquationModel::dgp()));
+        registry.register(Box::new(CustomEquationModel::chaplygin()));
+        registry.register(Box::new(CustomEquationModel::cardassian()));
+        registry.register(Box::new(CustomEquationModel::siv()));
+        registry.register(Box::new(CustomEquationModel::cosmography()));
+        registry.register(Box::new(CustomEquationModel::janus()));
         registry
     }
 

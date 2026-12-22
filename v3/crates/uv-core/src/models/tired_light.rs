@@ -20,7 +20,7 @@
 //! - Peebles, P. J. E. (1993), *Principles of Physical Cosmology*, Princeton University Press.
 
 use crate::catalog::CatalogObject;
-use crate::config::{PhysicalConstants, TiredLightConfig};
+use crate::config::{CustomModelConfig, PhysicalConstants, TiredLightConfig};
 use crate::geometry::{
     MetricSignature, Vec4, comoving_volume_full_sky, embed_spherical_comoving, geodesic_distance_4d,
 };
@@ -248,5 +248,34 @@ impl CosmologyModel for TiredLightModel {
             None,
             0.0,
         )?))
+    }
+
+    fn export_custom_config(&self) -> Option<CustomModelConfig> {
+        let mut specs = self.specs.clone();
+        if let Some(h0_spec) = specs.iter_mut().find(|s| s.id == PARAM_H0) {
+            h0_spec.default_value = self.h0;
+        }
+        Some(CustomModelConfig {
+            id: self.id.clone(),
+            name_key: self.name_key.clone(),
+            description_key: self.description_key.clone(),
+            signature: "flat".to_string(),
+            curvature_ok0: None,
+            curvature_radius_mpc: None,
+            hubble_expr: None,
+            distance_expr: Some("(c / H0) * ln(1 + z)".to_string()),
+            luminosity_distance_expr: Some("sqrt(1 + z) * d".to_string()),
+            angular_diameter_distance_expr: Some("d".to_string()),
+            lookback_time_expr: None,
+            comoving_volume_expr: Some("(4 / 3) * pi * d^3".to_string()),
+            embed_x_expr: None,
+            embed_y_expr: None,
+            embed_z_expr: None,
+            embed_t_expr: None,
+            quadrature: None,
+            small_chi_taylor_threshold: None,
+            constants: Some(self.constants),
+            parameters: specs,
+        })
     }
 }

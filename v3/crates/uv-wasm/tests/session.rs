@@ -39,7 +39,15 @@ fn session_loads_catalog_and_computes_ab_positions_and_report() {
             "tired_light",
             "milne",
             "rh_ct",
-            "einstein_de_sitter"
+            "einstein_de_sitter",
+            "de_sitter",
+            "radiation",
+            "dgp",
+            "chaplygin",
+            "cardassian",
+            "siv",
+            "cosmography",
+            "janus",
         ]
     );
     let models_info = session.list_models_info();
@@ -54,6 +62,14 @@ fn session_loads_catalog_and_computes_ab_positions_and_report() {
             ("milne", "model.milne.name"),
             ("rh_ct", "model.rh_ct.name"),
             ("einstein_de_sitter", "model.eds.name"),
+            ("de_sitter", "model.de_sitter.name"),
+            ("radiation", "model.radiation.name"),
+            ("dgp", "model.dgp.name"),
+            ("chaplygin", "model.chaplygin.name"),
+            ("cardassian", "model.cardassian.name"),
+            ("siv", "model.siv.name"),
+            ("cosmography", "model.cosmography.name"),
+            ("janus", "model.janus.name"),
         ]
     );
     assert_eq!(session.slot_model_id("A").unwrap(), "flrw_lcdm");

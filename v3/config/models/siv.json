@@ -1,0 +1,29 @@
+{
+  "id": "siv",
+  "name_key": "model.siv.name",
+  "description_key": "model.siv.description",
+  "signature": "flat",
+  "hubble_expr": "(Om0 * (1 + z)^(9 / 4) + (1 - Om0) * (1 + z)^(3 / 4))^(2 / 3)",
+  "parameters": [
+    {
+      "id": "H0",
+      "label": "param.h0.label",
+      "symbol": "H₀",
+      "unit": "unit.km_s_mpc",
+      "default_value": 70.0,
+      "min": 10.0,
+      "max": 200.0,
+      "step": 0.1
+    },
+    {
+      "id": "Om0",
+      "label": "param.om0.label",
+      "symbol": "Ω_m",
+      "unit": null,
+      "default_value": 0.22,
+      "min": 0.01,
+      "max": 0.99,
+      "step": 0.01
+    }
+  ]
+}

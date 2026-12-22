@@ -72,9 +72,24 @@ fn model_registry_registers_replaces_and_retrieves_models() {
             "tired_light",
             "milne",
             "rh_ct",
-            "einstein_de_sitter"
+            "einstein_de_sitter",
+            "de_sitter",
+            "radiation",
+            "dgp",
+            "chaplygin",
+            "cardassian",
+            "siv",
+            "cosmography",
+            "janus",
         ]
     );
+    for id in registry.list_ids() {
+        let m = registry.get(id).unwrap();
+        assert!(
+            m.export_custom_config().is_some(),
+            "model '{id}' should export a Sandbox template config"
+        );
+    }
     assert!(registry.get("flrw_lcdm").is_some());
     assert!(registry.get("tired_light").is_some());
     assert!(registry.get("milne").is_some());
@@ -93,9 +108,24 @@ fn model_registry_registers_replaces_and_retrieves_models() {
             "tired_light",
             "milne",
             "rh_ct",
-            "einstein_de_sitter"
+            "einstein_de_sitter",
+            "de_sitter",
+            "radiation",
+            "dgp",
+            "chaplygin",
+            "cardassian",
+            "siv",
+            "cosmography",
+            "janus",
         ]
     );
+    for id in registry.list_ids() {
+        let m = registry.get(id).unwrap();
+        assert!(
+            m.export_custom_config().is_some(),
+            "model '{id}' should export a Sandbox template config"
+        );
+    }
     assert_eq!(
         registry
             .get("tired_light")

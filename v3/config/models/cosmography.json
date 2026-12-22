@@ -1,0 +1,39 @@
+{
+  "id": "cosmography",
+  "name_key": "model.cosmography.name",
+  "description_key": "model.cosmography.description",
+  "signature": "flat",
+  "distance_expr": "let y = z / (1 + z); (c / H0) * (y + 0.5 * (3 - q0) * y^2 + (11 - 5 * q0 - j0) * y^3 / 6) / (1 + z)",
+  "parameters": [
+    {
+      "id": "H0",
+      "label": "param.h0.label",
+      "symbol": "H₀",
+      "unit": "unit.km_s_mpc",
+      "default_value": 67.66,
+      "min": 10.0,
+      "max": 200.0,
+      "step": 0.1
+    },
+    {
+      "id": "q0",
+      "label": "param.q0.label",
+      "symbol": "q₀",
+      "unit": null,
+      "default_value": -0.55,
+      "min": -1.5,
+      "max": 1.5,
+      "step": 0.05
+    },
+    {
+      "id": "j0",
+      "label": "param.j0.label",
+      "symbol": "j₀",
+      "unit": null,
+      "default_value": 1.0,
+      "min": -3.0,
+      "max": 3.0,
+      "step": 0.1
+    }
+  ]
+}

@@ -59,6 +59,10 @@ const OOB_POINT_SIZE_BONUS_PX = 1.4;
 const OOB_POINT_ALPHA = 0.94;
 const OOB_HORIZON_ALPHA = 0.38;
 const EPOCH_DIM_ALPHA_FACTOR = 0.08;
+const TOPOLOGY_REPLICA_ALPHA_FACTOR = 0.22;
+const TOPOLOGY_FRAME_HEX = "#38bdf8";
+const COLOR_TOPOLOGY_FRAME: readonly [number, number, number] = [0.22, 0.74, 0.97];
+const TOPOLOGY_FRAME_ALPHA = 0.52;
 const HORIZON_SEGMENTS = 72;
 
 function extractMaskedPositions(
@@ -256,6 +260,12 @@ export interface CosmographyRenderer {
   setIsotropicVisible(visible: boolean): void;
   setSelectionMask(mask: Uint8Array | null): void;
   setEpochMask?(mask: Uint8Array | null, isolate: boolean): void;
+  setTopologyGeometry?(
+    repA: Float32Array,
+    repB: Float32Array,
+    frameA: Float32Array,
+    frameB: Float32Array,
+  ): void;
   setOutOfDomainMasks?(
     maskA: Uint8Array | null,
     maskB: Uint8Array | null,
@@ -516,6 +526,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private bufOobB: WebGLBuffer | null = null;
   private bufDimA: WebGLBuffer | null = null;
   private bufDimB: WebGLBuffer | null = null;
+  private bufTopoRepA: WebGLBuffer | null = null;
+  private bufTopoRepB: WebGLBuffer | null = null;
+  private bufTopoFrameA: WebGLBuffer | null = null;
+  private bufTopoFrameB: WebGLBuffer | null = null;
   private bufHorizonA: WebGLBuffer | null = null;
   private bufHorizonB: WebGLBuffer | null = null;
   private bufRulerA: WebGLBuffer | null = null;
@@ -530,6 +544,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private vaoOobB: WebGLVertexArrayObject | null = null;
   private vaoDimA: WebGLVertexArrayObject | null = null;
   private vaoDimB: WebGLVertexArrayObject | null = null;
+  private vaoTopoRepA: WebGLVertexArrayObject | null = null;
+  private vaoTopoRepB: WebGLVertexArrayObject | null = null;
+  private vaoTopoFrameA: WebGLVertexArrayObject | null = null;
+  private vaoTopoFrameB: WebGLVertexArrayObject | null = null;
   private vaoHorizonA: WebGLVertexArrayObject | null = null;
   private vaoHorizonB: WebGLVertexArrayObject | null = null;
   private vaoRulerA: WebGLVertexArrayObject | null = null;
@@ -562,6 +580,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private renderScalarsB: Float32Array = new Float32Array(0);
   private dimPosA: Float32Array = new Float32Array(0);
   private dimPosB: Float32Array = new Float32Array(0);
+  private posTopoRepA: Float32Array = new Float32Array(0);
+  private posTopoRepB: Float32Array = new Float32Array(0);
+  private topoFrameA: Float32Array = new Float32Array(0);
+  private topoFrameB: Float32Array = new Float32Array(0);
   private displayCap = 0;
   private zoomStep = CAMERA_ZOOM_STEP;
   private scalarSelA: Float32Array = new Float32Array(0);
@@ -868,6 +890,18 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const dimB = createPointVao(false);
     this.vaoDimB = dimB.vao;
     this.bufDimB = dimB.buf;
+    const trA = createPointVao(false);
+    this.vaoTopoRepA = trA.vao;
+    this.bufTopoRepA = trA.buf;
+    const trB = createPointVao(false);
+    this.vaoTopoRepB = trB.vao;
+    this.bufTopoRepB = trB.buf;
+    const tfA = createPointVao(false);
+    this.vaoTopoFrameA = tfA.vao;
+    this.bufTopoFrameA = tfA.buf;
+    const tfB = createPointVao(false);
+    this.vaoTopoFrameB = tfB.vao;
+    this.bufTopoFrameB = tfB.buf;
     const horA = createPointVao(false);
     this.vaoHorizonA = horA.vao;
     this.bufHorizonA = horA.buf;
@@ -905,6 +939,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.uploadBuffer(this.bufB, this.renderPosB);
     this.uploadBuffer(this.bufDimA, this.dimPosA);
     this.uploadBuffer(this.bufDimB, this.dimPosB);
+    this.uploadBuffer(this.bufTopoRepA, this.posTopoRepA);
+    this.uploadBuffer(this.bufTopoRepB, this.posTopoRepB);
+    this.uploadBuffer(this.bufTopoFrameA, this.topoFrameA);
+    this.uploadBuffer(this.bufTopoFrameB, this.topoFrameB);
     this.uploadBuffer(this.bufScalarA, this.renderScalarsA);
     this.uploadBuffer(this.bufScalarB, this.renderScalarsB);
     this.uploadBuffer(this.bufIso, this.posIso);
@@ -1179,6 +1217,23 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.isolateEpoch = isolate;
     this.syncDisplaySlot("A");
     this.syncDisplaySlot("B");
+    this.render();
+  }
+
+  setTopologyGeometry(
+    repA: Float32Array,
+    repB: Float32Array,
+    frameA: Float32Array,
+    frameB: Float32Array,
+  ): void {
+    this.posTopoRepA = repA;
+    this.posTopoRepB = repB;
+    this.topoFrameA = frameA;
+    this.topoFrameB = frameB;
+    this.uploadBuffer(this.bufTopoRepA, repA);
+    this.uploadBuffer(this.bufTopoRepB, repB);
+    this.uploadBuffer(this.bufTopoFrameA, frameA);
+    this.uploadBuffer(this.bufTopoFrameB, frameB);
     this.render();
   }
 
@@ -1534,6 +1589,45 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     if (!isolated) {
       drawOutOfDomain(this.vaoHorizonA, this.horizonA, this.vaoOobA, this.posOobA, alphaA);
       drawOutOfDomain(this.vaoHorizonB, this.horizonB, this.vaoOobB, this.posOobB, alphaB);
+
+      const drawTopologyLayer = (
+        repVao: WebGLVertexArrayObject | null,
+        repPts: Float32Array,
+        frameVao: WebGLVertexArrayObject | null,
+        frameVerts: Float32Array,
+        rgb: readonly [number, number, number],
+        slotAlpha: number,
+      ): void => {
+        if (slotAlpha <= MIN_VISIBLE_ALPHA) return;
+        const repCount = Math.floor(repPts.length / POSITION_STRIDE);
+        if (repCount > 0 && repVao) {
+          gl.uniform1f(this.uPointSize, Math.max(1.2, pointPx * 0.85));
+          bindCloudAttribs(
+            repVao,
+            false,
+            this.boundsA,
+            rgb,
+            baseAlpha * slotAlpha * TOPOLOGY_REPLICA_ALPHA_FACTOR,
+          );
+          gl.drawArrays(gl.POINTS, 0, repCount);
+          gl.uniform1f(this.uPointSize, pointPx);
+        }
+        const fCount = Math.floor(frameVerts.length / POSITION_STRIDE);
+        if (fCount >= 2 && frameVao) {
+          gl.uniform1i(this.uUseScalarMap, 0);
+          gl.uniform4f(
+            this.uColor,
+            COLOR_TOPOLOGY_FRAME[0],
+            COLOR_TOPOLOGY_FRAME[1],
+            COLOR_TOPOLOGY_FRAME[2],
+            TOPOLOGY_FRAME_ALPHA * slotAlpha,
+          );
+          gl.bindVertexArray(frameVao);
+          gl.drawArrays(gl.LINES, 0, fCount);
+        }
+      };
+      drawTopologyLayer(this.vaoTopoRepA, this.posTopoRepA, this.vaoTopoFrameA, this.topoFrameA, this.colorA, alphaA);
+      drawTopologyLayer(this.vaoTopoRepB, this.posTopoRepB, this.vaoTopoFrameB, this.topoFrameB, this.colorB, alphaB);
     }
 
     const drawSelected = (
@@ -1761,6 +1855,37 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       };
       draw2dOob(this.horizonA, this.posOobA, alphaA);
       draw2dOob(this.horizonB, this.posOobB, alphaB);
+      const draw2dTopology = (
+        repPts: Float32Array,
+        frameVerts: Float32Array,
+        rgb: readonly [number, number, number],
+        slotAlpha: number,
+      ): void => {
+        if (slotAlpha <= MIN_VISIBLE_ALPHA) return;
+        plot(repPts, rgb, baseAlpha * slotAlpha * TOPOLOGY_REPLICA_ALPHA_FACTOR, Math.max(1, pointPx - 1));
+        const nF = Math.floor(frameVerts.length / POSITION_STRIDE);
+        if (nF >= 2) {
+          ctx.save();
+          ctx.strokeStyle = TOPOLOGY_FRAME_HEX;
+          ctx.globalAlpha = TOPOLOGY_FRAME_ALPHA * slotAlpha;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          for (let i = 0; i + 1 < nF; i += 2) {
+            const b0 = i * POSITION_STRIDE;
+            const b1 = (i + 1) * POSITION_STRIDE;
+            const x0 = cx + ((frameVerts[b0] - this.targetX) * rx + (frameVerts[b0 + 1] - this.targetY) * ry + (frameVerts[b0 + 2] - this.targetZ) * rz) * scale;
+            const y0 = cy - ((frameVerts[b0] - this.targetX) * ux + (frameVerts[b0 + 1] - this.targetY) * uy + (frameVerts[b0 + 2] - this.targetZ) * uz) * scale;
+            const x1 = cx + ((frameVerts[b1] - this.targetX) * rx + (frameVerts[b1 + 1] - this.targetY) * ry + (frameVerts[b1 + 2] - this.targetZ) * rz) * scale;
+            const y1 = cy - ((frameVerts[b1] - this.targetX) * ux + (frameVerts[b1 + 1] - this.targetY) * uy + (frameVerts[b1 + 2] - this.targetZ) * uz) * scale;
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+      };
+      draw2dTopology(this.posTopoRepA, this.topoFrameA, this.colorA, alphaA);
+      draw2dTopology(this.posTopoRepB, this.topoFrameB, this.colorB, alphaB);
       if (alphaA > MIN_VISIBLE_ALPHA) {
         plot(this.posSelA, this.colorHypercube, SELECTION_POINT_ALPHA, pointPx + 1);
       }
@@ -2094,6 +2219,42 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         };
         drawSvgOob(this.horizonA, this.posOobA, pAlphaA);
         drawSvgOob(this.horizonB, this.posOobB, pAlphaB);
+        const drawSvgTopology = (
+          repPts: Float32Array,
+          frameVerts: Float32Array,
+          rgb: readonly [number, number, number],
+          slotAlpha: number,
+        ): void => {
+          if (slotAlpha <= MIN_VISIBLE_ALPHA) return;
+          plotCloud(
+            repPts,
+            rgb,
+            baseAlpha * slotAlpha * TOPOLOGY_REPLICA_ALPHA_FACTOR,
+            null,
+            this.boundsA,
+            (Math.max(0.8, Number(radius) * 0.85)).toFixed(2),
+          );
+          const nF = Math.floor(frameVerts.length / POSITION_STRIDE);
+          if (nF >= 2) {
+            const segs: string[] = [];
+            for (let i = 0; i + 1 < nF; i += 2) {
+              const b0 = i * POSITION_STRIDE;
+              const b1 = (i + 1) * POSITION_STRIDE;
+              const p0 = projectPt(frameVerts[b0], frameVerts[b0 + 1], frameVerts[b0 + 2]);
+              const p1 = projectPt(frameVerts[b1], frameVerts[b1 + 1], frameVerts[b1 + 2]);
+              if (p0 && p1) {
+                segs.push(`M${p0[0].toFixed(1)},${p0[1].toFixed(1)}L${p1[0].toFixed(1)},${p1[1].toFixed(1)}`);
+              }
+            }
+            if (segs.length > 0) {
+              out.push(
+                `<path d="${segs.join("")}" fill="none" stroke="${TOPOLOGY_FRAME_HEX}" stroke-opacity="${(TOPOLOGY_FRAME_ALPHA * slotAlpha).toFixed(2)}" stroke-width="1"/>`,
+              );
+            }
+          }
+        };
+        drawSvgTopology(this.posTopoRepA, this.topoFrameA, this.colorA, pAlphaA);
+        drawSvgTopology(this.posTopoRepB, this.topoFrameB, this.colorB, pAlphaB);
       }
       const hiR = (Number(radius) + 0.6).toFixed(2);
       plotCloud(
@@ -2210,6 +2371,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteBuffer(this.bufOobB);
       this.gl.deleteBuffer(this.bufDimA);
       this.gl.deleteBuffer(this.bufDimB);
+      this.gl.deleteBuffer(this.bufTopoRepA);
+      this.gl.deleteBuffer(this.bufTopoRepB);
+      this.gl.deleteBuffer(this.bufTopoFrameA);
+      this.gl.deleteBuffer(this.bufTopoFrameB);
       this.gl.deleteBuffer(this.bufHorizonA);
       this.gl.deleteBuffer(this.bufHorizonB);
       this.gl.deleteBuffer(this.bufScalarA);
@@ -2229,6 +2394,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteVertexArray(this.vaoOobB);
       this.gl.deleteVertexArray(this.vaoDimA);
       this.gl.deleteVertexArray(this.vaoDimB);
+      this.gl.deleteVertexArray(this.vaoTopoRepA);
+      this.gl.deleteVertexArray(this.vaoTopoRepB);
+      this.gl.deleteVertexArray(this.vaoTopoFrameA);
+      this.gl.deleteVertexArray(this.vaoTopoFrameB);
       this.gl.deleteVertexArray(this.vaoHorizonA);
       this.gl.deleteVertexArray(this.vaoHorizonB);
       this.gl.deleteVertexArray(this.vaoRulerA);

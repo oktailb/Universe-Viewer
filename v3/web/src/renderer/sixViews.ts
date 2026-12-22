@@ -74,6 +74,9 @@ const LOCALIZE_ZOOM_COLOR = "#38bdf8";
 const OOB_POINT_ALPHA = 0.94;
 const OOB_HORIZON_ALPHA = 0.42;
 const EPOCH_DIM_ALPHA_FACTOR = 0.08;
+const TOPOLOGY_REPLICA_ALPHA_FACTOR = 0.22;
+const TOPOLOGY_FRAME_HEX = "#38bdf8";
+const TOPOLOGY_FRAME_ALPHA = 0.52;
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
@@ -330,6 +333,14 @@ export class SixViewsGridRenderer {
   private basisB: Float32Array = new Float32Array(10);
   private rotA: Float32Array = new Float32Array(0);
   private rotB: Float32Array = new Float32Array(0);
+  private topoRep4dA: Float32Array = new Float32Array(0);
+  private topoRep4dB: Float32Array = new Float32Array(0);
+  private topoWire4dA: Float32Array = new Float32Array(0);
+  private topoWire4dB: Float32Array = new Float32Array(0);
+  private rotTopoRepA: Float32Array = new Float32Array(0);
+  private rotTopoRepB: Float32Array = new Float32Array(0);
+  private rotTopoWireA: Float32Array = new Float32Array(0);
+  private rotTopoWireB: Float32Array = new Float32Array(0);
   private basisDirtyA = true;
   private basisDirtyB = true;
   private bounds4d: GlobalBounds4D = createEmptyBounds4D();
@@ -1138,6 +1149,22 @@ export class SixViewsGridRenderer {
     this.render();
   }
 
+  setTopology4d(
+    repA: Float32Array,
+    repB: Float32Array,
+    wireA: Float32Array,
+    wireB: Float32Array,
+  ): void {
+    this.topoRep4dA = repA;
+    this.topoRep4dB = repB;
+    this.topoWire4dA = wireA;
+    this.topoWire4dB = wireB;
+    this.basisDirtyA = true;
+    this.basisDirtyB = true;
+    this.sceneDirty = true;
+    this.render();
+  }
+
   setEmbedded4d(
     xyztA: Float32Array,
     xyztB: Float32Array,
@@ -1242,9 +1269,27 @@ export class SixViewsGridRenderer {
       }
       this.bounds4d = createEmptyBounds4D();
       projectXyztToBasis(this.xyztA, this.basisA, this.rotA, this.bounds4d);
+      if (this.topoRep4dA.length >= STRIDE_XYZT) {
+        if (this.rotTopoRepA.length !== this.topoRep4dA.length) {
+          this.rotTopoRepA = new Float32Array(this.topoRep4dA.length);
+        }
+        projectXyztToBasis(this.topoRep4dA, this.basisA, this.rotTopoRepA, this.bounds4d);
+      } else {
+        this.rotTopoRepA = new Float32Array(0);
+      }
+      if (this.topoWire4dA.length >= STRIDE_XYZT) {
+        if (this.rotTopoWireA.length !== this.topoWire4dA.length) {
+          this.rotTopoWireA = new Float32Array(this.topoWire4dA.length);
+        }
+        projectXyztToBasis(this.topoWire4dA, this.basisA, this.rotTopoWireA, this.bounds4d);
+      } else {
+        this.rotTopoWireA = new Float32Array(0);
+      }
       this.basisDirtyA = false;
-      if (!needB && this.xyztB === this.xyztA) {
+      if (!needB && this.xyztB === this.xyztA && this.topoRep4dB === this.topoRep4dA && this.topoWire4dB === this.topoWire4dA) {
         this.rotB = this.rotA;
+        this.rotTopoRepB = this.rotTopoRepA;
+        this.rotTopoWireB = this.rotTopoWireA;
         this.basisDirtyB = false;
       }
     }
@@ -1253,6 +1298,22 @@ export class SixViewsGridRenderer {
         this.rotB = new Float32Array(this.xyztB.length);
       }
       projectXyztToBasis(this.xyztB, this.basisB, this.rotB, this.bounds4d);
+      if (this.topoRep4dB.length >= STRIDE_XYZT) {
+        if (this.rotTopoRepB === this.rotTopoRepA || this.rotTopoRepB.length !== this.topoRep4dB.length) {
+          this.rotTopoRepB = new Float32Array(this.topoRep4dB.length);
+        }
+        projectXyztToBasis(this.topoRep4dB, this.basisB, this.rotTopoRepB, this.bounds4d);
+      } else {
+        this.rotTopoRepB = new Float32Array(0);
+      }
+      if (this.topoWire4dB.length >= STRIDE_XYZT) {
+        if (this.rotTopoWireB === this.rotTopoWireA || this.rotTopoWireB.length !== this.topoWire4dB.length) {
+          this.rotTopoWireB = new Float32Array(this.topoWire4dB.length);
+        }
+        projectXyztToBasis(this.topoWire4dB, this.basisB, this.rotTopoWireB, this.bounds4d);
+      } else {
+        this.rotTopoWireB = new Float32Array(0);
+      }
       this.basisDirtyB = false;
     }
   }
@@ -1643,6 +1704,43 @@ export class SixViewsGridRenderer {
             );
           }
 
+          if (!isolated && this.useEmbedded4d) {
+            const rasterizeTopoReplicas = (
+              repBuf: Float32Array,
+              slotAlpha: number,
+              hexCol: string,
+            ): void => {
+              const repCount = Math.floor(repBuf.length / STRIDE_XYZT);
+              if (repCount <= 0 || slotAlpha <= MIN_VISIBLE_ALPHA) return;
+              const eff = slotAlpha * TOPOLOGY_REPLICA_ALPHA_FACTOR;
+              const repSolid = compositeOverOpaqueU32(...hexToRgbBytes(hexCol), eff, bgR, bgG, bgB);
+              const repRgba = blendA || additive ? blendColorParts(hexCol, eff) : null;
+              this.rasterizePoints(
+                pix,
+                w,
+                h,
+                repBuf,
+                STRIDE_XYZT,
+                0,
+                dataOffsetX,
+                dataOffsetY,
+                repCount,
+                null,
+                cx,
+                cy,
+                yCenter,
+                scaleX,
+                scaleY,
+                Math.max(1, pointPx - 1),
+                repSolid,
+                repRgba,
+                additive,
+              );
+            };
+            if (alphaA > MIN_VISIBLE_ALPHA) rasterizeTopoReplicas(this.rotTopoRepA, baseAlpha * alphaA, this.palette.modelA);
+            if (alphaB > MIN_VISIBLE_ALPHA) rasterizeTopoReplicas(this.rotTopoRepB, baseAlpha * alphaB, this.palette.modelB);
+          }
+
           if (!isolated) {
             const drawOobPoints = (
               buf: Float32Array,
@@ -1747,6 +1845,7 @@ export class SixViewsGridRenderer {
       const tf = this.viewTransforms[v];
       if (tf && !this.isolateSelection) {
         this.drawHorizonOverlay(ctx, v, w, h, tf, alphaA, alphaB, dpr);
+        this.drawTopologyWireframeOverlay(ctx, v, tf, alphaA, alphaB, dpr);
       }
       if (tf && this.earthVisible) {
         this.drawEarthOverlay(ctx, v, alphaB > alphaA, tf, dpr);
@@ -1995,6 +2094,37 @@ export class SixViewsGridRenderer {
     ctx.lineTo(sx, sy + arm);
     ctx.stroke();
     ctx.restore();
+  }
+
+  private drawTopologyWireframeOverlay(
+    ctx: CanvasRenderingContext2D,
+    viewIdx: number,
+    tf: ViewTransform,
+    alphaA: number,
+    alphaB: number,
+    dpr: number,
+  ): void {
+    if (!this.useEmbedded4d) return;
+    const [ax, ay] = VIEW_AXIS_INDICES[viewIdx];
+    const drawWire = (buf: Float32Array, slotAlpha: number): void => {
+      const nVerts = Math.floor(buf.length / STRIDE_XYZT);
+      if (nVerts < 2 || slotAlpha <= MIN_VISIBLE_ALPHA) return;
+      ctx.save();
+      ctx.strokeStyle = TOPOLOGY_FRAME_HEX;
+      ctx.globalAlpha = TOPOLOGY_FRAME_ALPHA * slotAlpha;
+      ctx.lineWidth = Math.max(1, dpr);
+      ctx.beginPath();
+      for (let i = 0; i + 1 < nVerts; i += 2) {
+        const b0 = i * STRIDE_XYZT;
+        const b1 = (i + 1) * STRIDE_XYZT;
+        ctx.moveTo(tf.cx + buf[b0 + ax] * tf.scaleX, tf.cy - (buf[b0 + ay] - tf.yCenter) * tf.scaleY);
+        ctx.lineTo(tf.cx + buf[b1 + ax] * tf.scaleX, tf.cy - (buf[b1 + ay] - tf.yCenter) * tf.scaleY);
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
+    drawWire(this.rotTopoWireA, alphaA);
+    drawWire(this.rotTopoWireB, alphaB);
   }
 
   private drawLocalizeZoomOverlay(

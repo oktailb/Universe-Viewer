@@ -54,6 +54,8 @@ import {
   type RadialMode,
   type SelectionSummaryDto,
   type SlotDomainStatusDto,
+  type TopologyState,
+  type TopologyStatusDto,
 } from "./ui/index.js";
 import {
   DEFAULT_OMEGA_PLANE_PARAMS,
@@ -270,6 +272,16 @@ interface WasmSessionHandle {
   compare_ab(): ComparisonReportDto;
   get_slot_domain_status(slot: string): SlotDomainStatusDto;
   get_slot_oob_mask_u8(slot: string): Uint8Array;
+  set_topology_config(mode: string, lxMpc: number, lyMpc: number, lzMpc: number): void;
+  get_topology_status(slot: string): TopologyStatusDto;
+  get_topology_wireframe_3d_f32(slot: string, projection: string): Float32Array;
+  get_topology_wireframe_4d_f32(slot: string): Float32Array;
+  compute_topology_replicas_3d_f32(
+    slot: string,
+    projection: string,
+    maxTotalPoints: number,
+  ): Float32Array;
+  compute_topology_replicas_4d_f32(slot: string, maxTotalPoints: number): Float32Array;
 }
 
 type WasmModule = {
@@ -415,6 +427,16 @@ export async function bootstrap(): Promise<void> {
   let currentMorph = 0;
   let projection3dMode: Projection3DMode = "orthogonal";
   let radialMode: RadialMode = "comoving";
+  let topologyState: TopologyState = {
+    mode: "none",
+    lxMpc: 3000,
+    lyMpc: 3000,
+    lzMpc: 3000,
+    showWireframe: true,
+    showReplicas: true,
+  };
+  let dirtyTopology = true;
+  const MAX_TOPOLOGY_REPLICA_POINTS = 60_000;
   let epochSlice: EpochSliceState = { enabled: false, minGyr: 0, maxGyr: 14, isolate: false };
   let isoParams: IsotropicConeParams = { ...DEFAULT_ISOTROPIC_PARAMS };
   let isoEnabled = false;
@@ -945,6 +967,18 @@ export async function bootstrap(): Promise<void> {
               dirtySixB = false;
             }
             dirtySixBasis = true;
+            dirtyTopology = true;
+          }
+          if (dirtyTopology) {
+            const topoStatus = session.get_topology_status("A");
+            ui.setTopologyStatus?.(topoStatus);
+            const active = topoStatus.mode !== "none";
+            const wireA = active && topologyState.showWireframe ? session.get_topology_wireframe_4d_f32("A") : new Float32Array(0);
+            const repA = active && topologyState.showReplicas ? session.compute_topology_replicas_4d_f32("A", MAX_TOPOLOGY_REPLICA_POINTS) : new Float32Array(0);
+            const wireB = abEnabled && active && topologyState.showWireframe ? session.get_topology_wireframe_4d_f32("B") : wireA;
+            const repB = abEnabled && active && topologyState.showReplicas ? session.compute_topology_replicas_4d_f32("B", MAX_TOPOLOGY_REPLICA_POINTS) : repA;
+            sixViews.setTopology4d(repA, repB, wireA, wireB);
+            dirtyTopology = false;
           }
           if (dirtySixBasis) {
             cachedBasisA = session.compute_observer_basis_f32("A", ra, dec, beta);
@@ -969,12 +1003,25 @@ export async function bootstrap(): Promise<void> {
               session.compute_positions_projected_f32("A", projection3dMode),
             );
             dirtyA = false;
+            dirtyTopology = true;
           }
           if (abEnabled && dirtyB) {
             renderer.setPositionsB(
               session.compute_positions_projected_f32("B", projection3dMode),
             );
             dirtyB = false;
+            dirtyTopology = true;
+          }
+          if (dirtyTopology) {
+            const topoStatus = session.get_topology_status("A");
+            ui.setTopologyStatus?.(topoStatus);
+            const active = topoStatus.mode !== "none";
+            const wireA = active && topologyState.showWireframe ? session.get_topology_wireframe_3d_f32("A", projection3dMode) : new Float32Array(0);
+            const repA = active && topologyState.showReplicas ? session.compute_topology_replicas_3d_f32("A", projection3dMode, MAX_TOPOLOGY_REPLICA_POINTS) : new Float32Array(0);
+            const wireB = abEnabled && active && topologyState.showWireframe ? session.get_topology_wireframe_3d_f32("B", projection3dMode) : wireA;
+            const repB = abEnabled && active && topologyState.showReplicas ? session.compute_topology_replicas_3d_f32("B", projection3dMode, MAX_TOPOLOGY_REPLICA_POINTS) : repA;
+            renderer.setTopologyGeometry?.(repA, repB, wireA, wireB);
+            dirtyTopology = false;
           }
         }
 
@@ -1286,12 +1333,14 @@ export async function bootstrap(): Promise<void> {
       }
       ui?.setProjection3dVisible(!isSix);
       renderer.setViewMode(mode);
+      dirtyTopology = true;
       scheduleRefresh();
     },
     onProjection3dChange: (mode: Projection3DMode) => {
       projection3dMode = mode;
       dirtyA = true;
       dirtyB = true;
+      dirtyTopology = true;
       dirtyIso = isoEnabled;
       scheduleRefresh();
     },
@@ -1465,8 +1514,31 @@ export async function bootstrap(): Promise<void> {
       dirtySixA = true;
       dirtyB = abEnabled;
       dirtySixB = abEnabled;
+      dirtyTopology = true;
       dirtyIso = isoEnabled;
       dirtyIsoSix = isoEnabled;
+      scheduleRefresh();
+    },
+    onTopologyChange: (nextTopo: TopologyState) => {
+      topologyState = nextTopo;
+      if (!session) return;
+      try {
+        session.set_topology_config(nextTopo.mode, nextTopo.lxMpc, nextTopo.lyMpc, nextTopo.lzMpc);
+      } catch (err) {
+        statusEl.dataset.state = "error";
+        statusEl.textContent = formatErrorMessage(err);
+        if (nextTopo.mode === "poincare_s3") {
+          topologyState = { ...nextTopo, mode: "none" };
+          session.set_topology_config("none", nextTopo.lxMpc, nextTopo.lyMpc, nextTopo.lzMpc);
+          ui?.setTopologyStatus?.(session.get_topology_status("A"));
+        }
+        return;
+      }
+      dirtyA = true;
+      dirtySixA = true;
+      dirtyB = abEnabled;
+      dirtySixB = abEnabled;
+      dirtyTopology = true;
       scheduleRefresh();
     },
     onEpochSliceChange: (slice: EpochSliceState) => {

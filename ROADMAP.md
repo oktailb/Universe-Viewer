@@ -36,9 +36,9 @@ Axes cosmographiques et géométriques fidèles à l'esprit historique CPT Marse
 - [x] **Cône de lumière passé, tranches temporelles & bascule $d_C$ / $d_A$**
   - Ajouter un mode de visualisation en **distance diamètre angulaire physique $d_A(z)$** (en plus de $d_C(z)$) afin d'observer directement l'inversion d'échelle angulaire à grand $z$ et d'afficher l'équivalence $\theta \leftrightarrow \mathrm{kpc}$.
   - Ajouter un filtre/curseur de **tranche d'époque cosmique** $[t_{L,\min}, t_{L,\max}]$ et un graphe espace-temps $(d_C(z), t_L(z))$ reliant distance observée et âge à l'émission.
-- [ ] **Topologies compactes (espaces multiconnexes)**
-  - **Tore plat $T^3$** : repliement périodique de taille fondamentale $L_x \times L_y \times L_z$ réglable, pavage visuel des mailles voisines en 3D/6 vues et détection de paires candidates (*images fantômes*).
-  - **Extension $S^3$ (optionnelle)** : espace dodécaédrique de Poincaré (générateurs $I^*$) pour les modèles fermés courbes.
+- [x] **Topologies compactes (espaces multiconnexes)**
+  - **Tore plat $T^3$** : repliement périodique de taille fondamentale $L_x \times L_y \times L_z$ réglable, pavage visuel des mailles voisines en 3D/6 vues et distance géodésique minimale (*images fantômes*).
+  - **Extension $S^3$** : espace dodécaédrique de Poincaré (générateurs $I^*$) pour les modèles fermés courbes ($\Omega_k < 0$).
 
 ---
 

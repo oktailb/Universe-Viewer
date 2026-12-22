@@ -105,6 +105,27 @@ export interface RadialModeOptionDto {
 
 export type RadialMode = "comoving" | "angular_diameter";
 
+export type TopologyMode = "none" | "flat_torus" | "poincare_s3";
+
+export interface TopologyState {
+  mode: TopologyMode;
+  lxMpc: number;
+  lyMpc: number;
+  lzMpc: number;
+  showWireframe: boolean;
+  showReplicas: boolean;
+}
+
+export interface TopologyStatusDto {
+  mode: string;
+  lx_mpc: number;
+  ly_mpc: number;
+  lz_mpc: number;
+  compatible: boolean;
+  replica_shells: number;
+  fundamental_volume_mpc3: number | null;
+}
+
 export interface EpochSliceState {
   enabled: boolean;
   minGyr: number;
@@ -164,6 +185,7 @@ export interface UiCallbacks {
   onRulerClear: () => void;
   onRadialModeChange?: (mode: RadialMode) => void;
   onEpochSliceChange?: (slice: EpochSliceState) => void;
+  onTopologyChange?: (state: TopologyState) => void;
 }
 
 export interface ModelOptionDto {
@@ -193,6 +215,7 @@ export interface UniverseUiController {
     matchedCount: number | null,
     totalCount: number,
   ): void;
+  setTopologyStatus?(status: TopologyStatusDto | null): void;
   setRulerState(
     first: CatalogObjectInfoDto | null,
     measurement: GeodesicMeasurementDto | null,
@@ -267,6 +290,26 @@ export class DomUniverseUiController implements UniverseUiController {
   private proj3dSelectEl: HTMLSelectElement | null = null;
   private proj3dFlatHintEl: HTMLElement | null = null;
   private radialModeSelectEl: HTMLSelectElement | null = null;
+  private topologyModeSelectEl: HTMLSelectElement | null = null;
+  private topologyPoincareOptEl: HTMLOptionElement | null = null;
+  private topologyTorusBoxEl: HTMLElement | null = null;
+  private topologyOptsBoxEl: HTMLElement | null = null;
+  private topologyStatusEl: HTMLElement | null = null;
+  private topologyCubeBoxEl: HTMLInputElement | null = null;
+  private topologyLxInput: HTMLInputElement | null = null;
+  private topologyLyInput: HTMLInputElement | null = null;
+  private topologyLzInput: HTMLInputElement | null = null;
+  private topologyWireframeBox: HTMLInputElement | null = null;
+  private topologyReplicasBox: HTMLInputElement | null = null;
+  private topologyState: TopologyState = {
+    mode: "none",
+    lxMpc: 3000,
+    lyMpc: 3000,
+    lzMpc: 3000,
+    showWireframe: true,
+    showReplicas: true,
+  };
+  private lastTopologyStatus: TopologyStatusDto | null = null;
   private epochToggleBox: HTMLInputElement | null = null;
   private epochMinInput: HTMLInputElement | null = null;
   private epochMaxInput: HTMLInputElement | null = null;
@@ -724,6 +767,7 @@ export class DomUniverseUiController implements UniverseUiController {
     );
 
     const frameGroup = this.createFrameSection();
+    const topologyGroup = this.createTopologySection();
     const prefsGroup = this.createPreferencesSection();
     const selectionGroup = this.createSelectionSection();
     const epochGroup = this.createEpochSection();
@@ -738,7 +782,7 @@ export class DomUniverseUiController implements UniverseUiController {
     this.slotBSection = slotBGroup.section;
 
     modelsPanel.append(abGroup, slotAGroup.section, slotBGroup.section);
-    viewPanel.append(viewGroup, frameGroup, prefsGroup);
+    viewPanel.append(viewGroup, topologyGroup, frameGroup, prefsGroup);
     analysisPanel.append(selectionGroup, epochGroup, rulerGroup);
 
     this.setActiveTab("models");
@@ -826,6 +870,191 @@ export class DomUniverseUiController implements UniverseUiController {
     this.setSelectionSummary(null);
     section.append(title, modeRow, isolateRow, this.selectionCountEl, this.selectionZEl, btnRow, hint);
     return section;
+  }
+
+  private createTopologySection(): HTMLElement {
+    const section = document.createElement("section");
+    section.className = "panel-group";
+    section.dataset.testid = "topology-controls";
+
+    const title = document.createElement("label");
+    this.bindText(title, "ui.topology.title");
+
+    const modeSelect = document.createElement("select");
+    modeSelect.dataset.testid = "topology-mode-select";
+    for (const [val, key] of [
+      ["none", "ui.topology.mode.none"],
+      ["flat_torus", "ui.topology.mode.flat_torus"],
+      ["poincare_s3", "ui.topology.mode.poincare_s3"],
+    ] as const) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      this.bindText(opt, key);
+      if (val === "poincare_s3") {
+        this.topologyPoincareOptEl = opt;
+        opt.disabled = true;
+      }
+      modeSelect.append(opt);
+    }
+    this.topologyModeSelectEl = modeSelect;
+
+    const torusBox = document.createElement("div");
+    torusBox.hidden = true;
+    this.topologyTorusBoxEl = torusBox;
+
+    const cubeRow = document.createElement("label");
+    cubeRow.className = "checkbox-row";
+    const cubeCheck = document.createElement("input");
+    cubeCheck.type = "checkbox";
+    cubeCheck.checked = true;
+    cubeCheck.dataset.testid = "topology-cube-toggle";
+    this.topologyCubeBoxEl = cubeCheck;
+    const cubeLabel = document.createElement("span");
+    this.bindText(cubeLabel, "ui.topology.cube_lock");
+    cubeRow.append(cubeCheck, cubeLabel);
+
+    const dimsWrap = document.createElement("div");
+    dimsWrap.className = "iso-params";
+    const makeDim = (
+      labelKey: string,
+      testId: string,
+      prop: "lxMpc" | "lyMpc" | "lzMpc",
+    ): HTMLInputElement => {
+      const lbl = document.createElement("label");
+      lbl.className = "iso-field";
+      const sp = document.createElement("span");
+      this.bindText(sp, labelKey);
+      const inp = document.createElement("input");
+      inp.type = "number";
+      inp.min = "50";
+      inp.max = "30000";
+      inp.step = "100";
+      inp.value = String(this.topologyState[prop]);
+      inp.dataset.testid = testId;
+      inp.addEventListener("change", () => {
+        const raw = Number(inp.value);
+        const clamped = Number.isFinite(raw) ? Math.max(50, Math.min(30000, raw)) : this.topologyState[prop];
+        this.topologyState[prop] = clamped;
+        inp.value = String(clamped);
+        if (cubeCheck.checked && prop === "lxMpc") {
+          this.topologyState.lyMpc = clamped;
+          this.topologyState.lzMpc = clamped;
+          if (this.topologyLyInput) this.topologyLyInput.value = String(clamped);
+          if (this.topologyLzInput) this.topologyLzInput.value = String(clamped);
+        }
+        this.callbacks.onTopologyChange?.({ ...this.topologyState });
+      });
+      lbl.append(sp, inp);
+      dimsWrap.append(lbl);
+      return inp;
+    };
+    this.topologyLxInput = makeDim("ui.topology.lx", "topology-lx-input", "lxMpc");
+    this.topologyLyInput = makeDim("ui.topology.ly", "topology-ly-input", "lyMpc");
+    this.topologyLzInput = makeDim("ui.topology.lz", "topology-lz-input", "lzMpc");
+
+    const syncCubeDisabled = (): void => {
+      const locked = cubeCheck.checked;
+      if (this.topologyLyInput) this.topologyLyInput.disabled = locked;
+      if (this.topologyLzInput) this.topologyLzInput.disabled = locked;
+      if (locked && this.topologyLxInput) {
+        const lx = this.topologyState.lxMpc;
+        this.topologyState.lyMpc = lx;
+        this.topologyState.lzMpc = lx;
+        if (this.topologyLyInput) this.topologyLyInput.value = String(lx);
+        if (this.topologyLzInput) this.topologyLzInput.value = String(lx);
+      }
+    };
+    cubeCheck.addEventListener("change", () => {
+      syncCubeDisabled();
+      this.callbacks.onTopologyChange?.({ ...this.topologyState });
+    });
+    syncCubeDisabled();
+    torusBox.append(cubeRow, dimsWrap);
+
+    const optsBox = document.createElement("div");
+    optsBox.hidden = true;
+    this.topologyOptsBoxEl = optsBox;
+    const wireRow = document.createElement("label");
+    wireRow.className = "checkbox-row";
+    const wireCheck = document.createElement("input");
+    wireCheck.type = "checkbox";
+    wireCheck.checked = true;
+    wireCheck.dataset.testid = "topology-wireframe-toggle";
+    wireCheck.addEventListener("change", () => {
+      this.topologyState.showWireframe = wireCheck.checked;
+      this.callbacks.onTopologyChange?.({ ...this.topologyState });
+    });
+    this.topologyWireframeBox = wireCheck;
+    const wireLbl = document.createElement("span");
+    this.bindText(wireLbl, "ui.topology.show_wireframe");
+    wireRow.append(wireCheck, wireLbl);
+
+    const repRow = document.createElement("label");
+    repRow.className = "checkbox-row";
+    const repCheck = document.createElement("input");
+    repCheck.type = "checkbox";
+    repCheck.checked = true;
+    repCheck.dataset.testid = "topology-replicas-toggle";
+    repCheck.addEventListener("change", () => {
+      this.topologyState.showReplicas = repCheck.checked;
+      this.callbacks.onTopologyChange?.({ ...this.topologyState });
+    });
+    this.topologyReplicasBox = repCheck;
+    const repLbl = document.createElement("span");
+    this.bindText(repLbl, "ui.topology.show_replicas");
+    repRow.append(repCheck, repLbl);
+    optsBox.append(wireRow, repRow);
+
+    const status = document.createElement("p");
+    status.dataset.testid = "topology-status";
+    status.textContent = t("ui.topology.hint");
+    this.topologyStatusEl = status;
+
+    modeSelect.addEventListener("change", () => {
+      const next = modeSelect.value as TopologyMode;
+      this.topologyState.mode = next;
+      torusBox.hidden = next !== "flat_torus";
+      optsBox.hidden = next === "none";
+      this.callbacks.onTopologyChange?.({ ...this.topologyState });
+    });
+
+    section.append(title, modeSelect, torusBox, optsBox, status);
+    return section;
+  }
+
+  setTopologyStatus(status: TopologyStatusDto | null): void {
+    this.lastTopologyStatus = status;
+    if (this.topologyModeSelectEl && status) {
+      this.topologyModeSelectEl.value = status.mode;
+      if (this.topologyTorusBoxEl) {
+        this.topologyTorusBoxEl.hidden = status.mode !== "flat_torus";
+      }
+      if (this.topologyOptsBoxEl) {
+        this.topologyOptsBoxEl.hidden = status.mode === "none";
+      }
+    }
+    if (!this.topologyStatusEl) return;
+    if (!status || status.mode === "none") {
+      this.topologyStatusEl.textContent = t("ui.topology.hint");
+      return;
+    }
+    const volGpc3 =
+      status.fundamental_volume_mpc3 !== null
+        ? (status.fundamental_volume_mpc3 / 1e9).toFixed(2)
+        : t("ui.ab.na");
+    if (status.mode === "flat_torus") {
+      this.topologyStatusEl.textContent = t("ui.topology.status_torus", {
+        shells: status.replica_shells,
+        vol: volGpc3,
+      });
+    } else if (status.compatible) {
+      this.topologyStatusEl.textContent = t("ui.topology.status_poincare", {
+        shells: status.replica_shells,
+        vol: volGpc3,
+      });
+    } else {
+      this.topologyStatusEl.textContent = t("ui.topology.poincare_incompatible");
+    }
   }
 
   private createEpochSection(): HTMLElement {
@@ -1772,6 +2001,9 @@ export class DomUniverseUiController implements UniverseUiController {
 
   setCurvatureInfo(geomA: string, geomB?: string): void {
     this.lastCurvature = [geomA, geomB];
+    if (this.topologyPoincareOptEl) {
+      this.topologyPoincareOptEl.disabled = geomA !== "closed";
+    }
     if (!this.curvatureEl) {
       return;
     }

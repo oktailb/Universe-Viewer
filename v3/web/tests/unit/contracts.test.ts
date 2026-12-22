@@ -79,6 +79,10 @@ describe("Frontend contracts", () => {
         expect(t("ui.view.radial_mode.angular_diameter")).not.toBe("ui.view.radial_mode.angular_diameter");
         expect(t("ui.epoch.title")).not.toBe("ui.epoch.title");
         expect(t("ui.epoch.count", { matched: 1, total: 2, tMin: "0.00", tMax: "5.00" })).toContain("1 / 2");
+        expect(t("ui.topology.title")).not.toBe("ui.topology.title");
+        expect(t("ui.topology.mode.flat_torus")).not.toBe("ui.topology.mode.flat_torus");
+        expect(t("ui.topology.mode.poincare_s3")).not.toBe("ui.topology.mode.poincare_s3");
+        expect(t("ui.topology.status_torus", { shells: 26, vol: "27.00" })).toContain("26");
         expect(t("ui.report.title")).not.toBe("ui.report.title");
         expect(t("ui.report.sec_models")).not.toBe("ui.report.sec_models");
         expect(t("ui.about.toggle")).not.toBe("ui.about.toggle");

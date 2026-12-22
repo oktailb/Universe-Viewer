@@ -929,4 +929,42 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("active le tore plat T^3 et le dodécaèdre de Poincaré S^3 avec répliques en 3D et 6 vues", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+    await page.getByTestId("catalog-sample-btn").click();
+    await expect(page.getByTestId("catalog-status")).toContainText("7236");
+
+    await page.getByTestId("tab-view").click();
+    await page.getByTestId("view-mode-select").selectOption("six");
+    const tile0 = page.getByTestId("six-view-0");
+    const beforeTopo = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+
+    await page.getByTestId("topology-mode-select").selectOption("flat_torus");
+    await expect(page.getByTestId("topology-status")).toContainText("26");
+    await page.getByTestId("topology-lx-input").fill("2000");
+    await page.getByTestId("topology-lx-input").dispatchEvent("change");
+    await expect(page.getByTestId("topology-status")).toContainText("8.00 Gpc");
+    const withTorus = await tile0.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    expect(withTorus).not.toBe(beforeTopo);
+
+    // Basculer sur une cosmologie fermée (S^3) pour déverrouiller Poincaré S^3/I*.
+    await page.getByTestId("tab-models").click();
+    await page.locator("[data-testid='model-params-A'] input[type='number']").nth(1).fill("0.45");
+    await page.locator("[data-testid='model-params-A'] input[type='number']").nth(1).dispatchEvent("change");
+    await page.locator("[data-testid='model-params-A'] input[type='number']").nth(2).fill("0.80");
+    await page.locator("[data-testid='model-params-A'] input[type='number']").nth(2).dispatchEvent("change");
+
+    await page.getByTestId("tab-view").click();
+    await page.getByTestId("topology-mode-select").selectOption("poincare_s3");
+    await expect(page.getByTestId("topology-status")).toContainText("12");
+
+    expect(pageErrors).toEqual([]);
+  });
 });

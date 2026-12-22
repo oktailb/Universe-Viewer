@@ -29,14 +29,14 @@ Ce document détaille uniquement le travail d'ingénierie à réaliser par ordre
   - [x] Sélecteur de rayon cosmographique (`Comobile d_C` / `Angulaire d_A`) et filtre non destructif par **tranche de temps de regard en arrière $[t_{L,\min}, t_{L,\max}]$** (atténuation/isolation des objets hors tranche, sans supprimer d'objets du catalogue).
   - [x] Courbe espace-temps $(d_C(z), t_L(z))$ dans `DiagnosticsWindow`.
 
-### 2.2 Topologie compacte : tore plat $T^3$ (et extension Poincaré $S^3$) (`uv-core::geometry`, `uv-wasm`, `renderer/`)
+### 2.2 Topologie compacte : tore plat $T^3$ (et extension Poincaré $S^3$) (`uv-core::geometry`, `uv-wasm`, `renderer/`) — [x]
 - **Cœur (`geometry.rs`)** :
-  - Ajouter une structure `CompactTopologyConfig` (`FlatTorus3 { lx_mpc, ly_mpc, lz_mpc }` dans un premier temps) avec :
-    - Repliement d'un point dans la maille fondamentale $[-L/2, L/2]^3$.
-    - Génération des répliques adjacentes ($[-1, 0, 1]^3$) et calcul de distance géodésique minimale sur $T^3$.
+  - [x] Ajouter une structure `CompactTopologyConfig` (`FlatTorus3 { lx_mpc, ly_mpc, lz_mpc }` et `PoincareDodecahedron` sur $S^3/I^*$) avec :
+    - Repliement d'un point dans le domaine fondamental ($[-L/2, L/2)^3$ ou cellule de Dirichlet dodécaédrique).
+    - Génération des répliques adjacentes (26 mailles $T^3$, 12 faces $S^3/I^*$) et calcul de distance géodésique minimale.
 - **Interface & rendu (`renderer/`, `sixViews.ts`, `ui/`)** :
-  - Panneau optionnel « Topologie » (taille de maille $L$ en Mpc, affichage des arêtes de la boîte fondamentale et des répliques semi-transparentes en 3D et 6 vues).
-  - Phase ultérieure : générateurs du dodécaèdre de Poincaré sur $S^3$ si géométrie fermée active.
+  - [x] Panneau « Topologie compacte » (taille de maille $L$ en Mpc, affichage des arêtes de la boîte/dodécaèdre fondamental et des répliques semi-transparentes en 3D et 6 vues).
+  - [x] Générateurs du dodécaèdre de Poincaré sur $S^3$ activables dès qu'une géométrie fermée ($\Omega_k < 0$) est active.
 
 ---
 

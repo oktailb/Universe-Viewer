@@ -1517,6 +1517,19 @@ impl UniverseSession {
         }
         Ok(out)
     }
+
+    /// Exports the active catalog (or masked selection when `mask` is non-empty) as IVOA VOTable 1.3 XML.
+    pub fn export_catalog_votable_xml_key(&self, mask: &[u8]) -> Result<String, &'static str> {
+        let selected = self.selected_objects(mask)?;
+        let name = self
+            .catalog
+            .as_ref()
+            .map(|c| c.name.as_str())
+            .unwrap_or("universe_viewer_catalog");
+        Ok(uv_core::catalog::export_objects_votable_xml(
+            name, &selected,
+        ))
+    }
 }
 
 #[wasm_bindgen]
@@ -1987,6 +2000,12 @@ impl UniverseSession {
     /// Exports the active catalog (or masked selection when `mask` is non-empty) as RFC-4180 CSV.
     pub fn export_catalog_csv(&self, mask: &[u8]) -> Result<String, JsValue> {
         self.export_catalog_csv_key(mask).map_err(JsValue::from_str)
+    }
+
+    /// Exports the active catalog (or masked selection when `mask` is non-empty) as IVOA VOTable 1.3 XML.
+    pub fn export_catalog_votable_xml(&self, mask: &[u8]) -> Result<String, JsValue> {
+        self.export_catalog_votable_xml_key(mask)
+            .map_err(JsValue::from_str)
     }
 
     /// Returns per-object scalar values (`Float32Array`) for UI color mapping (`"redshift"`,

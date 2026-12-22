@@ -7,8 +7,8 @@
  */
 
 import {
-  DEFAULT_RENDER_APPEARANCE,
   MISSING_SCALAR_RGB,
+  DEFAULT_RENDER_APPEARANCE,
   buildColormapLutRgba,
   computeScalarBounds,
   normalizeScalarToT,
@@ -16,6 +16,14 @@ import {
   type RenderAppearance,
   type ScalarBounds,
 } from "./colormap.js";
+import {
+  MAX_VECTOR_POINTS_PER_VIEW,
+  SVG_HEADER_HEIGHT_PX,
+  escapeSvgText,
+  renderMetadataCartoucheSvg,
+  rgbBytesToHex,
+  type ExportMetadataHeader,
+} from "../svgExport.js";
 
 const POSITION_STRIDE = 3;
 const DEFAULT_CAMERA_DISTANCE_MPC = 12000;
@@ -225,6 +233,14 @@ export interface CosmographyRenderer {
     minLabel: string;
     maxLabel: string;
   } | null): string | null;
+  captureSvgDocument?(
+    meta: ExportMetadataHeader,
+    legend?: {
+      title: string;
+      minLabel: string;
+      maxLabel: string;
+    } | null,
+  ): string | null;
   render(): void;
   dispose(): void;
 }
@@ -1550,6 +1566,205 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       }
     }
     return out.toDataURL("image/png");
+  }
+
+  captureSvgDocument(
+    meta: ExportMetadataHeader,
+    legend?: { title: string; minLabel: string; maxLabel: string } | null,
+  ): string | null {
+    const vpW = Math.max(480, Math.round(this.canvas?.clientWidth || 720));
+    const vpH = Math.max(320, Math.round(this.canvas?.clientHeight || 480));
+    const pad = 16;
+    const totalW = vpW + pad * 2;
+    const totalH = SVG_HEADER_HEIGHT_PX + pad + vpH + pad;
+    const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
+    const isolated = this.isolateSelection && this.selectionMask !== null;
+    const radius = Math.max(0.8, this.appearance.pointSizePx * 0.45).toFixed(2);
+    const baseAlpha = Math.max(0.05, Math.min(1, this.appearance.opacity));
+    const useScalar = this.appearance.colorBy !== "solid";
+    const bgHex = this.bgHex;
+
+    const out: string[] = [
+      `<?xml version="1.0" encoding="UTF-8"?>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}">`,
+      `<rect x="0" y="0" width="${totalW}" height="${totalH}" fill="#0b101b"/>`,
+      renderMetadataCartoucheSvg(meta, totalW, pad),
+    ];
+
+    const renderPanel = (
+      px: number,
+      py: number,
+      pw: number,
+      ph: number,
+      pAlphaA: number,
+      pAlphaB: number,
+      panelBg: string,
+    ): void => {
+      const mvp = buildMvpMatrix(
+        this.yaw,
+        this.pitch,
+        this.roll,
+        this.distance,
+        pw / Math.max(1, ph),
+        this.targetX,
+        this.targetY,
+        this.targetZ,
+      );
+      const projectPt = (x: number, y: number, z: number): [number, number, number] | null => {
+        const w = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+        if (w <= 0) return null;
+        const ndcX = (mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12]) / w;
+        const ndcY = (mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13]) / w;
+        const ndcZ = (mvp[2] * x + mvp[6] * y + mvp[10] * z + mvp[14]) / w;
+        if (ndcZ < -1 || ndcZ > 1 || ndcX < -1.05 || ndcX > 1.05 || ndcY < -1.05 || ndcY > 1.05) {
+          return null;
+        }
+        return [((ndcX + 1) * 0.5) * pw, ((1 - ndcY) * 0.5) * ph, ndcZ];
+      };
+
+      out.push(
+        `<svg x="${px}" y="${py}" width="${pw}" height="${ph}" viewBox="0 0 ${pw} ${ph}">`,
+        `<rect x="0" y="0" width="${pw}" height="${ph}" fill="${panelBg}" stroke="#334155" stroke-width="1"/>`,
+      );
+
+      const plotCloud = (
+        buf: Float32Array,
+        rgb: readonly [number, number, number],
+        alpha: number,
+        scalars: Float32Array | null,
+        bounds: ScalarBounds,
+        rStr: string,
+      ): void => {
+        const count = Math.floor(buf.length / POSITION_STRIDE);
+        if (alpha <= MIN_VISIBLE_ALPHA || count === 0) return;
+        const step = Math.max(1, Math.ceil(count / MAX_VECTOR_POINTS_PER_VIEW));
+        const scalarReady = useScalar && scalars !== null && scalars.length >= count;
+        const defaultHex = rgbBytesToHex(rgb[0] * 255, rgb[1] * 255, rgb[2] * 255);
+        const missingHex = rgbBytesToHex(
+          MISSING_SCALAR_RGB[0],
+          MISSING_SCALAR_RGB[1],
+          MISSING_SCALAR_RGB[2],
+        );
+        out.push(`<g fill-opacity="${alpha.toFixed(2)}">`);
+        for (let i = 0; i < count; i += step) {
+          const base = i * POSITION_STRIDE;
+          const pt = projectPt(buf[base], buf[base + 1], buf[base + 2]);
+          if (!pt) continue;
+          let fill = defaultHex;
+          if (scalarReady && scalars) {
+            const tVal = normalizeScalarToT(scalars[i], bounds);
+            if (tVal === null) {
+              fill = missingHex;
+            } else {
+              const [sr, sg, sb] = sampleLutRgbBytes(this.lutRgba, tVal);
+              fill = rgbBytesToHex(sr, sg, sb);
+            }
+          }
+          out.push(
+            `<circle cx="${pt[0].toFixed(1)}" cy="${pt[1].toFixed(1)}" r="${rStr}" fill="${fill}"/>`,
+          );
+        }
+        out.push(`</g>`);
+      };
+
+      if (this.isoVisible && this.posIso.length >= POSITION_STRIDE) {
+        plotCloud(this.posIso, COLOR_ISOTROPIC, ISOTROPIC_POINT_ALPHA, null, this.boundsA, radius);
+      }
+      if (!isolated) {
+        plotCloud(this.posA, this.colorA, baseAlpha * pAlphaA, this.scalarsA, this.boundsA, radius);
+        plotCloud(this.posB, this.colorB, baseAlpha * pAlphaB, this.scalarsB, this.boundsB, radius);
+      }
+      const hiR = (Number(radius) + 0.6).toFixed(2);
+      plotCloud(
+        this.posSelA,
+        isolated ? this.colorA : this.colorHypercube,
+        isolated ? baseAlpha * pAlphaA : SELECTION_POINT_ALPHA,
+        isolated ? this.scalarSelA : null,
+        this.boundsA,
+        hiR,
+      );
+      if (pAlphaB > MIN_VISIBLE_ALPHA) {
+        plotCloud(
+          this.posSelB,
+          isolated ? this.colorB : this.colorHypercube,
+          isolated ? baseAlpha * pAlphaB : SELECTION_POINT_ALPHA,
+          isolated ? this.scalarSelB : null,
+          this.boundsB,
+          hiR,
+        );
+      }
+
+      if (this.earthVisible) {
+        const useB = pAlphaB > pAlphaA;
+        const [ex, ey, ez] = useB ? this.earthPosB : this.earthPosA;
+        const ePt = projectPt(ex, ey, ez);
+        if (ePt) {
+          const sx = ePt[0].toFixed(1);
+          const sy = ePt[1].toFixed(1);
+          out.push(
+            `<g stroke="${EARTH_MARKER_HEX}" stroke-width="1.4" fill="none">`,
+            `<circle cx="${sx}" cy="${sy}" r="5"/>`,
+            `<line x1="${(ePt[0] - 8).toFixed(1)}" y1="${sy}" x2="${(ePt[0] + 8).toFixed(1)}" y2="${sy}"/>`,
+            `<line x1="${sx}" y1="${(ePt[1] - 8).toFixed(1)}" x2="${sx}" y2="${(ePt[1] + 8).toFixed(1)}"/>`,
+            `</g>`,
+          );
+        }
+      }
+
+      const rBuf = pAlphaB > pAlphaA ? this.posRulerB : this.posRulerA;
+      const rCount = Math.floor(rBuf.length / POSITION_STRIDE);
+      if (rCount > 0) {
+        const rp0 = projectPt(rBuf[0], rBuf[1], rBuf[2]);
+        const rp1 = rCount >= 2 ? projectPt(rBuf[3], rBuf[4], rBuf[5]) : null;
+        if (rp0 && rp1) {
+          out.push(
+            `<line x1="${rp0[0].toFixed(1)}" y1="${rp0[1].toFixed(1)}" x2="${rp1[0].toFixed(1)}" y2="${rp1[1].toFixed(1)}" stroke="#ffd166" stroke-width="1.5" stroke-dasharray="4 3"/>`,
+          );
+        }
+        for (const rp of [rp0, rp1]) {
+          if (rp) {
+            out.push(
+              `<circle cx="${rp[0].toFixed(1)}" cy="${rp[1].toFixed(1)}" r="4.5" fill="none" stroke="#ffd166" stroke-width="1.5"/>`,
+            );
+          }
+        }
+      }
+      out.push(`</svg>`);
+    };
+
+    const yBody = SVG_HEADER_HEIGHT_PX + pad;
+    if (this.viewMode === "split") {
+      const halfW = Math.floor((vpW - 8) / 2);
+      renderPanel(pad, yBody, halfW, vpH, 1, 0, bgHex);
+      renderPanel(pad + halfW + 8, yBody, vpW - halfW - 8, vpH, 0, 1, bgHex);
+    } else {
+      renderPanel(pad, yBody, vpW, vpH, alphaA, alphaB, bgHex);
+    }
+
+    if (legend && useScalar) {
+      const barW = 160;
+      const boxW = barW + 24;
+      const boxH = 48;
+      const bx = totalW - pad - boxW - 10;
+      const by = yBody + vpH - boxH - 10;
+      const gradStops: string[] = [];
+      for (let k = 0; k <= 8; k += 1) {
+        const tVal = k / 8;
+        const [sr, sg, sb] = sampleLutRgbBytes(this.lutRgba, tVal);
+        gradStops.push(`<stop offset="${(tVal * 100).toFixed(0)}%" stop-color="${rgbBytesToHex(sr, sg, sb)}"/>`);
+      }
+      out.push(
+        `<defs><linearGradient id="uv-svg-lut" x1="0%" y1="0%" x2="100%" y2="0%">${gradStops.join("")}</linearGradient></defs>`,
+        `<rect x="${bx}" y="${by}" width="${boxW}" height="${boxH}" rx="4" fill="#080a12" fill-opacity="0.86" stroke="#475569"/>`,
+        `<text x="${bx + boxW / 2}" y="${by + 15}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="#e2e8f0">${escapeSvgText(legend.title)}</text>`,
+        `<rect x="${bx + 12}" y="${by + 20}" width="${barW}" height="9" fill="url(#uv-svg-lut)"/>`,
+        `<text x="${bx + 12}" y="${by + 41}" font-family="system-ui,sans-serif" font-size="9.5" fill="#cbd5e1">${escapeSvgText(legend.minLabel)}</text>`,
+        `<text x="${bx + boxW - 12}" y="${by + 41}" text-anchor="end" font-family="system-ui,sans-serif" font-size="9.5" fill="#cbd5e1">${escapeSvgText(legend.maxLabel)}</text>`,
+      );
+    }
+
+    out.push(`</svg>`);
+    return out.join("\n");
   }
 
   dispose(): void {

@@ -103,6 +103,7 @@ export interface UiCallbacks {
   onLoadSampleCatalog: () => void;
   onOpenOnlineCatalog: () => void;
   onExportCatalog: () => void;
+  onExportVotable?: () => void;
   onRestoreCache: () => void;
   onModelChange: (slot: ModelSlot, modelId: string) => void;
   onParameterChange: (slot: ModelSlot, paramId: string, value: number) => void;
@@ -224,6 +225,7 @@ export class DomUniverseUiController implements UniverseUiController {
   private morphInputEl: HTMLInputElement | null = null;
   private catalogStatus: HTMLElement | null = null;
   private exportCatalogBtn: HTMLButtonElement | null = null;
+  private exportVotableBtn: HTMLButtonElement | null = null;
   private restoreCacheBtn: HTMLButtonElement | null = null;
   private meanDiffEl: HTMLElement | null = null;
   private maxDiffEl: HTMLElement | null = null;
@@ -331,6 +333,15 @@ export class DomUniverseUiController implements UniverseUiController {
     exportBtn.addEventListener("click", () => {
       this.callbacks.onExportCatalog();
     });
+    const exportVotBtn = document.createElement("button");
+    exportVotBtn.type = "button";
+    exportVotBtn.className = "header-btn";
+    exportVotBtn.dataset.testid = "catalog-export-votable-btn";
+    this.bindText(exportVotBtn, "ui.catalog.export_votable");
+    exportVotBtn.disabled = true;
+    exportVotBtn.addEventListener("click", () => {
+      this.callbacks.onExportVotable?.();
+    });
     const restoreBtn = document.createElement("button");
     restoreBtn.type = "button";
     restoreBtn.className = "header-btn";
@@ -339,8 +350,9 @@ export class DomUniverseUiController implements UniverseUiController {
     restoreBtn.addEventListener("click", () => {
       this.callbacks.onRestoreCache();
     });
-    ioRow.append(exportBtn, restoreBtn);
+    ioRow.append(exportBtn, exportVotBtn, restoreBtn);
     this.exportCatalogBtn = exportBtn;
+    this.exportVotableBtn = exportVotBtn;
     this.restoreCacheBtn = restoreBtn;
 
     this.catalogStatus = document.createElement("p");
@@ -1311,6 +1323,9 @@ export class DomUniverseUiController implements UniverseUiController {
     this.lastCatalogCount = count;
     if (this.exportCatalogBtn) {
       this.exportCatalogBtn.disabled = count === 0;
+    }
+    if (this.exportVotableBtn) {
+      this.exportVotableBtn.disabled = count === 0;
     }
     if (!this.catalogStatus) {
       return;

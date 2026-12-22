@@ -28,6 +28,7 @@ import {
   type RenderAppearance,
 } from "./renderer/colormap.js";
 import { decodeSceneHash, encodeSceneHash, type SceneShareState } from "./sceneState.js";
+import { printSvgDocument, type ExportMetadataHeader } from "./svgExport.js";
 import { mountColorsWindow, type ColorsWindowController } from "./ui/colorsWindow.js";
 import { SixViewsGridRenderer, type AxisBoxSelection, type HypercubeAxis } from "./renderer/sixViews.js";
 import {
@@ -110,6 +111,7 @@ interface WasmSessionHandle {
   append_catalog(raw: string, format: string): number;
   append_catalog_dedup(raw: string, format: string): number;
   export_catalog_csv(mask: Uint8Array): string;
+  export_catalog_votable_xml(mask: Uint8Array): string;
   load_catalog_bytes(bytes: Uint8Array, format: string): number;
   set_sandbox_model(
     slot: string,
@@ -336,6 +338,12 @@ export async function bootstrap(): Promise<void> {
   );
   const exportPngBtn = document.querySelector<HTMLButtonElement>(
     "[data-testid='export-png-btn']",
+  );
+  const exportSvgBtn = document.querySelector<HTMLButtonElement>(
+    "[data-testid='export-svg-btn']",
+  );
+  const exportPdfBtn = document.querySelector<HTMLButtonElement>(
+    "[data-testid='export-pdf-btn']",
   );
   const shareLinkBtn = document.querySelector<HTMLButtonElement>(
     "[data-testid='share-link-btn']",
@@ -1011,6 +1019,31 @@ export async function bootstrap(): Promise<void> {
           statusEl.dataset.state = "error";
         });
     },
+    onExportVotable: () => {
+      if (!session || session.object_count() === 0) {
+        return;
+      }
+      try {
+        const hasSelection =
+          Boolean(selectionLockedMask) && (lastSelection?.selected_count ?? 0) > 0;
+        const mask =
+          hasSelection && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
+        const xml = session.export_catalog_votable_xml(mask);
+        const count =
+          hasSelection && lastSelection ? lastSelection.selected_count : session.object_count();
+        const filename = hasSelection
+          ? `universe_catalog_selection_${count}.vot`
+          : `universe_catalog_${count}.vot`;
+        triggerBlobDownload(
+          new TextEncoder().encode(xml),
+          filename,
+          "application/x-votable+xml;charset=utf-8",
+        );
+      } catch (err) {
+        statusEl.textContent = formatErrorMessage(err);
+        statusEl.dataset.state = "error";
+      }
+    },
     onRestoreCache: () => {
       if (!session || !ui) {
         return;
@@ -1429,6 +1462,7 @@ export async function bootstrap(): Promise<void> {
             return null;
           }
         },
+        getExportMetadata: () => buildExportMetadataHeader(),
       },
     );
 
@@ -1503,6 +1537,65 @@ export async function bootstrap(): Promise<void> {
     });
   }
 
+  const buildExportMetadataHeader = (): ExportMetadataHeader => {
+    const readModelLabel = (slot: ModelSlot): string => {
+      const sel = document.querySelector<HTMLSelectElement>(`[data-testid='model-select-${slot}']`);
+      return sel?.selectedOptions[0]?.textContent?.trim() || sel?.value || (slot === "A" ? "flrw_lcdm" : "tired_light");
+    };
+    const activeSlot: ModelSlot = abEnabled && currentMorph > 0.5 ? "B" : "A";
+    const modelLabel = readModelLabel(activeSlot);
+    const params = paramSpecs[activeSlot]
+      .slice(0, 5)
+      .map((spec) => {
+        try {
+          const val = session?.get_model_parameter(activeSlot, spec.id);
+          return val !== undefined ? `${spec.symbol}=${Number(val.toPrecision(4))}` : "";
+        } catch {
+          return "";
+        }
+      })
+      .filter((s) => s.length > 0)
+      .join(" · ");
+    const total = session?.object_count() ?? 0;
+    const selCount = lastSelection?.selected_count ?? 0;
+    return {
+      title: `${t("ui.app.title")} — ${activeViewMode === "six" ? t("ui.view.mode.six") : t("ui.view.mode.simple")}`,
+      modelSummary: abEnabled
+        ? `${t("ui.slot.a.label")}: ${readModelLabel("A")} / ${t("ui.slot.b.label")}: ${readModelLabel("B")}`
+        : `${t("ui.slot.a.label")}: ${modelLabel}`,
+      paramsSummary: params || t("ui.ab.na"),
+      frameSummary: `α=${frameDeg.raDeg.toFixed(1)}° · δ=${frameDeg.decDeg.toFixed(1)}° · β=${frameDeg.betaDeg.toFixed(1)}° · ${projection3dMode}`,
+      objectCountSummary:
+        selCount > 0
+          ? t("ui.selection.count", { selected: selCount, total })
+          : t("ui.catalog.loaded", { count: total }),
+    };
+  };
+
+  const buildColorbarLegend = (): { title: string; minLabel: string; maxLabel: string } | null => {
+    if (appearance.colorBy === "solid" || cachedScalarsA.length === 0) {
+      return null;
+    }
+    const bounds = computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy);
+    const minVal = bounds.invert ? bounds.max : bounds.min;
+    const maxVal = bounds.invert ? bounds.min : bounds.max;
+    const fmt = (v: number): string =>
+      Math.abs(v) >= 100 ? Math.round(v).toString() : v.toFixed(2);
+    return {
+      title: t(`ui.colors.by.${appearance.colorBy}`),
+      minLabel: fmt(minVal),
+      maxLabel: fmt(maxVal),
+    };
+  };
+
+  const renderCurrentVectorSvg = (): string | null => {
+    const meta = buildExportMetadataHeader();
+    if (activeViewMode === "six") {
+      return sixViews.exportSvg(meta);
+    }
+    return renderer.captureSvgDocument(meta, buildColorbarLegend());
+  };
+
   if (exportPngBtn) {
     exportPngBtn.addEventListener("click", () => {
       if (activeViewMode === "six") {
@@ -1512,21 +1605,33 @@ export async function bootstrap(): Promise<void> {
         }
         return;
       }
-      let legend: { title: string; minLabel: string; maxLabel: string } | null = null;
-      if (appearance.colorBy !== "solid" && cachedScalarsA.length > 0) {
-        const bounds = computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy);
-        const minVal = bounds.invert ? bounds.max : bounds.min;
-        const maxVal = bounds.invert ? bounds.min : bounds.max;
-        const fmt = (v: number): string => (Math.abs(v) >= 100 ? Math.round(v).toString() : v.toFixed(2));
-        legend = {
-          title: t(`ui.colors.by.${appearance.colorBy}`),
-          minLabel: fmt(minVal),
-          maxLabel: fmt(maxVal),
-        };
-      }
-      const url = renderer.capturePngDataUrl(legend);
+      const url = renderer.capturePngDataUrl(buildColorbarLegend());
       if (url) {
         triggerDataUrlDownload(url, "universe_3d.png");
+      }
+    });
+  }
+
+  if (exportSvgBtn) {
+    exportSvgBtn.addEventListener("click", () => {
+      const svg = renderCurrentVectorSvg();
+      if (!svg) {
+        return;
+      }
+      const filename = activeViewMode === "six" ? "universe_six_views.svg" : "universe_3d.svg";
+      triggerBlobDownload(
+        new TextEncoder().encode(svg),
+        filename,
+        "image/svg+xml;charset=utf-8",
+      );
+    });
+  }
+
+  if (exportPdfBtn) {
+    exportPdfBtn.addEventListener("click", () => {
+      const svg = renderCurrentVectorSvg();
+      if (svg) {
+        printSvgDocument(svg);
       }
     });
   }
@@ -1554,6 +1659,8 @@ export async function bootstrap(): Promise<void> {
     if (sandboxToggle) sandboxToggle.textContent = t("ui.sandbox.toggle");
     if (diagnosticsToggle) diagnosticsToggle.textContent = t("ui.diagnostics.toggle");
     if (exportPngBtn) exportPngBtn.textContent = t("ui.export_png");
+    if (exportSvgBtn) exportSvgBtn.textContent = t("ui.export_svg");
+    if (exportPdfBtn) exportPdfBtn.textContent = t("ui.export_pdf");
     if (shareLinkBtn) shareLinkBtn.textContent = t("ui.share.link");
     if (statusEl.dataset.state === "ready" && wasmVersion) {
       statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });

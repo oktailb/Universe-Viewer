@@ -34,6 +34,7 @@ import {
   sanitizeRenderAppearance,
 } from "../../src/renderer/colormap.js";
 import { decodeSceneHash, encodeSceneHash } from "../../src/sceneState.js";
+import { escapeSvgText, renderMetadataCartoucheSvg } from "../../src/svgExport.js";
 import { DEFAULT_ISOTROPIC_PARAMS, type ModelSlot, type ParameterSpecDto } from "../../src/ui/index.js";
 import { SixViewsGridRenderer, projectXyztToBasis } from "../../src/renderer/sixViews.js";
 import type { DiagnosticCurveKind } from "../../src/ui/diagnosticsWindow.js";
@@ -73,6 +74,9 @@ describe("Frontend contracts", () => {
         expect(t("ui.view.earth_marker")).not.toBe("ui.view.earth_marker");
         expect(t("ui.view.localize_zoom")).not.toBe("ui.view.localize_zoom");
         expect(t("ui.view.center_earth")).not.toBe("ui.view.center_earth");
+        expect(t("ui.export_svg")).not.toBe("ui.export_svg");
+        expect(t("ui.export_pdf")).not.toBe("ui.export_pdf");
+        expect(t("ui.catalog.export_votable")).not.toBe("ui.catalog.export_votable");
         expect(t("model.flrw.name")).not.toBe("model.flrw.name");
         expect(t("model.tired_light.name")).not.toBe("model.tired_light.name");
         expect(t("model.milne.name")).not.toBe("model.milne.name");
@@ -363,6 +367,19 @@ describe("Frontend contracts", () => {
     projectXyztToBasis(xyzt, basis, out);
     expect(Array.from(out.slice(0, 4))).toEqual([10, 30, -20, -50]);
     expect(typeof SixViewsGridRenderer).toBe("function");
+
+    const cartouche = renderMetadataCartoucheSvg(
+      {
+        title: "Test <SVG & Export>",
+        modelSummary: "Modèle A: flrw_lcdm",
+        paramsSummary: "H0=67.4",
+        frameSummary: "α=0° · δ=0° · β=0°",
+        objectCountSummary: "7236 objects",
+      },
+      640,
+    );
+    expect(cartouche).toContain("Test &lt;SVG &amp; Export&gt;");
+    expect(escapeSvgText("\"quoted'")).toBe("&quot;quoted&apos;");
   });
 
   it("retries transient 503 responses and preserves partial slices", async () => {

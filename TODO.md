@@ -71,7 +71,7 @@ Points identifiés lors de l'audit de V0 (`doc/index.txt`), V1 (`UniverseViewer 
   - Ajouter des raccourcis de cadrage rapide : centrer sur **l'origine `(0,0,0)`**, sur la **Terre** ou sur le **centroïde de la sélection**.
   - Ajouter l'option **Localize Zoom** dans le mode 6 vues : dessiner un cadre coloré léger sur chaque vue voisine indiquant l'emprise exacte de la fenêtre visible sur les axes partagés lorsque l'utilisateur zoome/panne une tuile.
 
-- [ ] **Export vectoriel publication-ready (SVG / PDF) et export catalogue VOTable XML** (`v3/crates/uv-core/src/catalog.rs`, `v3/crates/uv-wasm/src/lib.rs`, `v3/web/src/renderer/sixViews.ts`, `v3/web/src/renderer/index.ts`, `v3/web/src/main.ts`)
+- [x] **Export vectoriel publication-ready (SVG / PDF) et export catalogue VOTable XML** (`v3/crates/uv-core/src/catalog.rs`, `v3/crates/uv-wasm/src/lib.rs`, `v3/web/src/renderer/sixViews.ts`, `v3/web/src/renderer/index.ts`, `v3/web/src/main.ts`)
   - Ajouter un export **SVG vectoriel** (et impression/export PDF propre) des projections 6 vues et des graphes diagnostiques incluant un cartouche de métadonnées (modèle, constantes cosmologiques, $(\alpha, \delta, \beta)$, nombre d'objets, inspiré de `write_ps_quasar.c`).
   - Ajouter un bouton d'export **VOTable XML** standard IVOA en complément de `.csv.gz` (catalogue complet ou sélection hypercube uniquement).
 

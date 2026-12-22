@@ -821,4 +821,15 @@ fn session_computes_object_scalars_for_color_mapping() {
         .unwrap();
     assert!(sel.centroid_xyz.is_some());
     assert!(sel.centroid_proj_xyzt.is_some());
+
+    // VOTable XML export supports both full catalog (`&[]`) and hypercube selection mask.
+    let xml_full = session.export_catalog_votable_xml_key(&[]).unwrap();
+    assert!(xml_full.contains("<VOTABLE version=\"1.3\""));
+    let mut partial_mask = vec![0u8; 600];
+    partial_mask[0] = 1;
+    partial_mask[1] = 1;
+    let xml_sel = session
+        .export_catalog_votable_xml_key(&partial_mask)
+        .unwrap();
+    assert_eq!(xml_sel.matches("<TR>").count(), 2);
 }

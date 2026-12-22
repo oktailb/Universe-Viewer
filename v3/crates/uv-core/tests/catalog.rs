@@ -974,3 +974,42 @@ fn parse_catalog_mutation_hardening_fits() {
         "error.catalog.invalid_format"
     );
 }
+
+#[test]
+fn export_votable_xml_roundtrips_with_xml_escaping_and_optional_fields() {
+    use uv_core::catalog::{Catalog, CatalogObject, export_catalog_votable_xml};
+
+    let catalog = Catalog {
+        name: "Test <Survey & \"Export\">".to_string(),
+        objects: vec![
+            CatalogObject {
+                id: Some("QSO <A&B>".to_string()),
+                ra_rad: 185.25_f64.to_radians(),
+                dec_rad: (-12.5_f64).to_radians(),
+                redshift: 2.345,
+                magnitude: Some(19.12),
+            },
+            CatalogObject {
+                id: None,
+                ra_rad: 42.0_f64.to_radians(),
+                dec_rad: 8.75_f64.to_radians(),
+                redshift: 0.41,
+                magnitude: None,
+            },
+        ],
+    };
+
+    let xml = export_catalog_votable_xml(&catalog);
+    assert!(xml.contains("<VOTABLE version=\"1.3\""));
+    assert!(xml.contains("QSO &lt;A&amp;B&gt;"));
+
+    let parsed = parse_catalog(&xml, CatalogFormat::VoTableXml).unwrap();
+    assert_eq!(parsed.objects.len(), 2);
+    assert_eq!(parsed.objects[0].id.as_deref(), Some("QSO <A&B>"));
+    assert!((parsed.objects[0].ra_rad - 185.25_f64.to_radians()).abs() < 1e-12);
+    assert!((parsed.objects[0].dec_rad + 12.5_f64.to_radians()).abs() < 1e-12);
+    assert!((parsed.objects[0].redshift - 2.345).abs() < 1e-12);
+    assert!((parsed.objects[0].magnitude.unwrap() - 19.12).abs() < 1e-12);
+    assert!(parsed.objects[1].id.is_none());
+    assert!(parsed.objects[1].magnitude.is_none());
+}

@@ -3,7 +3,13 @@
  */
 
 import { t } from "../i18n.js";
-import { triggerDataUrlDownload } from "../catalogStorage.js";
+import { triggerBlobDownload, triggerDataUrlDownload } from "../catalogStorage.js";
+import {
+  SVG_HEADER_HEIGHT_PX,
+  escapeSvgText,
+  renderMetadataCartoucheSvg,
+  type ExportMetadataHeader,
+} from "../svgExport.js";
 import type { Curve2DDto } from "./omegaPlane.js";
 import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
 
@@ -64,6 +70,7 @@ export interface DiagnosticsCallbacks {
     rMaxMpc: number,
     selectionOnly: boolean,
   ): CorrelationReportDto | null;
+  getExportMetadata?: () => ExportMetadataHeader;
 }
 
 const CANVAS_WIDTH_PX = 350;
@@ -108,6 +115,10 @@ export class DiagnosticsWindow {
   private swatchB: HTMLElement | null = null;
   private legendObsItem: HTMLElement | null = null;
   private legendBItem: HTMLElement | null = null;
+  private lastCurveA: Curve2DDto | null = null;
+  private lastCurveB: Curve2DDto | null = null;
+  private lastHistogram: RedshiftHistogramDto | null = null;
+  private lastCorrelation: CorrelationReportDto | null = null;
 
   mount(root: HTMLElement, onClose: () => void, callbacks: DiagnosticsCallbacks): void {
     this.callbacks = callbacks;
@@ -265,6 +276,9 @@ export class DiagnosticsWindow {
     statusEl.dataset.testid = "diagnostics-status";
     this.statusEl = statusEl;
 
+    const exportRow = document.createElement("div");
+    exportRow.className = "selection-actions";
+
     const exportPngBtn = document.createElement("button");
     exportPngBtn.type = "button";
     exportPngBtn.className = "header-btn";
@@ -278,8 +292,208 @@ export class DiagnosticsWindow {
       }
     });
 
-    body.append(controls, selRow, canvas, legend, statusEl, exportPngBtn);
+    const exportSvgBtn = document.createElement("button");
+    exportSvgBtn.type = "button";
+    exportSvgBtn.className = "header-btn";
+    exportSvgBtn.dataset.testid = "diagnostics-export-svg-btn";
+    bindText(exportSvgBtn, "ui.export_svg");
+    exportSvgBtn.addEventListener("click", () => {
+      const svg = this.exportSvg();
+      if (svg) {
+        const kind = (this.kindSelect?.value ?? "distance") as DiagnosticCurveKind;
+        triggerBlobDownload(
+          new TextEncoder().encode(svg),
+          `universe_diagnostic_${kind}.svg`,
+          "image/svg+xml;charset=utf-8",
+        );
+      }
+    });
+
+    exportRow.append(exportPngBtn, exportSvgBtn);
+    body.append(controls, selRow, canvas, legend, statusEl, exportRow);
     root.append(titleBar, body);
+  }
+
+  exportSvg(): string | null {
+    const kind = (this.kindSelect?.value ?? "distance") as DiagnosticCurveKind;
+    const title = this.kindSelect?.selectedOptions[0]?.textContent ?? t("ui.diagnostics.title");
+    const baseMeta: ExportMetadataHeader = this.callbacks?.getExportMetadata?.() ?? {
+      title,
+      modelSummary: title,
+      paramsSummary: "",
+      frameSummary: "",
+      objectCountSummary: this.statusEl?.textContent ?? "",
+    };
+    const meta: ExportMetadataHeader = { ...baseMeta, title };
+    const pad = 16;
+    const w = CANVAS_WIDTH_PX;
+    const h = CANVAS_HEIGHT_PX;
+    const totalW = w + pad * 2;
+    const totalH = SVG_HEADER_HEIGHT_PX + pad + h + 32;
+    const plotW = w - PAD_LEFT_PX - PAD_RIGHT_PX;
+    const plotH = h - PAD_TOP_PX - PAD_BOTTOM_PX;
+
+    const out: string[] = [
+      `<?xml version="1.0" encoding="UTF-8"?>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}">`,
+      `<rect x="0" y="0" width="${totalW}" height="${totalH}" fill="#0b101b"/>`,
+      renderMetadataCartoucheSvg(meta, totalW, pad),
+      `<svg x="${pad}" y="${SVG_HEADER_HEIGHT_PX + pad}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`,
+      `<rect x="0" y="0" width="${w}" height="${h}" fill="${BG_COLOR}" stroke="#334155" stroke-width="1"/>`,
+    ];
+
+    const addFrame = (
+      xMin: number,
+      xMax: number,
+      yMin: number,
+      yMax: number,
+    ): ((x: number, y: number) => [number, number]) => {
+      const xSpan = Math.max(1e-9, xMax - xMin);
+      const ySpan = Math.max(1e-9, yMax - yMin);
+      for (let i = 0; i <= 4; i += 1) {
+        const gx = PAD_LEFT_PX + (i / 4) * plotW;
+        const gy = PAD_TOP_PX + (i / 4) * plotH;
+        out.push(
+          `<line x1="${gx.toFixed(1)}" y1="${PAD_TOP_PX}" x2="${gx.toFixed(1)}" y2="${PAD_TOP_PX + plotH}" stroke="#93a1be" stroke-opacity="0.2"/>`,
+          `<line x1="${PAD_LEFT_PX}" y1="${gy.toFixed(1)}" x2="${PAD_LEFT_PX + plotW}" y2="${gy.toFixed(1)}" stroke="#93a1be" stroke-opacity="0.2"/>`,
+        );
+      }
+      out.push(
+        `<text x="${PAD_LEFT_PX - 4}" y="${PAD_TOP_PX + 8}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(yMax.toPrecision(3))}</text>`,
+        `<text x="${PAD_LEFT_PX - 4}" y="${PAD_TOP_PX + plotH}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(yMin.toPrecision(3))}</text>`,
+        `<text x="${PAD_LEFT_PX}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(xMin.toPrecision(3))}</text>`,
+        `<text x="${PAD_LEFT_PX + plotW - 10}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="#94a3b8">${escapeSvgText(xMax.toPrecision(3))}</text>`,
+      );
+      return (x: number, y: number): [number, number] => [
+        PAD_LEFT_PX + ((x - xMin) / xSpan) * plotW,
+        PAD_TOP_PX + (1 - (y - yMin) / ySpan) * plotH,
+      ];
+    };
+
+    if (kind === "redshift_hist" && this.lastHistogram && this.lastHistogram.bins.length > 0) {
+      const hist = this.lastHistogram;
+      let yMax = 1;
+      for (const bin of hist.bins) {
+        if (bin.observed_count > yMax) yMax = bin.observed_count;
+        if (bin.expected_a !== null && bin.expected_a > yMax) yMax = bin.expected_a;
+        if (bin.expected_b !== null && bin.expected_b > yMax) yMax = bin.expected_b;
+      }
+      const toPt = addFrame(hist.z_min, hist.z_max, 0, yMax);
+      const [, yZero] = toPt(hist.z_min, 0);
+      for (const bin of hist.bins) {
+        const [x0, yTop] = toPt(bin.z_low, bin.observed_count);
+        const [x1] = toPt(bin.z_high, 0);
+        const bw = Math.max(1, x1 - x0 - 1);
+        const bh = Math.max(0, yZero - yTop);
+        out.push(
+          `<rect x="${x0.toFixed(1)}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="#93c5fd" fill-opacity="0.48" stroke="#93c5fd" stroke-opacity="0.85"/>`,
+        );
+      }
+      const addExpected = (pick: (b: RedshiftHistogramBinDto) => number | null, color: string, dash: string): void => {
+        const pts: string[] = [];
+        for (const bin of hist.bins) {
+          const val = pick(bin);
+          if (val === null) return;
+          const [px, py] = toPt(0.5 * (bin.z_low + bin.z_high), val);
+          pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+        }
+        if (pts.length >= 2) {
+          const dashAttr = dash ? ` stroke-dasharray="${dash}"` : "";
+          out.push(`<polyline fill="none" stroke="${color}" stroke-width="2"${dashAttr} points="${pts.join(" ")}"/>`);
+        }
+      };
+      addExpected((b) => b.expected_a, this.colorA, "");
+      if (this.abEnabled) addExpected((b) => b.expected_b, this.colorB, "5 3");
+    } else if (kind === "correlation_xi" && this.lastCorrelation && this.lastCorrelation.bins.length > 0) {
+      const report = this.lastCorrelation;
+      let yMin = -0.25;
+      let yMax = 0.25;
+      for (const bin of report.bins) {
+        if (bin.xi_a !== null) {
+          const sig = bin.sigma_a ?? 0;
+          yMin = Math.min(yMin, bin.xi_a - sig);
+          yMax = Math.max(yMax, bin.xi_a + sig);
+        }
+        if (bin.xi_b !== null) {
+          yMin = Math.min(yMin, bin.xi_b);
+          yMax = Math.max(yMax, bin.xi_b);
+        }
+      }
+      const yPad = (yMax - yMin) * 0.08;
+      const toPt = addFrame(0, report.r_max_mpc, yMin - yPad, yMax + yPad);
+      const [xz0, yz] = toPt(0, 0);
+      const [xz1] = toPt(report.r_max_mpc, 0);
+      out.push(
+        `<line x1="${xz0.toFixed(1)}" y1="${yz.toFixed(1)}" x2="${xz1.toFixed(1)}" y2="${yz.toFixed(1)}" stroke="#93a1be" stroke-opacity="0.55" stroke-dasharray="4 4"/>`,
+      );
+      for (const bin of report.bins) {
+        if (bin.xi_a !== null && bin.sigma_a !== null) {
+          const [px, yLo] = toPt(bin.r_mid_mpc, bin.xi_a - bin.sigma_a);
+          const [, yHi] = toPt(bin.r_mid_mpc, bin.xi_a + bin.sigma_a);
+          out.push(
+            `<line x1="${px.toFixed(1)}" y1="${yLo.toFixed(1)}" x2="${px.toFixed(1)}" y2="${yHi.toFixed(1)}" stroke="${this.colorA}" stroke-opacity="0.45" stroke-width="1.25"/>`,
+          );
+        }
+      }
+      const addXi = (pick: (b: CorrelationBinDto) => number | null, color: string, dash: string): void => {
+        const coords: [number, number][] = [];
+        for (const bin of report.bins) {
+          const val = pick(bin);
+          if (val !== null) coords.push(toPt(bin.r_mid_mpc, val));
+        }
+        if (coords.length >= 2) {
+          const dashAttr = dash ? ` stroke-dasharray="${dash}"` : "";
+          out.push(
+            `<polyline fill="none" stroke="${color}" stroke-width="2"${dashAttr} points="${coords.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ")}"/>`,
+          );
+        }
+        for (const [px, py] of coords) {
+          out.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.5" fill="${color}"/>`);
+        }
+      };
+      addXi((b) => b.xi_a, this.colorA, "");
+      if (this.abEnabled) addXi((b) => b.xi_b, this.colorB, "5 3");
+    } else {
+      const allPts = [...(this.lastCurveA?.points ?? []), ...(this.lastCurveB?.points ?? [])];
+      if (allPts.length < 2) {
+        return null;
+      }
+      let xMin = Infinity;
+      let xMax = -Infinity;
+      let yMin = Infinity;
+      let yMax = -Infinity;
+      for (const pt of allPts) {
+        if (pt.x < xMin) xMin = pt.x;
+        if (pt.x > xMax) xMax = pt.x;
+        if (pt.y < yMin) yMin = pt.y;
+        if (pt.y > yMax) yMax = pt.y;
+      }
+      if (yMin > 0 && yMin < 0.25 * yMax) yMin = 0;
+      const toPt = addFrame(xMin, xMax, yMin, yMax);
+      const addCurve = (curve: Curve2DDto | null, color: string, dash: string): void => {
+        if (!curve || curve.points.length < 2) return;
+        const pts = curve.points
+          .map((pt) => {
+            const [cx, cy] = toPt(pt.x, pt.y);
+            return `${cx.toFixed(1)},${cy.toFixed(1)}`;
+          })
+          .join(" ");
+        const dashAttr = dash ? ` stroke-dasharray="${dash}"` : "";
+        out.push(`<polyline fill="none" stroke="${color}" stroke-width="2"${dashAttr} points="${pts}"/>`);
+      };
+      addCurve(this.lastCurveA, this.colorA, "");
+      if (this.abEnabled) addCurve(this.lastCurveB, this.colorB, "5 3");
+    }
+
+    const summary = this.statusEl?.textContent ?? "";
+    out.push(`</svg>`);
+    if (summary) {
+      out.push(
+        `<text x="${pad}" y="${SVG_HEADER_HEIGHT_PX + pad + h + 20}" font-family="system-ui,sans-serif" font-size="11" fill="#94a3b8">${escapeSvgText(summary)}</text>`,
+      );
+    }
+    out.push(`</svg>`);
+    return out.join("\n");
   }
 
   capturePngDataUrl(): string | null {
@@ -432,6 +646,8 @@ export class DiagnosticsWindow {
   }
 
   private renderCurves(curveA: Curve2DDto | null, curveB: Curve2DDto | null): void {
+    this.lastCurveA = curveA;
+    this.lastCurveB = curveB;
     const ctx = this.ctx;
     const canvas = this.canvas;
     if (!ctx || !canvas) {
@@ -496,6 +712,7 @@ export class DiagnosticsWindow {
   }
 
   private renderHistogram(hist: RedshiftHistogramDto | null): void {
+    this.lastHistogram = hist;
     const ctx = this.ctx;
     const canvas = this.canvas;
     if (!ctx || !canvas) {
@@ -582,6 +799,7 @@ export class DiagnosticsWindow {
   }
 
   private renderCorrelationXi(report: CorrelationReportDto | null): void {
+    this.lastCorrelation = report;
     const ctx = this.ctx;
     const canvas = this.canvas;
     if (!ctx || !canvas) {

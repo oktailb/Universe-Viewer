@@ -1006,3 +1006,34 @@ input[type="file"]::file-selector-button:hover {
 .online-status[data-state="error"] {
   color: var(--error);
 }
+
+#print-export-sheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: landscape;
+    margin: 10mm;
+  }
+
+  body {
+    background: #ffffff;
+    margin: 0;
+  }
+
+  body > *:not(#print-export-sheet) {
+    display: none !important;
+  }
+
+  #print-export-sheet {
+    display: block !important;
+    width: 100%;
+  }
+
+  #print-export-sheet svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+}

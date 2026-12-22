@@ -177,18 +177,50 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("diagnostics-status")).toContainText("7236");
     await expect(page.getByTestId("diagnostics-status")).toContainText("σ");
 
-    // Export PNG des vues et des graphes diagnostiques.
+    // Export PNG et vectoriel SVG (vues, diagnostics) + impression PDF + catalogue VOTable (.vot).
     const [dlView] = await Promise.all([
       page.waitForEvent("download"),
       page.getByTestId("export-png-btn").click(),
     ]);
     expect(dlView.suggestedFilename()).toBe("universe_six_views.png");
 
+    const [dlViewSvg] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByTestId("export-svg-btn").click(),
+    ]);
+    expect(dlViewSvg.suggestedFilename()).toBe("universe_six_views.svg");
+
     const [dlDiag] = await Promise.all([
       page.waitForEvent("download"),
       page.getByTestId("diagnostics-export-png-btn").click(),
     ]);
     expect(dlDiag.suggestedFilename()).toBe("universe_diagnostic_correlation_xi.png");
+
+    const [dlDiagSvg] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByTestId("diagnostics-export-svg-btn").click(),
+    ]);
+    expect(dlDiagSvg.suggestedFilename()).toBe("universe_diagnostic_correlation_xi.svg");
+
+    const [dlVot] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByTestId("catalog-export-votable-btn").click(),
+    ]);
+    expect(dlVot.suggestedFilename()).toBe("universe_catalog_7236.vot");
+
+    await page.evaluate(() => {
+      (window as unknown as { __uvPrintCount?: number }).__uvPrintCount = 0;
+      window.print = () => {
+        (window as unknown as { __uvPrintCount?: number }).__uvPrintCount =
+          ((window as unknown as { __uvPrintCount?: number }).__uvPrintCount ?? 0) + 1;
+      };
+    });
+    await page.getByTestId("export-pdf-btn").click();
+    const printCalls = await page.evaluate(
+      () => (window as unknown as { __uvPrintCount?: number }).__uvPrintCount ?? 0,
+    );
+    expect(printCalls).toBe(1);
+    await expect(page.locator("#print-export-sheet > svg")).toHaveCount(1);
 
     expect(pageErrors).toEqual([]);
   });

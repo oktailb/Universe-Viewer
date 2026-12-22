@@ -23,6 +23,14 @@ import {
   hexToRgb01,
   type DisplayPalette,
 } from "./index.js";
+import {
+  MAX_VECTOR_POINTS_PER_VIEW,
+  SVG_HEADER_HEIGHT_PX,
+  escapeSvgText,
+  renderMetadataCartoucheSvg,
+  rgbBytesToHex,
+  type ExportMetadataHeader,
+} from "../svgExport.js";
 
 const SIX_VIEW_KEYS = [
   "ui.view.edge1",
@@ -661,6 +669,176 @@ export class SixViewsGridRenderer {
       }
     }
     return out.toDataURL("image/png");
+  }
+
+  exportSvg(meta: ExportMetadataHeader): string | null {
+    if (this.canvases.length < VIEW_COUNT) {
+      return null;
+    }
+    this.render();
+    const cellW = CANVAS_WIDTH_PX;
+    const cellH = CANVAS_HEIGHT_PX;
+    const pad = 16;
+    const capH = 22;
+    const totalW = pad * 4 + cellW * 3;
+    const totalH = SVG_HEADER_HEIGHT_PX + pad * 3 + (cellH + capH) * 2;
+    const pointsPerView = this.activePointCount();
+    const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
+    const useScalar = this.appearance.colorBy !== "solid";
+    const isolated =
+      this.isolateSelection && this.selectionMask !== null && this.selectionMask.length >= pointsPerView;
+    const mask = this.selectionMask;
+    const baseAlpha = Math.max(0.05, Math.min(1, this.appearance.opacity));
+    const rPt = Math.max(0.7, this.appearance.pointSizePx * 0.45).toFixed(2);
+    const isoFloatsPerView = this.isoVisible ? Math.floor(this.projIso.length / VIEW_COUNT) : 0;
+    const isoPointsPerView = Math.floor(isoFloatsPerView / STRIDE_XY);
+
+    const out: string[] = [
+      `<?xml version="1.0" encoding="UTF-8"?>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}">`,
+      `<rect x="0" y="0" width="${totalW}" height="${totalH}" fill="#0b101b"/>`,
+      renderMetadataCartoucheSvg(meta, totalW, pad),
+    ];
+
+    const missingHex = rgbBytesToHex(
+      MISSING_SCALAR_RGB[0],
+      MISSING_SCALAR_RGB[1],
+      MISSING_SCALAR_RGB[2],
+    );
+
+    for (let v = 0; v < VIEW_COUNT; v += 1) {
+      const col = v % 3;
+      const row = Math.floor(v / 3);
+      const tx = pad + col * (cellW + pad);
+      const ty = SVG_HEADER_HEIGHT_PX + pad + row * (cellH + capH + pad);
+      const c = this.canvases[v];
+      const tfRaw = this.viewTransforms[v];
+      const sxRatio = c && c.width > 0 ? cellW / c.width : 1;
+      const syRatio = c && c.height > 0 ? cellH / c.height : 1;
+
+      out.push(
+        `<text x="${tx + 4}" y="${ty + 15}" font-family="system-ui,sans-serif" font-size="12" font-weight="600" fill="#cbd5e1">${escapeSvgText(t(SIX_VIEW_KEYS[v]))}</text>`,
+        `<svg x="${tx}" y="${ty + capH}" width="${cellW}" height="${cellH}" viewBox="0 0 ${cellW} ${cellH}">`,
+        `<rect x="0" y="0" width="${cellW}" height="${cellH}" fill="${this.palette.background}" stroke="#334155" stroke-width="1"/>`,
+      );
+
+      if (tfRaw) {
+        const cx = tfRaw.cx * sxRatio;
+        const cy = tfRaw.cy * syRatio;
+        const scX = tfRaw.scaleX * sxRatio;
+        const scY = tfRaw.scaleY * syRatio;
+        const yCenter = tfRaw.yCenter;
+        out.push(
+          `<line x1="0" y1="${cy.toFixed(1)}" x2="${cellW}" y2="${cy.toFixed(1)}" stroke="#93a1be" stroke-opacity="0.25" stroke-width="1"/>`,
+          `<line x1="${cx.toFixed(1)}" y1="0" x2="${cx.toFixed(1)}" y2="${cellH}" stroke="#93a1be" stroke-opacity="0.25" stroke-width="1"/>`,
+        );
+
+        if (this.isoVisible && isoPointsPerView > 0) {
+          const stepIso = Math.max(1, Math.ceil(isoPointsPerView / MAX_VECTOR_POINTS_PER_VIEW));
+          out.push(`<g fill="${ISOTROPIC_COLOR_HEX}" fill-opacity="${ISOTROPIC_POINT_ALPHA}">`);
+          for (let i = 0; i < isoPointsPerView; i += stepIso) {
+            const pIdx = v * isoFloatsPerView + i * STRIDE_XY;
+            const px = cx + this.projIso[pIdx] * scX;
+            const py = cy - (this.projIso[pIdx + 1] - yCenter) * scY;
+            if (px < -2 || px > cellW + 2 || py < -2 || py > cellH + 2) continue;
+            out.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${rPt}"/>`);
+          }
+          out.push(`</g>`);
+        }
+
+        const step = Math.max(1, Math.ceil(pointsPerView / MAX_VECTOR_POINTS_PER_VIEW));
+        const plotSlot = (
+          useB: boolean,
+          solidColor: string,
+          alpha: number,
+          scalars: Float32Array,
+          bounds: ScalarBounds,
+          filterSel: boolean,
+          rStr: string,
+        ): void => {
+          if (alpha <= MIN_VISIBLE_ALPHA || pointsPerView <= 0) return;
+          const scalarReady = !filterSel && useScalar && scalars.length >= pointsPerView;
+          out.push(`<g fill-opacity="${alpha.toFixed(2)}">`);
+          for (let i = 0; i < pointsPerView; i += step) {
+            if (filterSel && (!mask || mask[i] !== 1)) continue;
+            const [vx, vy] = this.readViewPoint(useB, v, i);
+            const px = cx + vx * scX;
+            const py = cy - (vy - yCenter) * scY;
+            if (px < -2 || px > cellW + 2 || py < -2 || py > cellH + 2) continue;
+            let fill = solidColor;
+            if (scalarReady) {
+              const tVal = normalizeScalarToT(scalars[i], bounds);
+              if (tVal === null) {
+                fill = missingHex;
+              } else {
+                const bin = Math.max(0, Math.min(255, Math.round(tVal * 255))) * 4;
+                fill = rgbBytesToHex(this.lutRgba[bin], this.lutRgba[bin + 1], this.lutRgba[bin + 2]);
+              }
+            }
+            out.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${rStr}" fill="${fill}"/>`);
+          }
+          out.push(`</g>`);
+        };
+
+        if (!isolated) {
+          plotSlot(false, this.palette.modelA, baseAlpha * alphaA, this.scalarsA, this.boundsA, false, rPt);
+          plotSlot(true, this.palette.modelB, baseAlpha * alphaB, this.scalarsB, this.boundsB, false, rPt);
+        } else {
+          plotSlot(false, this.palette.modelA, baseAlpha * alphaA, this.scalarsA, this.boundsA, true, rPt);
+          plotSlot(true, this.palette.modelB, baseAlpha * alphaB, this.scalarsB, this.boundsB, true, rPt);
+        }
+        if (!isolated && mask) {
+          const hiR = (Number(rPt) + 0.5).toFixed(2);
+          if (alphaA > MIN_VISIBLE_ALPHA) {
+            plotSlot(false, this.palette.hypercube, SELECTION_POINT_ALPHA, this.scalarsA, this.boundsA, true, hiR);
+          }
+          if (alphaB > MIN_VISIBLE_ALPHA) {
+            plotSlot(true, this.palette.hypercube, SELECTION_POINT_ALPHA, this.scalarsB, this.boundsB, true, hiR);
+          }
+        }
+
+        if (this.earthVisible) {
+          const [ax, ay] = VIEW_AXIS_INDICES[v];
+          const earth = alphaB > alphaA ? this.earthProjB : this.earthProjA;
+          const ex = cx + earth[ax] * scX;
+          const ey = cy - (earth[ay] - yCenter) * scY;
+          out.push(
+            `<g stroke="${EARTH_MARKER_COLOR}" stroke-width="1.3" fill="none">`,
+            `<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="4"/>`,
+            `<line x1="${(ex - 7).toFixed(1)}" y1="${ey.toFixed(1)}" x2="${(ex + 7).toFixed(1)}" y2="${ey.toFixed(1)}"/>`,
+            `<line x1="${ex.toFixed(1)}" y1="${(ey - 7).toFixed(1)}" x2="${ex.toFixed(1)}" y2="${(ey + 7).toFixed(1)}"/>`,
+            `</g>`,
+          );
+        }
+
+        const [idxA, idxB] = this.rulerIndices;
+        if ((idxA !== null || idxB !== null) && pointsPerView > 0) {
+          const projRuler = (idx: number | null): [number, number] | null => {
+            if (idx === null || idx < 0 || idx >= pointsPerView) return null;
+            const [vx, vy] = this.readViewPoint(alphaB > alphaA, v, idx);
+            return [cx + vx * scX, cy - (vy - yCenter) * scY];
+          };
+          const rp1 = projRuler(idxA);
+          const rp2 = projRuler(idxB);
+          if (rp1 && rp2) {
+            out.push(
+              `<line x1="${rp1[0].toFixed(1)}" y1="${rp1[1].toFixed(1)}" x2="${rp2[0].toFixed(1)}" y2="${rp2[1].toFixed(1)}" stroke="${RULER_COLOR}" stroke-width="1.5" stroke-dasharray="4 3"/>`,
+            );
+          }
+          for (const rp of [rp1, rp2]) {
+            if (rp) {
+              out.push(
+                `<circle cx="${rp[0].toFixed(1)}" cy="${rp[1].toFixed(1)}" r="5" fill="none" stroke="${RULER_COLOR}" stroke-width="1.5"/>`,
+              );
+            }
+          }
+        }
+      }
+      out.push(`</svg>`);
+    }
+
+    out.push(`</svg>`);
+    return out.join("\n");
   }
 
   private syncCursor(): void {

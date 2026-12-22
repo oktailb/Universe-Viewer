@@ -49,7 +49,7 @@
     "unit.rad": "rad",
     "error.model.unknown_parameter": "Unknown parameter: {name}",
     "error.model.out_of_range": "Parameter out of range: {name} = {value}",
-    "error.model.invalid_domain": "Unphysical model or bounce universe on the requested domain",
+    "error.model.invalid_domain": "Model outside physical domain on this redshift range (e.g. E² ≤ 0 or 1 + 2 q₀ z ≤ 0).",
     "error.model.missing_curvature_radius": "Curvature radius unavailable for a flat geometry",
     "error.numerical.non_finite": "Non-finite numerical value encountered",
     "error.numerical.max_depth_reached": "Maximum quadrature depth reached",

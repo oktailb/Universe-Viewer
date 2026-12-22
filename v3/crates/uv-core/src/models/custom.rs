@@ -79,7 +79,12 @@ const VAR_MAG: &str = "mag";
 const VAR_SPEED_OF_LIGHT: &str = "c";
 
 fn map_sandbox_error(err: SandboxError) -> ModelError {
-    ModelError::numerical_with(err.i18n_key(), err.i18n_params())
+    match err {
+        // Non-finite values (e.g. sqrt of negative discriminant when 1 + 2*q0*z <= 0)
+        // represent leaving the model's physical domain rather than a generic detail code.
+        SandboxError::Eval(ref detail) if detail == "non_finite" => ModelError::InvalidDomain,
+        other => ModelError::numerical_with(other.i18n_key(), other.i18n_params()),
+    }
 }
 
 fn parse_signature(name: &str) -> Result<MetricSignature, ModelError> {

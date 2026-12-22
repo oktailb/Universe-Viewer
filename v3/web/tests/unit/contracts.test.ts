@@ -479,5 +479,8 @@ describe("Frontend contracts", () => {
     }
 
     expect(() => parseMathAst("(1 + z)^")).toThrow();
+
+    expect(formatErrorMessage({ key: "error.sandbox.eval", params: { detail: "div0" } })).not.toContain("{detail}");
+    expect(formatErrorMessage({ key: "error.sandbox.eval", params: { detail: "div0" } })).toContain("div0");
   });
 });

@@ -1312,7 +1312,10 @@ fn extended_builtin_presets_match_analytical_identities_and_export_templates() {
     let expected_dl = (constants.speed_of_light_km_s / h0_janus)
         * (z_ok + (1.0 - q0) * z_ok * z_ok / (1.0 + q0 * z_ok + (1.0 + 2.0 * q0 * z_ok).sqrt()));
     assert_rel_close(d_l_janus, expected_dl, ANALYTICAL_REL_TOL, "Janus d_L(z)");
-    assert!(janus.comoving_distance_at(6.5).is_err());
+    assert_eq!(
+        janus.comoving_distance_at(6.5).unwrap_err().i18n_key(),
+        "error.model.invalid_domain"
+    );
 
     // 7. Template roundtrip on default registry preserves distances (including FLRW & TiredLight).
     let reg = uv_core::model::ModelRegistry::with_default_models();

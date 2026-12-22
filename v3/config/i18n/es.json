@@ -49,7 +49,7 @@
     "unit.rad": "rad",
     "error.model.unknown_parameter": "Parámetro desconocido: {name}",
     "error.model.out_of_range": "Parámetro fuera de dominio: {name} = {value}",
-    "error.model.invalid_domain": "Modelo no físico o universo con rebote en el dominio solicitado",
+    "error.model.invalid_domain": "Modelo fuera del dominio físico en este rango de corrimiento al rojo (p. ej. E² ≤ 0 o 1 + 2 q₀ z ≤ 0).",
     "error.model.missing_curvature_radius": "Radio de curvatura no disponible para una geometría plana",
     "error.numerical.non_finite": "Valor numérico no finito encontrado",
     "error.numerical.max_depth_reached": "Profundidad máxima de cuadratura alcanzada",

@@ -234,6 +234,38 @@ fn catalog_error_to_js(err: CatalogError) -> JsValue {
     serialize_wasm_error(&WasmI18nErrorDto { key, params })
 }
 
+fn model_error_to_js(err: &ModelError) -> JsValue {
+    let key = err.i18n_key();
+    let params_vec = err.i18n_params();
+    if params_vec.is_empty() {
+        return JsValue::from_str(key);
+    }
+    let params: BTreeMap<&'static str, String> = params_vec.into_iter().collect();
+    serialize_wasm_error(&WasmI18nErrorDto { key, params })
+}
+
+#[derive(Debug)]
+enum SessionError {
+    Key(&'static str),
+    Model(ModelError),
+}
+
+impl SessionError {
+    fn i18n_key(&self) -> &'static str {
+        match self {
+            Self::Key(k) => k,
+            Self::Model(m) => m.i18n_key(),
+        }
+    }
+
+    fn to_js(&self) -> JsValue {
+        match self {
+            Self::Key(k) => JsValue::from_str(k),
+            Self::Model(m) => model_error_to_js(m),
+        }
+    }
+}
+
 fn key_error_to_js(key: &'static str, format: &str) -> JsValue {
     if key == ERR_UNKNOWN_FORMAT {
         let mut params = BTreeMap::new();
@@ -565,19 +597,19 @@ impl UniverseSession {
     ///
     /// When `slot` is `"B"` and the payload uses the default `"sandbox_custom"` ID, it is stored
     /// under `"sandbox_custom_b"` so slots A and B can hold independent Sandbox models.
-    pub fn set_sandbox_config_json_key(
+    fn set_sandbox_config_json_err(
         &mut self,
         slot: &str,
         config_json: &str,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), SessionError> {
         if slot != SLOT_A && slot != SLOT_B {
-            return Err(ERR_INVALID_SLOT);
+            return Err(SessionError::Key(ERR_INVALID_SLOT));
         }
-        let mut config = CustomModelConfig::from_json(config_json).map_err(|err| err.i18n_key())?;
+        let mut config = CustomModelConfig::from_json(config_json).map_err(SessionError::Model)?;
         if slot == SLOT_B && config.id == SANDBOX_MODEL_ID {
             config.id = SANDBOX_SLOT_B_ID.to_string();
         }
-        let model = CustomEquationModel::from_config(config).map_err(|err| err.i18n_key())?;
+        let model = CustomEquationModel::from_config(config).map_err(SessionError::Model)?;
         let exported = model.to_config();
         let model_id = model.id().to_string();
         self.registry.register(Box::new(model));
@@ -591,10 +623,19 @@ impl UniverseSession {
                 self.last_sandbox_config_b = Some(exported);
                 self.slot_b_id = model_id;
             }
-            _ => return Err(ERR_INVALID_SLOT),
+            _ => return Err(SessionError::Key(ERR_INVALID_SLOT)),
         }
         self.invalidate_slot_cache(slot);
         Ok(())
+    }
+
+    pub fn set_sandbox_config_json_key(
+        &mut self,
+        slot: &str,
+        config_json: &str,
+    ) -> Result<(), &'static str> {
+        self.set_sandbox_config_json_err(slot, config_json)
+            .map_err(|err| err.i18n_key())
     }
 
     /// Exports the latest Sandbox model configuration as JSON with live tuned parameter values.
@@ -660,6 +701,27 @@ impl UniverseSession {
         })
     }
 
+    fn set_model_parameter_err(
+        &mut self,
+        slot: &str,
+        param_id: &str,
+        value: f64,
+    ) -> Result<(), SessionError> {
+        let id = self
+            .slot_model_id(slot)
+            .map_err(SessionError::Key)?
+            .to_string();
+        let model = self
+            .registry
+            .get_mut(&id)
+            .ok_or(SessionError::Key(ERR_UNKNOWN_MODEL))?;
+        model
+            .set_parameter(param_id, value)
+            .map_err(SessionError::Model)?;
+        self.invalidate_model_caches(&id);
+        Ok(())
+    }
+
     /// Updates a parameter on the model bound to `slot` (native-testable core).
     pub fn set_model_parameter_key(
         &mut self,
@@ -667,13 +729,8 @@ impl UniverseSession {
         param_id: &str,
         value: f64,
     ) -> Result<(), &'static str> {
-        let id = self.slot_model_id(slot)?.to_string();
-        let model = self.registry.get_mut(&id).ok_or(ERR_UNKNOWN_MODEL)?;
-        model
-            .set_parameter(param_id, value)
-            .map_err(|err| err.i18n_key())?;
-        self.invalidate_model_caches(&id);
-        Ok(())
+        self.set_model_parameter_err(slot, param_id, value)
+            .map_err(|err| err.i18n_key())
     }
 
     fn store_catalog(&mut self, catalog: Catalog) -> usize {
@@ -1689,8 +1746,8 @@ impl UniverseSession {
         param_id: &str,
         value: f64,
     ) -> Result<(), JsValue> {
-        self.set_model_parameter_key(slot, param_id, value)
-            .map_err(JsValue::from_str)
+        self.set_model_parameter_err(slot, param_id, value)
+            .map_err(|err| err.to_js())
     }
 
     /// Loads a raw catalog (`"ascii_legacy"`, `"csv"`, `"tsv"`, `"json"`, `"html"`, or `"votable_xml"`)
@@ -1743,8 +1800,8 @@ impl UniverseSession {
         slot: &str,
         config_json: &str,
     ) -> Result<(), JsValue> {
-        self.set_sandbox_config_json_key(slot, config_json)
-            .map_err(JsValue::from_str)
+        self.set_sandbox_config_json_err(slot, config_json)
+            .map_err(|err| err.to_js())
     }
 
     /// Exports the latest Sandbox configuration JSON (including live parameter values).

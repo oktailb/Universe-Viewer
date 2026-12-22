@@ -146,3 +146,17 @@ export function onLocaleChange(listener: () => void): () => void {
     listeners.delete(listener);
   };
 }
+
+/** Resolves a thrown WASM error (bare i18n key, `{ key, params }` DTO, or `Error`) into text. */
+export function formatErrorMessage(err: unknown): string {
+  if (typeof err === "object" && err !== null && "key" in err) {
+    const dto = err as { key: unknown; params?: Record<string, string | number> };
+    if (typeof dto.key === "string") {
+      return t(dto.key, dto.params);
+    }
+  }
+  if (err instanceof Error) {
+    return t(err.message);
+  }
+  return t(String(err));
+}

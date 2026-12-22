@@ -49,7 +49,7 @@
     "unit.rad": "rad",
     "error.model.unknown_parameter": "Unbekannter Parameter: {name}",
     "error.model.out_of_range": "Parameter außerhalb des gültigen Bereichs: {name} = {value}",
-    "error.model.invalid_domain": "Unphysikalisches Modell oder Bounce-Universum im gewählten Bereich",
+    "error.model.invalid_domain": "Modell außerhalb des physikalischen Definitionsbereichs (z. B. E² ≤ 0 oder 1 + 2 q₀ z ≤ 0).",
     "error.model.missing_curvature_radius": "Krümmungsradius für eine flache Geometrie nicht verfügbar",
     "error.numerical.non_finite": "Nicht-endlicher numerischer Wert aufgetreten",
     "error.numerical.max_depth_reached": "Maximale Quadraturtiefe erreicht",

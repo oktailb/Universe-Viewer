@@ -8,7 +8,7 @@
  *   optional 4D embedding `(x, y, z, t)`, custom parameters table, and advanced JSON import/export
  */
 
-import { t } from "../i18n.js";
+import { formatErrorMessage, t } from "../i18n.js";
 import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
 import type { ModelOptionDto, ModelSlot } from "./index.js";
 import {
@@ -836,7 +836,7 @@ export function mountSandboxWindow(
       errorEl.hidden = true;
       errorEl.textContent = "";
     } catch (err) {
-      errorEl.textContent = t(String(err));
+      errorEl.textContent = formatErrorMessage(err);
       errorEl.hidden = false;
     }
   };

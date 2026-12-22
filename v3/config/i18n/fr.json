@@ -49,7 +49,7 @@
     "unit.rad": "rad",
     "error.model.unknown_parameter": "Paramètre inconnu : {name}",
     "error.model.out_of_range": "Paramètre hors domaine : {name} = {value}",
-    "error.model.invalid_domain": "Modèle non physique ou univers à rebond sur le domaine demandé",
+    "error.model.invalid_domain": "Modèle hors domaine physique sur cet intervalle de redshift (ex. E² ≤ 0 ou 1 + 2 q₀ z ≤ 0).",
     "error.model.missing_curvature_radius": "Rayon de courbure indisponible pour une géométrie plate",
     "error.numerical.non_finite": "Valeur numérique non finie rencontrée",
     "error.numerical.max_depth_reached": "Profondeur maximale de quadrature atteinte",

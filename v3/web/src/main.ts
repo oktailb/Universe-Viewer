@@ -10,6 +10,7 @@ import "./style.css";
 import {
   SUPPORTED_LOCALES,
   activeLocale,
+  formatErrorMessage,
   isLocaleCode,
   onLocaleChange,
   setLocale,
@@ -278,19 +279,7 @@ export function inferCatalogFormat(filename: string): string {
   return FORMAT_ASCII;
 }
 
-/** Resolves a thrown WASM error (bare i18n key, `{ key, params }` DTO, or `Error`) into text. */
-export function formatErrorMessage(err: unknown): string {
-  if (typeof err === "object" && err !== null && "key" in err) {
-    const dto = err as { key: unknown; params?: Record<string, string | number> };
-    if (typeof dto.key === "string") {
-      return t(dto.key, dto.params);
-    }
-  }
-  if (err instanceof Error) {
-    return t(err.message);
-  }
-  return t(String(err));
-}
+export { formatErrorMessage };
 
 async function decompressGzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream !== "function") {
@@ -842,7 +831,7 @@ export async function bootstrap(): Promise<void> {
       statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
     } catch (err) {
       statusEl.dataset.state = "error";
-      statusEl.textContent = t(String(err));
+      statusEl.textContent = formatErrorMessage(err);
     }
   };
 
@@ -1106,7 +1095,7 @@ export async function bootstrap(): Promise<void> {
       } catch (err) {
         syncSlotValues(slot);
         statusEl.dataset.state = "error";
-        statusEl.textContent = t(String(err));
+        statusEl.textContent = formatErrorMessage(err);
       }
     },
     onMorphChange: (alpha: number) => {

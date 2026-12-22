@@ -27,8 +27,8 @@ Liste des points d'attention identifiés lors de l'audit du projet, à traiter a
 - [x] **Durcir les parseurs de catalogues** (`v3/crates/uv-core/src/catalog.rs`)
   - `parse_csv` : prise en charge RFC 4180 des champs entre guillemets, échappement `""` et BOM UTF-8.
   - `parse_votable_xml` : balises insensibles à la casse avec attributs (y compris `>` dans les attributs), guillemets simples `'...'` et cellules auto-fermantes `<TD/>`.
-- [ ] **Étendre la campagne `cargo-mutants` aux modules restants**
-  - Auditer `catalog.rs` et `config.rs` (mentionné dans `ROADMAP.md` ; `cargo-mutants` non installé localement).
+- [x] **Étendre la campagne `cargo-mutants` aux modules restants** (`v3/crates/uv-core/tests/config_i18n.rs`, `v3/crates/uv-core/tests/catalog.rs`)
+  - `cargo-mutants v27.1.0` installé localement et exécuté sur `config.rs` (**74/74 mutants viables tués — 100 %**, 8 non viables) puis sur `catalog.rs` (**561 tués + 21 timeouts / 642 viables — 90,7 % avec timeouts**, 60 survivants équivalents/bornes défensives, 15 non viables).
 
 ---
 

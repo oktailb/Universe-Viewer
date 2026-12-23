@@ -50,5 +50,5 @@ Ce document détaille uniquement le travail d'ingénierie à réaliser par ordre
   - [x] Ajouter `export_catalog_json(mask)` exportant métadonnées du modèle actif + tableau d'objets sélectionnés (`id, ra_deg, dec_deg, redshift, magnitude`).
 - [x] **Web Worker haute volumétrie ($> 10^6$ objets)** :
   - `UniverseSession` exécuté dans un ES Module Worker dédié (`wasmWorker.ts` / `wasmClient.ts`) avec transfert zero-copy `Transferable` des `Float32Array` et `Uint8Array`, pré-allocation/déduplication sans clones `uv-core`/`uv-wasm`, et libération des tampons B hors mode comparatif.
-- [ ] **Hygiène continue** :
-  - Exécuter `cargo mutants -p uv-core` sur chaque nouveau module (`diagnostics.rs`, `geometry.rs`) avant validation finale et tenir `fr/en/es/de.json` synchronisés via `config_i18n.rs`.
+- [x] **Hygiène continue** :
+  - `cargo mutants -p uv-core` exécuté sur les nouveaux modules (`catalog.rs`, `geometry.rs`, `diagnostics.rs`) avec durcissement ciblé des tests unitaires, et parité `fr/en/es/de.json` vérifiée par `config_i18n.rs`.

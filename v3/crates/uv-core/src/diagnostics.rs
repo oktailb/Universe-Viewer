@@ -1967,7 +1967,7 @@ pub fn compute_correlation_xi(
 }
 
 /// Decomposes pair separation `(a, b)` into `(r_perp, r_parallel)` along the midpoint line of sight.
-fn pair_perp_para(
+pub fn pair_perp_para(
     a: Vec4,
     b: Vec4,
     sig: MetricSignature,

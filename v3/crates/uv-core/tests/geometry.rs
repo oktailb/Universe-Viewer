@@ -223,9 +223,9 @@ fn flat_torus_topology_folds_points_computes_minimal_geodesics_and_replicas() {
     );
 
     let p = Vec4 {
-        x: 620.0,
+        x: 2620.0,
         y: -450.0,
-        z: 300.0,
+        z: -1500.0,
         t: 0.0,
     };
     let wrapped = torus.fold_point(p, MetricSignature::Flat3D, None).unwrap();
@@ -233,33 +233,68 @@ fn flat_torus_topology_folds_points_computes_minimal_geodesics_and_replicas() {
     assert!((wrapped.y - 350.0).abs() < GEOMETRY_EPS);
     assert!((wrapped.z - (-300.0)).abs() < GEOMETRY_EPS);
 
-    // Points near opposite periodic faces (-490 vs +490 on Lx=1000) are only 20 Mpc apart on T^3.
+    // Points near opposite periodic faces across asymmetric axes (Lx=1000, Ly=800, Lz=600) wrap in all 3 dimensions.
     let a = Vec4 {
         x: -490.0,
-        y: 0.0,
-        z: 0.0,
+        y: -385.0,
+        z: -280.0,
         t: 0.0,
     };
     let b = Vec4 {
         x: 490.0,
-        y: 0.0,
-        z: 0.0,
+        y: 385.0,
+        z: 280.0,
         t: 0.0,
     };
     let d_torus = torus
         .minimal_geodesic_distance(a, b, MetricSignature::Flat3D, None)
         .unwrap();
-    assert!((d_torus - 20.0).abs() < GEOMETRY_EPS);
+    let expected_diag = (20.0_f64 * 20.0 + 30.0 * 30.0 + 40.0 * 40.0).sqrt();
+    assert!((d_torus - expected_diag).abs() < GEOMETRY_EPS);
 
+    // Adjacent replicas preserve shifted box lattice coordinates and respect stride.
     let reps = torus
         .adjacent_replicas(&[wrapped], MetricSignature::Flat3D, None, 1)
         .unwrap();
     assert_eq!(reps.len(), 26);
+    assert!(
+        reps.iter()
+            .any(|q| (q.x - (wrapped.x + 1000.0)).abs() < GEOMETRY_EPS
+                && (q.y - (wrapped.y + 800.0)).abs() < GEOMETRY_EPS
+                && (q.z - (wrapped.z + 600.0)).abs() < GEOMETRY_EPS)
+    );
+    assert!(
+        reps.iter()
+            .any(|q| (q.x - (wrapped.x - 1000.0)).abs() < GEOMETRY_EPS
+                && (q.y - (wrapped.y - 800.0)).abs() < GEOMETRY_EPS
+                && (q.z - (wrapped.z - 600.0)).abs() < GEOMETRY_EPS)
+    );
+    assert!(
+        reps.iter()
+            .all(|q| ((q.x - wrapped.x).abs() - 1000.0).abs() < GEOMETRY_EPS
+                || (q.x - wrapped.x).abs() < GEOMETRY_EPS)
+    );
+    assert!(
+        reps.iter()
+            .all(|q| ((q.z - wrapped.z).abs() - 600.0).abs() < GEOMETRY_EPS
+                || (q.z - wrapped.z).abs() < GEOMETRY_EPS)
+    );
+    let strided_reps = torus
+        .adjacent_replicas(&[wrapped, a, b], MetricSignature::Flat3D, None, 2)
+        .unwrap();
+    assert_eq!(strided_reps.len(), 52);
 
     let wireframe = torus
         .wireframe_segments(MetricSignature::Flat3D, None)
         .unwrap();
     assert_eq!(wireframe.len(), 12);
+    for (p0, p1) in &wireframe {
+        assert!((p0.x.abs() - 500.0).abs() < GEOMETRY_EPS);
+        assert!((p0.y.abs() - 400.0).abs() < GEOMETRY_EPS);
+        assert!((p0.z.abs() - 300.0).abs() < GEOMETRY_EPS);
+        let len = ((p1.x - p0.x).powi(2) + (p1.y - p0.y).powi(2) + (p1.z - p0.z).powi(2)).sqrt();
+        assert!((600.0 - GEOMETRY_EPS..=1000.0 + GEOMETRY_EPS).contains(&len));
+    }
 }
 
 #[test]
@@ -267,10 +302,48 @@ fn poincare_dodecahedron_i_star_group_and_dirichlet_domain_are_exact() {
     let group = binary_icosahedral_group();
     assert_eq!(group.len(), 120);
 
-    for &q in &group {
+    // Pairwise distinct unit quaternions and exact class spectrum for w = cos(theta/2).
+    let phi = 0.5 * (1.0 + 5.0_f64.sqrt());
+    let mut w_one_or_neg = 0usize;
+    let mut w_zero = 0usize;
+    let mut w_half = 0usize;
+    let mut w_phi_half = 0usize;
+    let mut w_inv_2phi = 0usize;
+    for (i, &q) in group.iter().enumerate() {
         let norm2 = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
         assert!((norm2 - 1.0).abs() < 1e-12);
+        for &other in &group[(i + 1)..] {
+            let d = (q.w - other.w).abs()
+                + (q.x - other.x).abs()
+                + (q.y - other.y).abs()
+                + (q.z - other.z).abs();
+            assert!(d > 0.1, "duplicate quaternion in I* group");
+        }
+        let aw = q.w.abs();
+        if (aw - 1.0).abs() < 1e-9 {
+            w_one_or_neg += 1;
+        } else if aw < 1e-9 {
+            w_zero += 1;
+        } else if (aw - 0.5).abs() < 1e-9 {
+            w_half += 1;
+        } else if (aw - 0.5 * phi).abs() < 1e-9 {
+            w_phi_half += 1;
+        } else if (aw - 0.5 / phi).abs() < 1e-9 {
+            w_inv_2phi += 1;
+        }
     }
+    assert_eq!(w_one_or_neg, 2);
+    assert_eq!(w_zero, 30);
+    assert_eq!(w_half, 40);
+    assert_eq!(w_phi_half, 24);
+    assert_eq!(w_inv_2phi, 24);
+    // Even A4 chirality: canonical generator (phi/2, 1/2, 1/(2*phi), 0) belongs to I*.
+    assert!(group.iter().any(|q| {
+        (q.w - 0.5 * phi).abs() < 1e-12
+            && (q.x - 0.5).abs() < 1e-12
+            && (q.y - 0.5 / phi).abs() < 1e-12
+            && q.z.abs() < 1e-12
+    }));
 
     // Group closure: every product g1 * g2 matches an element in the 120-element set.
     for &g1 in &group {
@@ -292,6 +365,7 @@ fn poincare_dodecahedron_i_star_group_and_dirichlet_domain_are_exact() {
 
     let neighbors = poincare_adjacent_holonomies();
     assert_eq!(neighbors.len(), 12);
+    assert!(neighbors.iter().all(|g| (g.w - 0.5 * phi).abs() < 1e-12));
 
     let r0 = 5000.0_f64;
     let topo = CompactTopologyConfig::PoincareDodecahedron;
@@ -301,12 +375,29 @@ fn poincare_dodecahedron_i_star_group_and_dirichlet_domain_are_exact() {
     );
 
     // Shift an interior point via a face-pairing holonomy and verify folding brings it back into the cell.
+    let north_pole = Vec4 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        t: r0,
+    };
     let origin_near = Vec4 {
         x: 300.0,
         y: -150.0,
         z: 200.0,
         t: (r0 * r0 - 300.0 * 300.0 - 150.0 * 150.0 - 200.0 * 200.0).sqrt(),
     };
+    let d_pole = topo
+        .minimal_geodesic_distance(
+            north_pole,
+            origin_near,
+            MetricSignature::Euclidean4D,
+            Some(r0),
+        )
+        .unwrap();
+    let expected_pole_arc = r0 * (origin_near.t / r0).acos();
+    assert!((d_pole - expected_pole_arc).abs() < 1e-7);
+
     let shifted = topo
         .adjacent_replicas(&[origin_near], MetricSignature::Euclidean4D, Some(r0), 1)
         .unwrap();
@@ -315,7 +406,10 @@ fn poincare_dodecahedron_i_star_group_and_dirichlet_domain_are_exact() {
     let refolded = topo
         .fold_point(shifted[0], MetricSignature::Euclidean4D, Some(r0))
         .unwrap();
-    assert!(refolded.t >= shifted[0].t);
+    assert!((refolded.t - origin_near.t).abs() < 1e-8);
+    assert!((refolded.x - origin_near.x).abs() < 1e-8);
+    assert!((refolded.y - origin_near.y).abs() < 1e-8);
+    assert!((refolded.z - origin_near.z).abs() < 1e-8);
     let d_zero = topo
         .minimal_geodesic_distance(
             origin_near,
@@ -331,6 +425,68 @@ fn poincare_dodecahedron_i_star_group_and_dirichlet_domain_are_exact() {
         .wireframe_segments(MetricSignature::Euclidean4D, Some(r0))
         .unwrap();
     assert_eq!(wire.len(), 120);
+    for (edge_idx, edge_chunk) in wire.chunks_exact(4).enumerate() {
+        let mut chord_arcs = [0.0; 4];
+        for (k, &(pa, pb)) in edge_chunk.iter().enumerate() {
+            let n_a = (pa.x * pa.x + pa.y * pa.y + pa.z * pa.z + pa.t * pa.t).sqrt();
+            let n_b = (pb.x * pb.x + pb.y * pb.y + pb.z * pb.z + pb.t * pb.t).sqrt();
+            assert!(
+                (n_a - r0).abs() < 1e-7,
+                "segment {edge_idx}:{k} start not on S^3"
+            );
+            assert!(
+                (n_b - r0).abs() < 1e-7,
+                "segment {edge_idx}:{k} end not on S^3"
+            );
+            let dot = (pa.x * pb.x + pa.y * pb.y + pa.z * pb.z + pa.t * pb.t) / (r0 * r0);
+            chord_arcs[k] = dot.clamp(-1.0, 1.0).acos();
+        }
+        // SLERP subdivides every spherical dodecahedron edge into 4 strictly equal geodesic arcs.
+        for c in &chord_arcs[1..] {
+            assert!((c - chord_arcs[0]).abs() < 1e-9);
+        }
+        let cos_in = (1.0 + phi) / (3.0 * (1.0 + phi * phi)).sqrt();
+        let chi_v = ((std::f64::consts::PI / 10.0).tan() / cos_in).atan();
+        let (sv, cv) = chi_v.sin_cos();
+        let expected_chord = (cv * cv + sv * sv * (5.0_f64.sqrt() / 3.0)).acos() / 4.0;
+        assert!((chord_arcs[0] - expected_chord).abs() < 1e-11);
+    }
+
+    // Collect distinct outer endpoints (vertices) and confirm all 20 regular dodecahedron corners exist.
+    let mut distinct_verts: Vec<Vec4> = Vec::new();
+    for seg in wire.chunks_exact(4) {
+        for cand in [seg[0].0, seg[3].1] {
+            if !distinct_verts
+                .iter()
+                .any(|v| (v.x - cand.x).abs() + (v.y - cand.y).abs() + (v.z - cand.z).abs() < 1.0)
+            {
+                distinct_verts.push(cand);
+            }
+        }
+    }
+    assert_eq!(distinct_verts.len(), 20);
+    // Dodecahedron vertices come in both cubic (±1,±1,±1) and golden-ratio (0, ±φ, ±1/φ) families.
+    assert!(
+        distinct_verts
+            .iter()
+            .any(|v| v.x.abs() < 1e-6 && v.y.abs() > v.z.abs() * 2.0)
+    );
+    assert!(
+        distinct_verts
+            .iter()
+            .any(|v| v.y.abs() < 1e-6 && v.z.abs() > v.x.abs() * 2.0)
+    );
+    assert!(
+        distinct_verts
+            .iter()
+            .any(|v| v.z.abs() < 1e-6 && v.x.abs() > v.y.abs() * 2.0)
+    );
+    assert!(
+        distinct_verts
+            .iter()
+            .any(|v| (v.x.abs() - v.y.abs()).abs() < 1e-6 && (v.y.abs() - v.z.abs()).abs() < 1e-6)
+    );
+
     let v0 = wire[0].0;
     let d_origin = v0.t / r0;
     let eq_neighbors = neighbors

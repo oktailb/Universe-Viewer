@@ -917,20 +917,6 @@ impl CompactTopologyConfig {
                         let omega = a.dot4(b).clamp(-1.0, 1.0).acos();
                         let sin_omega = omega.sin();
                         let slerp = |t_frac: f64| -> Vec4 {
-                            if sin_omega < 1e-12 {
-                                let w = a.w + (b.w - a.w) * t_frac;
-                                let x = a.x + (b.x - a.x) * t_frac;
-                                let y = a.y + (b.y - a.y) * t_frac;
-                                let z = a.z + (b.z - a.z) * t_frac;
-                                let n = (w * w + x * x + y * y + z * z).sqrt();
-                                return UnitQuaternion {
-                                    w: w / n,
-                                    x: x / n,
-                                    y: y / n,
-                                    z: z / n,
-                                }
-                                .to_vec4(r0);
-                            }
                             let c0 = ((1.0 - t_frac) * omega).sin() / sin_omega;
                             let c1 = (t_frac * omega).sin() / sin_omega;
                             UnitQuaternion {

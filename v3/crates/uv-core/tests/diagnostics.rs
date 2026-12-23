@@ -482,6 +482,7 @@ fn correlation_xi_distinguishes_clustered_group_from_isotropic_cone() {
 
     let single =
         compute_correlation_xi(&flrw, None, &iso_refs[..1], 6, None, None, &numerics).unwrap();
+    assert_eq!(single.total_count, 1);
     assert!(single.bins.is_empty());
     assert_eq!(
         compute_correlation_xi(&flrw, None, &iso_refs, 1, None, None, &numerics)
@@ -634,6 +635,261 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
             .i18n_key(),
         "error.diagnostics.invalid_samples"
     );
+    assert_eq!(
+        compute_correlation_2d(&flrw, None, &refs, 6, 1, None, None, &numerics)
+            .unwrap_err()
+            .i18n_key(),
+        "error.diagnostics.invalid_samples"
+    );
+    assert_eq!(
+        compute_correlation_2d(&flrw, None, &refs, 6, 6, Some(0.0), None, &numerics)
+            .unwrap_err()
+            .i18n_key(),
+        "error.model.out_of_range"
+    );
+    let single_2d =
+        compute_correlation_2d(&flrw, None, &refs[..1], 4, 5, None, None, &numerics).unwrap();
+    assert_eq!(single_2d.total_count, 1);
+    assert!(single_2d.cells.is_empty());
+
+    // Asymmetric 2D grid + antipodal midpoint fallback + curved S^3 / H^3 geodesic scaling.
+    let mut asym = objs[..12].to_vec();
+    asym.push(CatalogObject {
+        id: None,
+        ra_rad: 0.5 + std::f64::consts::PI,
+        dec_rad: -0.2,
+        redshift: 0.90,
+        magnitude: None,
+    });
+    let asym_refs: Vec<&CatalogObject> = asym.iter().collect();
+    let mut closed = FlrwModel::new_planck18();
+    closed.set_parameter("Ok0", -0.35).unwrap();
+    let rect = compute_correlation_2d(
+        &closed,
+        Some(&flrw),
+        &asym_refs,
+        4,
+        7,
+        None,
+        Some(5),
+        &numerics,
+    )
+    .unwrap();
+    assert_eq!(rect.bins_perp, 4);
+    assert_eq!(rect.bins_para, 7);
+    assert_eq!(rect.cells.len(), 28);
+    assert_eq!(rect.total_count, asym_refs.len());
+    assert!(rect.r_perp_max_mpc > 0.0 && rect.r_para_max_mpc > 0.0);
+    assert!(
+        rect.cells
+            .iter()
+            .any(|c| c.dd_count > 0 && c.dr_count > 0 && c.rr_count > 0)
+    );
+    assert_eq!(rect.cells[4].rp_bin, 0);
+    assert_eq!(rect.cells[4].pi_bin, 1);
+
+    // Exact Landy-Szalay 2D verification & (r_perp, r_para) cutoff checks on a 5-object sample.
+    let cluster5 = [
+        CatalogObject {
+            id: None,
+            ra_rad: 0.2,
+            dec_rad: 0.1,
+            redshift: 0.50,
+            magnitude: None,
+        },
+        CatalogObject {
+            id: None,
+            ra_rad: 0.205,
+            dec_rad: 0.1,
+            redshift: 0.515,
+            magnitude: None,
+        },
+        CatalogObject {
+            id: None,
+            ra_rad: 0.21,
+            dec_rad: 0.105,
+            redshift: 0.53,
+            magnitude: None,
+        },
+        // Off-axis pair landing strictly in (rp_bin = 1, pi_bin = 2) on (3 x 5) grid with r_max=300.
+        CatalogObject {
+            id: None,
+            ra_rad: 0.2,
+            dec_rad: 0.1,
+            redshift: 0.68,
+            magnitude: None,
+        },
+        CatalogObject {
+            id: None,
+            ra_rad: 0.26,
+            dec_rad: 0.1,
+            redshift: 0.73,
+            magnitude: None,
+        },
+    ];
+    let c5_refs: Vec<&CatalogObject> = cluster5.iter().collect();
+    let c5_rep = compute_correlation_2d(
+        &flrw,
+        None,
+        &c5_refs,
+        3,
+        5,
+        Some(300.0),
+        Some(42),
+        &numerics,
+    )
+    .unwrap();
+    let dd_sum: usize = c5_rep.cells.iter().map(|c| c.dd_count).sum();
+    assert_eq!(
+        dd_sum, 4,
+        "only the 3 local pairs in cluster5[0..3] plus (cluster5[3], cluster5[4]) lie inside 300 Mpc"
+    );
+    use uv_core::diagnostics::pair_perp_para;
+    use uv_core::geometry::geodesic_distance_4d;
+    let p3 = flrw.embed_object(&cluster5[3]).unwrap();
+    let p4 = flrw.embed_object(&cluster5[4]).unwrap();
+    let (rp34, pi34) = pair_perp_para(p3, p4, MetricSignature::Flat3D, None).unwrap();
+    let exp_rp34 = ((rp34 / 300.0) * 3.0).floor() as usize;
+    let exp_pi34 = ((pi34 / 300.0) * 5.0).floor() as usize;
+    assert!(exp_rp34 >= 1 && exp_pi34 >= 1 && exp_rp34 != exp_pi34);
+    assert_eq!(
+        c5_rep.cells[exp_pi34 * 3 + exp_rp34].dd_count,
+        1,
+        "expected off-axis pair (cluster5[3], cluster5[4]) in cell ({exp_rp34}, {exp_pi34})"
+    );
+    assert!(
+        c5_rep
+            .cells
+            .iter()
+            .any(|c| c.dd_count > 0 && c.dr_count > 0 && c.rr_count > 0)
+    );
+
+    // Pure transverse pair exceeding r_perp_max while pi < r_para_max must yield dd_sum == 0.
+    let trans_pair = [
+        CatalogObject {
+            id: None,
+            ra_rad: 0.0,
+            dec_rad: 0.0,
+            redshift: 0.50,
+            magnitude: None,
+        },
+        CatalogObject {
+            id: None,
+            ra_rad: 0.25,
+            dec_rad: 0.0,
+            redshift: 0.50,
+            magnitude: None,
+        },
+    ];
+    let tp_refs: Vec<&CatalogObject> = trans_pair.iter().collect();
+    let tp_rep = compute_correlation_2d(
+        &flrw,
+        None,
+        &tp_refs,
+        3,
+        5,
+        Some(300.0),
+        Some(42),
+        &numerics,
+    )
+    .unwrap();
+    assert_eq!(tp_rep.cells.iter().map(|c| c.dd_count).sum::<usize>(), 0);
+    // Verify exact index mapping pi_bin * bins_perp + rp_bin and Landy-Szalay normalization factors.
+    let nd = c5_rep.sampled_count as f64;
+    let nr = c5_rep.random_count as f64;
+    let norm_dd = 0.5 * nd * (nd - 1.0);
+    let norm_dr = nd * nr;
+    let norm_rr = 0.5 * nr * (nr - 1.0);
+    for (idx, cell) in c5_rep.cells.iter().enumerate() {
+        assert_eq!(idx, cell.pi_bin * 3 + cell.rp_bin);
+        if cell.rr_count > 0 {
+            let expected_xi = (cell.dd_count as f64 / norm_dd
+                - 2.0 * cell.dr_count as f64 / norm_dr
+                + cell.rr_count as f64 / norm_rr)
+                / (cell.rr_count as f64 / norm_rr);
+            assert!(
+                (cell.xi_a.unwrap() - expected_xi).abs() < 1e-11,
+                "Landy-Szalay mismatch at cell ({}, {})",
+                cell.rp_bin,
+                cell.pi_bin
+            );
+        } else {
+            assert!(cell.xi_a.is_none());
+        }
+    }
+
+    // Direct 3D analytical verification of pair_perp_para (flat, 3D diagonal, antipodal midpoint, curved).
+    let a0 = Vec4 {
+        x: 100.0,
+        y: 0.0,
+        z: 0.0,
+        t: 0.0,
+    };
+    assert_eq!(
+        pair_perp_para(a0, a0, MetricSignature::Flat3D, None).unwrap(),
+        (0.0, 0.0)
+    );
+    let b_radial = Vec4 {
+        x: 200.0,
+        y: 0.0,
+        z: 0.0,
+        t: 0.0,
+    };
+    let (rp_r, pi_r) = pair_perp_para(a0, b_radial, MetricSignature::Flat3D, None).unwrap();
+    assert!(rp_r.abs() < 1e-12 && (pi_r - 100.0).abs() < 1e-12);
+
+    let a_d = Vec4 {
+        x: 100.0,
+        y: 20.0,
+        z: 40.0,
+        t: 0.0,
+    };
+    let b_d = Vec4 {
+        x: 200.0,
+        y: 100.0,
+        z: 110.0,
+        t: 0.0,
+    };
+    let m_norm = (150.0_f64 * 150.0 + 60.0 * 60.0 + 75.0 * 75.0).sqrt();
+    let exp_pi_d = ((100.0 * 150.0 + 80.0 * 60.0 + 70.0 * 75.0) / m_norm).abs();
+    let exp_rp_d = (100.0 * 100.0 + 80.0 * 80.0 + 70.0 * 70.0 - exp_pi_d * exp_pi_d).sqrt();
+    let (rp_d, pi_d) = pair_perp_para(a_d, b_d, MetricSignature::Flat3D, None).unwrap();
+    assert!((rp_d - exp_rp_d).abs() < 1e-11 && (pi_d - exp_pi_d).abs() < 1e-11);
+
+    // Antipodal midpoint m = 0 (x, y, z) falls back to direction along `a`.
+    let anti_a = Vec4 {
+        x: 100.0,
+        y: 50.0,
+        z: 30.0,
+        t: 0.0,
+    };
+    let anti_b = Vec4 {
+        x: -100.0,
+        y: -50.0,
+        z: -30.0,
+        t: 0.0,
+    };
+    let (rp_anti, pi_anti) = pair_perp_para(anti_a, anti_b, MetricSignature::Flat3D, None).unwrap();
+    assert!(rp_anti.abs() < 1e-11);
+    assert!((pi_anti - 2.0 * (10_000.0_f64 + 2_500.0 + 900.0).sqrt()).abs() < 1e-11);
+
+    // Curved S^3 geodesic scaling factor d_geod / |s_3|.
+    let r0_s3 = 4000.0;
+    let c_a = Vec4 {
+        x: 300.0,
+        y: 100.0,
+        z: 50.0,
+        t: (r0_s3 * r0_s3 - 102_500.0_f64).sqrt(),
+    };
+    let c_b = Vec4 {
+        x: 500.0,
+        y: -200.0,
+        z: 150.0,
+        t: (r0_s3 * r0_s3 - 312_500.0_f64).sqrt(),
+    };
+    let d_s3 = geodesic_distance_4d(c_a, c_b, MetricSignature::Euclidean4D, Some(r0_s3)).unwrap();
+    let (rp_c, pi_c) = pair_perp_para(c_a, c_b, MetricSignature::Euclidean4D, Some(r0_s3)).unwrap();
+    assert!(((rp_c * rp_c + pi_c * pi_c).sqrt() - d_s3).abs() < 1e-10);
 }
 
 #[test]
@@ -694,6 +950,81 @@ fn volume_distortion_and_radial_v_vmax_match_analytical_expectations() {
     );
     let sum_frac: f64 = hom.bins.iter().filter_map(|b| b.observed_fraction_a).sum();
     assert!((sum_frac - 1.0).abs() < 1e-12);
+    assert!((hom.v_vmax_sigma_a.unwrap() - 1.0 / (12.0 * 2000.0_f64).sqrt()).abs() < 1e-12);
+
+    // Direct small-sample path (len <= steps), uniform quantiles exact analytical match & edge checks.
+    let small_z = [0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0];
+    let small_hom = compute_radial_homogeneity(&ds, None, &small_z, 5, &numerics).unwrap();
+    assert_eq!(small_hom.valid_count_a, 10);
+    assert_eq!(small_hom.bins.len(), 5);
+    assert!(small_hom.chi2_reduced_a.unwrap() >= 0.0);
+    assert!(small_hom.ks_stat_a.unwrap() > 0.0);
+
+    // Exact uniform volume quantiles (u_k = k/9 for k=0..9) yield known <V/Vmax> = 0.5 and KS D = 0.1.
+    let direct_vols: Vec<f64> = (0..10)
+        .map(|k| flrw_a.comoving_volume_at(small_z[k]).unwrap().unwrap())
+        .collect();
+    let (v_min_d, v_max_d) = (direct_vols[0], direct_vols[9]);
+    let exp_u: Vec<f64> = direct_vols
+        .iter()
+        .map(|&v| (v - v_min_d) / (v_max_d - v_min_d))
+        .collect();
+    let exp_mean = exp_u.iter().sum::<f64>() / 10.0;
+    let direct_hom = compute_radial_homogeneity(&flrw_a, None, &small_z, 4, &numerics).unwrap();
+    assert!((direct_hom.v_vmax_mean_a.unwrap() - exp_mean).abs() < 1e-12);
+    // Exact KS D and reduced chi^2 checks against sorted analytical u_k.
+    let mut exp_counts = [0usize; 4];
+    for &u in &exp_u {
+        let idx = ((u * 4.0).floor() as usize).min(3);
+        exp_counts[idx] += 1;
+    }
+    let exp_ks = exp_u.iter().enumerate().fold(0.0_f64, |acc, (k, &u)| {
+        acc.max(((k + 1) as f64 / 10.0 - u).abs())
+            .max((u - (k as f64 / 10.0)).abs())
+    });
+    let exp_chi2 = exp_counts
+        .iter()
+        .map(|&c| (c as f64 - 2.5).powi(2) / 2.5)
+        .sum::<f64>()
+        / 3.0;
+    assert!((direct_hom.ks_stat_a.unwrap() - exp_ks).abs() < 1e-12);
+    assert!((direct_hom.chi2_reduced_a.unwrap() - exp_chi2).abs() < 1e-12);
+
+    // Partial domain (Janus horizon z ~ 5.747) on both direct and tabulated (> 512 pts) paths,
+    // plus degenerate (< 2 valid objects / zero volume span) checks.
+    let mixed_z = [0.5, 1.5, 3.5, 8.0, 9.0];
+    let janus = CustomEquationModel::janus();
+    let partial_hom = compute_radial_homogeneity(&janus, None, &mixed_z, 4, &numerics).unwrap();
+    assert_eq!(partial_hom.valid_count_a, 3);
+    assert_eq!(partial_hom.total_count, 5);
+
+    let tabulated_mixed: Vec<f64> = (0..600).map(|i| 0.2 + (i as f64) * 0.012).collect();
+    let partial_tab =
+        compute_radial_homogeneity(&janus, None, &tabulated_mixed, 5, &numerics).unwrap();
+    assert_eq!(partial_tab.total_count, 600);
+    assert!(partial_tab.valid_count_a > 400 && partial_tab.valid_count_a < 500);
+    // Tabulated FLRW mean agrees with direct evaluation within 1e-3.
+    let flrw_tab =
+        compute_radial_homogeneity(&flrw_a, None, &tabulated_mixed, 5, &numerics).unwrap();
+    let direct_600: Vec<f64> = tabulated_mixed
+        .iter()
+        .map(|&z| flrw_a.comoving_volume_at(z).unwrap().unwrap())
+        .collect();
+    let (v0_f, v1_f) = (direct_600[0], direct_600[599]);
+    let exp_600_mean = direct_600
+        .iter()
+        .map(|&v| (v - v0_f) / (v1_f - v0_f))
+        .sum::<f64>()
+        / 600.0;
+    assert!((flrw_tab.v_vmax_mean_a.unwrap() - exp_600_mean).abs() < 1e-3);
+
+    let single_hom = compute_radial_homogeneity(&flrw_a, None, &[0.5], 4, &numerics).unwrap();
+    assert_eq!(single_hom.total_count, 1);
+    assert!(single_hom.v_vmax_mean_a.is_none());
+    let flat_same = compute_radial_homogeneity(&flrw_a, None, &[0.5, 0.5], 4, &numerics).unwrap();
+    assert!(flat_same.v_vmax_mean_a.is_none());
+    assert!(compute_volume_distortion_curve(&flrw_a, &flrw_b, 3.0, 1).is_err());
+    assert!(compute_volume_distortion_curve(&flrw_a, &flrw_b, -0.5, 11).is_err());
 }
 
 #[test]

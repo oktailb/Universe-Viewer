@@ -1264,3 +1264,29 @@ fn session_handles_over_one_million_objects() {
 
     session.release_slot_cache_key("A").unwrap();
 }
+
+#[test]
+fn session_correlation_uses_active_compact_topology() {
+    let mut session = UniverseSession::new();
+    session.set_slot_model_key("A", "flrw_lcdm").unwrap();
+    let csv = "ra,dec,z\n0.0,0.0,0.11\n180.0,0.0,0.11\n";
+    session.load_catalog_key(csv, "csv").unwrap();
+
+    let xi_plain = session
+        .compute_correlation_xi_key(&[], 4, 200.0, false)
+        .unwrap();
+    assert_eq!(xi_plain.bins.iter().map(|b| b.dd_count).sum::<usize>(), 0);
+
+    session
+        .set_topology_config_key("flat_torus", 950.0, 950.0, 950.0)
+        .unwrap();
+    let xi_torus = session
+        .compute_correlation_xi_key(&[], 4, 200.0, false)
+        .unwrap();
+    assert_eq!(xi_torus.bins.iter().map(|b| b.dd_count).sum::<usize>(), 1);
+
+    let c2d_torus = session
+        .compute_correlation_xi_2d_key(&[], 4, 4, 200.0, false)
+        .unwrap();
+    assert_eq!(c2d_torus.cells.iter().map(|c| c.dd_count).sum::<usize>(), 1);
+}

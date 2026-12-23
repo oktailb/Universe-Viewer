@@ -500,4 +500,76 @@ fn poincare_dodecahedron_i_star_group_and_dirichlet_domain_are_exact() {
         eq_neighbors, 3,
         "every Poincaré dodecahedron vertex touches 3 adjacent cells"
     );
+
+    // closest_image_pair agrees with minimal_geodesic_distance and returns precomputed holonomy image.
+    let p1 = Vec4 {
+        x: r0 * 0.2,
+        y: r0 * 0.1,
+        z: 0.0,
+        t: r0 * (1.0 - 0.05_f64).sqrt(),
+    };
+    let g_adj = neighbors[0];
+    let p2_far = Vec4 {
+        x: (g_adj.w * p1.x + g_adj.x * p1.t + g_adj.y * p1.z - g_adj.z * p1.y) / r0 * r0,
+        y: (g_adj.w * p1.y - g_adj.x * p1.z + g_adj.y * p1.t + g_adj.z * p1.x) / r0 * r0,
+        z: (g_adj.w * p1.z + g_adj.x * p1.y - g_adj.y * p1.x + g_adj.z * p1.t) / r0 * r0,
+        t: (g_adj.w * p1.t - g_adj.x * p1.x - g_adj.y * p1.y - g_adj.z * p1.z) / r0 * r0,
+    };
+    let all_i_star = binary_icosahedral_group();
+    let (rep_a, rep_b, d_pair) = topo
+        .closest_image_pair(
+            p1,
+            p2_far,
+            MetricSignature::Euclidean4D,
+            Some(r0),
+            Some(&all_i_star),
+        )
+        .unwrap();
+    assert!((rep_a.x - p1.x).abs() < 1e-12);
+    assert!(d_pair < 1e-9);
+    assert!((rep_b.x - p1.x).abs() < 1e-8 && (rep_b.t - p1.t).abs() < 1e-8);
+
+    // Non-zero separation pair matches minimal_geodesic_distance exactly.
+    let p_offset = Vec4 {
+        x: r0 * 0.25,
+        y: r0 * 0.12,
+        z: r0 * 0.04,
+        t: r0 * (1.0 - 0.0785_f64).sqrt(),
+    };
+    let d_min_ref = topo
+        .minimal_geodesic_distance(p_offset, p2_far, MetricSignature::Euclidean4D, Some(r0))
+        .unwrap();
+    let (_, _, d_pair_nz) = topo
+        .closest_image_pair(
+            p_offset,
+            p2_far,
+            MetricSignature::Euclidean4D,
+            Some(r0),
+            Some(&all_i_star),
+        )
+        .unwrap();
+    assert!((d_pair_nz - d_min_ref).abs() < 1e-11);
+
+    let torus = CompactTopologyConfig::FlatTorus3 {
+        lx_mpc: 1000.0,
+        ly_mpc: 1000.0,
+        lz_mpc: 1000.0,
+    };
+    let ta = Vec4 {
+        x: 490.0,
+        y: 0.0,
+        z: 0.0,
+        t: 0.0,
+    };
+    let tb = Vec4 {
+        x: -490.0,
+        y: 10.0,
+        z: 0.0,
+        t: 0.0,
+    };
+    let (_, tb_near, d_torus) = torus
+        .closest_image_pair(ta, tb, MetricSignature::Flat3D, None, None)
+        .unwrap();
+    assert!((tb_near.x - 510.0).abs() < 1e-12);
+    assert!((d_torus - (20.0_f64.hypot(10.0))).abs() < 1e-12);
 }

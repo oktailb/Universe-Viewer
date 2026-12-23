@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::{Catalog, CatalogObject};
 use crate::config::{NumericsConfig, PhysicalConstants};
 use crate::geometry::{
-    MetricSignature, ObserverFrame, Point2D, ProjectionBasis, Vec4, geodesic_distance_4d,
+    CompactTopologyConfig, MetricSignature, ObserverFrame, Point2D, ProjectionBasis,
+    UnitQuaternion, Vec4, binary_icosahedral_group, geodesic_distance_4d,
 };
 use crate::model::{CosmologyModel, ModelError};
 use crate::numerics::{
@@ -1668,6 +1669,8 @@ fn estimate_auto_r_max(
     embedded: &[Vec4],
     signature: MetricSignature,
     curvature_radius: Option<f64>,
+    topology: CompactTopologyConfig,
+    poincare_group: Option<&[UnitQuaternion]>,
 ) -> Result<f64, ModelError> {
     let n = embedded.len();
     let step = (n / AUTO_RMAX_PROBE_POINTS).max(1);
@@ -1678,13 +1681,57 @@ fn estimate_auto_r_max(
     let mut max_d = 0.0f64;
     for i in 0..probe.len() {
         for j in (i + 1)..probe.len() {
-            let d = geodesic_distance_4d(probe[i], probe[j], signature, curvature_radius)?;
+            let d = if matches!(topology, CompactTopologyConfig::None) {
+                geodesic_distance_4d(probe[i], probe[j], signature, curvature_radius)?
+            } else {
+                topology
+                    .closest_image_pair(
+                        probe[i],
+                        probe[j],
+                        signature,
+                        curvature_radius,
+                        poincare_group,
+                    )?
+                    .2
+            };
             if d > max_d {
                 max_d = d;
             }
         }
     }
     Ok((max_d * AUTO_RMAX_FRACTION).max(MIN_AUTO_RMAX_MPC))
+}
+
+fn prepare_topology_group(
+    topology: CompactTopologyConfig,
+    signature: MetricSignature,
+) -> Result<Option<Vec<UnitQuaternion>>, ModelError> {
+    topology.validate()?;
+    if matches!(topology, CompactTopologyConfig::PoincareDodecahedron)
+        && signature != MetricSignature::Euclidean4D
+    {
+        return Err(ModelError::numerical(
+            "error.geometry.poincare_requires_closed",
+        ));
+    }
+    Ok(
+        matches!(topology, CompactTopologyConfig::PoincareDodecahedron)
+            .then(binary_icosahedral_group),
+    )
+}
+
+fn fold_points_for_topology(
+    pts: Vec<Vec4>,
+    topology: CompactTopologyConfig,
+    signature: MetricSignature,
+    curvature_radius: Option<f64>,
+) -> Result<Vec<Vec4>, ModelError> {
+    if matches!(topology, CompactTopologyConfig::None) {
+        return Ok(pts);
+    }
+    pts.into_iter()
+        .map(|p| topology.fold_point(p, signature, curvature_radius))
+        .collect()
 }
 
 fn separation_to_chord_sq(
@@ -1761,56 +1808,97 @@ fn count_slot_correlation(
     r_edges: &[f64],
     numerics: &NumericsConfig,
     pre_embedded_data: Option<Vec<Vec4>>,
+    topology: CompactTopologyConfig,
 ) -> Result<SlotPairCounts, ModelError> {
     let bins = r_edges.len() - 1;
-    let data_pts = match pre_embedded_data {
+    let sig = model.metric_signature();
+    let r0 = model.curvature_radius();
+    let poincare_group = prepare_topology_group(topology, sig)?;
+
+    let raw_data_pts = match pre_embedded_data {
         Some(v) => v,
         None => embed_for_correlation(model, sampled, numerics)?,
     };
     let rand_refs: Vec<&CatalogObject> = randoms.iter().collect();
-    let rand_pts = embed_for_correlation(model, &rand_refs, numerics)?;
-
-    let sig = model.metric_signature();
-    let r0 = model.curvature_radius();
-    let inner_edges: Vec<f64> = r_edges[1..bins]
-        .iter()
-        .map(|&r| separation_to_chord_sq(r, sig, r0))
-        .collect();
-    let max_edge_sq = separation_to_chord_sq(r_edges[bins], sig, r0);
-
-    let bin_pair = |a: Vec4, b: Vec4| -> Option<usize> {
-        let m = pair_chord_sq(a, b, sig);
-        if m > max_edge_sq {
-            return None;
-        }
-        Some(inner_edges.partition_point(|&edge| edge <= m))
-    };
+    let raw_rand_pts = embed_for_correlation(model, &rand_refs, numerics)?;
+    let data_pts = fold_points_for_topology(raw_data_pts, topology, sig, r0)?;
+    let rand_pts = fold_points_for_topology(raw_rand_pts, topology, sig, r0)?;
 
     let mut dd = vec![0usize; bins];
-    for i in 0..data_pts.len() {
-        let pi = data_pts[i];
-        for &pj in &data_pts[(i + 1)..] {
-            if let Some(idx) = bin_pair(pi, pj) {
-                dd[idx] += 1;
-            }
-        }
-    }
-
     let mut dr = vec![0usize; bins];
-    for &pi in &data_pts {
-        for &rj in &rand_pts {
-            if let Some(idx) = bin_pair(pi, rj) {
-                dr[idx] += 1;
+    let mut rr = vec![0usize; bins];
+
+    if matches!(topology, CompactTopologyConfig::None) {
+        let inner_edges: Vec<f64> = r_edges[1..bins]
+            .iter()
+            .map(|&r| separation_to_chord_sq(r, sig, r0))
+            .collect();
+        let max_edge_sq = separation_to_chord_sq(r_edges[bins], sig, r0);
+
+        let bin_pair = |a: Vec4, b: Vec4| -> Option<usize> {
+            let m = pair_chord_sq(a, b, sig);
+            if m > max_edge_sq {
+                return None;
+            }
+            Some(inner_edges.partition_point(|&edge| edge <= m))
+        };
+
+        for i in 0..data_pts.len() {
+            let pi = data_pts[i];
+            for &pj in &data_pts[(i + 1)..] {
+                if let Some(idx) = bin_pair(pi, pj) {
+                    dd[idx] += 1;
+                }
             }
         }
-    }
+        for &pi in &data_pts {
+            for &rj in &rand_pts {
+                if let Some(idx) = bin_pair(pi, rj) {
+                    dr[idx] += 1;
+                }
+            }
+        }
+        for i in 0..rand_pts.len() {
+            let ri = rand_pts[i];
+            for &rj in &rand_pts[(i + 1)..] {
+                if let Some(idx) = bin_pair(ri, rj) {
+                    rr[idx] += 1;
+                }
+            }
+        }
+    } else {
+        let r_max = r_edges[bins];
+        let inner_r = &r_edges[1..bins];
+        let bin_pair_topo = |a: Vec4, b: Vec4| -> Result<Option<usize>, ModelError> {
+            let (_, _, dist) =
+                topology.closest_image_pair(a, b, sig, r0, poincare_group.as_deref())?;
+            if dist > r_max {
+                return Ok(None);
+            }
+            Ok(Some(inner_r.partition_point(|&edge| edge <= dist)))
+        };
 
-    let mut rr = vec![0usize; bins];
-    for i in 0..rand_pts.len() {
-        let ri = rand_pts[i];
-        for &rj in &rand_pts[(i + 1)..] {
-            if let Some(idx) = bin_pair(ri, rj) {
-                rr[idx] += 1;
+        for i in 0..data_pts.len() {
+            let pi = data_pts[i];
+            for &pj in &data_pts[(i + 1)..] {
+                if let Some(idx) = bin_pair_topo(pi, pj)? {
+                    dd[idx] += 1;
+                }
+            }
+        }
+        for &pi in &data_pts {
+            for &rj in &rand_pts {
+                if let Some(idx) = bin_pair_topo(pi, rj)? {
+                    dr[idx] += 1;
+                }
+            }
+        }
+        for i in 0..rand_pts.len() {
+            let ri = rand_pts[i];
+            for &rj in &rand_pts[(i + 1)..] {
+                if let Some(idx) = bin_pair_topo(ri, rj)? {
+                    rr[idx] += 1;
+                }
             }
         }
     }
@@ -1857,6 +1945,33 @@ pub fn compute_correlation_xi(
     seed: Option<u64>,
     numerics: &NumericsConfig,
 ) -> Result<CorrelationReport, ModelError> {
+    compute_correlation_xi_with_topology(
+        model_a,
+        model_b,
+        objects,
+        bins,
+        r_max_mpc,
+        seed,
+        numerics,
+        CompactTopologyConfig::None,
+        CompactTopologyConfig::None,
+    )
+}
+
+/// Computes the Landy-Szalay two-point spatial correlation function $\xi(r)$ under optional
+/// compact quotient topologies (`topology_a`, `topology_b`) for models A and B.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_correlation_xi_with_topology(
+    model_a: &dyn CosmologyModel,
+    model_b: Option<&dyn CosmologyModel>,
+    objects: &[&CatalogObject],
+    bins: usize,
+    r_max_mpc: Option<f64>,
+    seed: Option<u64>,
+    numerics: &NumericsConfig,
+    topology_a: CompactTopologyConfig,
+    topology_b: CompactTopologyConfig,
+) -> Result<CorrelationReport, ModelError> {
     if !(MIN_CORR_BINS..=MAX_CORR_BINS).contains(&bins) {
         return Err(ModelError::numerical("error.diagnostics.invalid_samples"));
     }
@@ -1867,6 +1982,10 @@ pub fn compute_correlation_xi(
             name: "r_max_mpc".to_string(),
             value: rmax,
         });
+    }
+    let poincare_a = prepare_topology_group(topology_a, model_a.metric_signature())?;
+    if let Some(mb) = model_b {
+        let _ = prepare_topology_group(topology_b, mb.metric_signature())?;
     }
 
     let valid: Vec<&CatalogObject> = objects
@@ -1893,6 +2012,8 @@ pub fn compute_correlation_xi(
             &embedded_a,
             model_a.metric_signature(),
             model_a.curvature_radius(),
+            topology_a,
+            poincare_a.as_deref(),
         )?,
     };
 
@@ -1914,13 +2035,14 @@ pub fn compute_correlation_xi(
         &r_edges,
         numerics,
         Some(embedded_a),
+        topology_a,
     )?;
 
     let counts_b = match model_b {
         Some(mb) => {
             let randoms_b = generate_random_baseline(mb, &sampled, cone, numerics)?;
             Some(count_slot_correlation(
-                mb, &sampled, &randoms_b, &r_edges, numerics, None,
+                mb, &sampled, &randoms_b, &r_edges, numerics, None, topology_b,
             )?)
         }
         None => None,
@@ -2098,19 +2220,40 @@ fn count_slot_correlation_2d(
     r_para_max: f64,
     numerics: &NumericsConfig,
     pre_embedded_data: Option<Vec<Vec4>>,
+    topology: CompactTopologyConfig,
 ) -> Result<SlotPairCounts2D, ModelError> {
     let total_cells = bins_perp * bins_para;
-    let data_pts = match pre_embedded_data {
+    let sig = model.metric_signature();
+    let r0 = model.curvature_radius();
+    let poincare_group = prepare_topology_group(topology, sig)?;
+
+    let raw_data_pts = match pre_embedded_data {
         Some(v) => v,
         None => embed_for_correlation(model, sampled, numerics)?,
     };
     let rand_refs: Vec<&CatalogObject> = randoms.iter().collect();
-    let rand_pts = embed_for_correlation(model, &rand_refs, numerics)?;
-    let sig = model.metric_signature();
-    let r0 = model.curvature_radius();
+    let raw_rand_pts = embed_for_correlation(model, &rand_refs, numerics)?;
+    let data_pts = fold_points_for_topology(raw_data_pts, topology, sig, r0)?;
+    let rand_pts = fold_points_for_topology(raw_rand_pts, topology, sig, r0)?;
+
+    let pair_sig = match topology {
+        CompactTopologyConfig::FlatTorus3 { .. } => MetricSignature::Flat3D,
+        CompactTopologyConfig::None | CompactTopologyConfig::PoincareDodecahedron => sig,
+    };
+    let pair_r0 = match topology {
+        CompactTopologyConfig::FlatTorus3 { .. } => None,
+        CompactTopologyConfig::None | CompactTopologyConfig::PoincareDodecahedron => r0,
+    };
 
     let bin_pair = |a: Vec4, b: Vec4| -> Result<Option<usize>, ModelError> {
-        let (rp, pi) = pair_perp_para(a, b, sig, r0)?;
+        let (a_rep, b_rep) = if matches!(topology, CompactTopologyConfig::None) {
+            (a, b)
+        } else {
+            let (ar, br, _) =
+                topology.closest_image_pair(a, b, sig, r0, poincare_group.as_deref())?;
+            (ar, br)
+        };
+        let (rp, pi) = pair_perp_para(a_rep, b_rep, pair_sig, pair_r0)?;
         if rp > r_perp_max || pi > r_para_max {
             return Ok(None);
         }
@@ -2178,6 +2321,35 @@ pub fn compute_correlation_2d(
     seed: Option<u64>,
     numerics: &NumericsConfig,
 ) -> Result<Correlation2DReport, ModelError> {
+    compute_correlation_2d_with_topology(
+        model_a,
+        model_b,
+        objects,
+        bins_perp,
+        bins_para,
+        r_max_mpc,
+        seed,
+        numerics,
+        CompactTopologyConfig::None,
+        CompactTopologyConfig::None,
+    )
+}
+
+/// Computes the 2D anisotropic Landy-Szalay correlation $\xi(r_\perp, r_\parallel)$ under
+/// optional compact quotient topologies (`topology_a`, `topology_b`) for models A and B.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_correlation_2d_with_topology(
+    model_a: &dyn CosmologyModel,
+    model_b: Option<&dyn CosmologyModel>,
+    objects: &[&CatalogObject],
+    bins_perp: usize,
+    bins_para: usize,
+    r_max_mpc: Option<f64>,
+    seed: Option<u64>,
+    numerics: &NumericsConfig,
+    topology_a: CompactTopologyConfig,
+    topology_b: CompactTopologyConfig,
+) -> Result<Correlation2DReport, ModelError> {
     if !(MIN_CORR2D_BINS..=MAX_CORR2D_BINS).contains(&bins_perp)
         || !(MIN_CORR2D_BINS..=MAX_CORR2D_BINS).contains(&bins_para)
     {
@@ -2190,6 +2362,10 @@ pub fn compute_correlation_2d(
             name: "r_max_mpc".to_string(),
             value: rmax,
         });
+    }
+    let poincare_a = prepare_topology_group(topology_a, model_a.metric_signature())?;
+    if let Some(mb) = model_b {
+        let _ = prepare_topology_group(topology_b, mb.metric_signature())?;
     }
 
     let valid: Vec<&CatalogObject> = objects
@@ -2216,6 +2392,8 @@ pub fn compute_correlation_2d(
             &embedded_a,
             model_a.metric_signature(),
             model_a.curvature_radius(),
+            topology_a,
+            poincare_a.as_deref(),
         )?,
     };
 
@@ -2230,6 +2408,7 @@ pub fn compute_correlation_2d(
         r_max,
         numerics,
         Some(embedded_a),
+        topology_a,
     )?;
 
     let counts_b = match model_b {
@@ -2237,6 +2416,7 @@ pub fn compute_correlation_2d(
             let randoms_b = generate_random_baseline(mb, &sampled, cone, numerics)?;
             Some(count_slot_correlation_2d(
                 mb, &sampled, &randoms_b, bins_perp, bins_para, r_max, r_max, numerics, None,
+                topology_b,
             )?)
         }
         None => None,

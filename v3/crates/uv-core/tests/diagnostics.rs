@@ -1257,3 +1257,187 @@ fn spacetime_curve_present_age_and_fast_angular_diameter_match_observables() {
     let err_tl = compute_spacetime_curve(&tl, 2.0, 5).unwrap_err();
     assert_eq!(err_tl.i18n_key(), "error.diagnostics.missing_lookback_time");
 }
+
+#[test]
+fn correlation_respects_compact_torus_and_poincare_quotient_geodesics() {
+    use uv_core::diagnostics::{
+        compute_correlation_2d_with_topology, compute_correlation_xi_with_topology,
+    };
+    use uv_core::geometry::{CompactTopologyConfig, binary_icosahedral_group};
+
+    let numerics = NumericsConfig::default_preset().unwrap();
+    let flrw = FlrwModel::new_planck18();
+
+    // Two antipodal objects along +X/-X separated by 2 * d_C ≈ 980 Mpc in R^3,
+    // which wrap to just 20 Mpc across the periodic boundary of a 1000 Mpc flat 3-torus.
+    // Find redshift whose comoving distance is ≈ 490 Mpc.
+    let mut z_490 = 0.11_f64;
+    for _ in 0..30 {
+        let d = flrw.comoving_distance_at(z_490).unwrap().unwrap();
+        z_490 *= 490.0 / d;
+    }
+    let torus_pair = [
+        CatalogObject {
+            id: Some("p_pos".into()),
+            ra_rad: 0.0,
+            dec_rad: 0.0,
+            redshift: z_490,
+            magnitude: None,
+        },
+        CatalogObject {
+            id: Some("p_neg".into()),
+            ra_rad: std::f64::consts::PI,
+            dec_rad: 0.0,
+            redshift: z_490,
+            magnitude: None,
+        },
+    ];
+    let refs: Vec<&CatalogObject> = torus_pair.iter().collect();
+    let torus = CompactTopologyConfig::FlatTorus3 {
+        lx_mpc: 1000.0,
+        ly_mpc: 1000.0,
+        lz_mpc: 1000.0,
+    };
+
+    let xi_none = compute_correlation_xi_with_topology(
+        &flrw,
+        None,
+        &refs,
+        5,
+        Some(100.0),
+        Some(11),
+        &numerics,
+        CompactTopologyConfig::None,
+        CompactTopologyConfig::None,
+    )
+    .unwrap();
+    assert_eq!(xi_none.bins.iter().map(|b| b.dd_count).sum::<usize>(), 0);
+
+    let xi_torus = compute_correlation_xi_with_topology(
+        &flrw,
+        None,
+        &refs,
+        5,
+        Some(100.0),
+        Some(11),
+        &numerics,
+        torus,
+        torus,
+    )
+    .unwrap();
+    assert_eq!(
+        xi_torus.bins.iter().map(|b| b.dd_count).sum::<usize>(),
+        1,
+        "wrapped boundary pair at 20 Mpc must be counted inside [0, 100] Mpc under T^3"
+    );
+    assert_eq!(xi_torus.bins[1].dd_count, 1);
+
+    let c2d_torus = compute_correlation_2d_with_topology(
+        &flrw,
+        None,
+        &refs,
+        5,
+        5,
+        Some(100.0),
+        Some(11),
+        &numerics,
+        torus,
+        torus,
+    )
+    .unwrap();
+    assert_eq!(c2d_torus.cells.iter().map(|c| c.dd_count).sum::<usize>(), 1);
+
+    // Poincaré dodecahedron on closed S^3 FLRW: two objects related by an I* holonomy
+    // lie > 2000 Mpc apart in S^3 universal cover, yet at ~0 Mpc in S^3/I*.
+    let mut closed = FlrwModel::new_planck18();
+    closed.set_parameter("H0", 70.0).unwrap();
+    closed.set_parameter("Om0", 1.5).unwrap();
+    closed.set_parameter("Ode0", 0.5).unwrap();
+    assert_eq!(closed.metric_signature(), MetricSignature::Euclidean4D);
+    let r0 = closed.curvature_radius().unwrap();
+
+    // Poincare requires closed S^3; flat model must reject it.
+    let err = compute_correlation_xi_with_topology(
+        &flrw,
+        None,
+        &refs,
+        4,
+        Some(100.0),
+        Some(1),
+        &numerics,
+        CompactTopologyConfig::PoincareDodecahedron,
+        CompactTopologyConfig::None,
+    )
+    .unwrap_err();
+    assert_eq!(err.i18n_key(), "error.geometry.poincare_requires_closed");
+
+    // Pick a point near an adjacent cell face by composing a small offset with an adjacent I* holonomy.
+    let g_adj = binary_icosahedral_group()
+        .into_iter()
+        .find(|q| q.w > 0.8 && q.w < 0.999)
+        .unwrap();
+    // Convert (g_adj) back into (ra, dec, chi) so we find an observed object at that S^3 image.
+    let chi_ghost = (g_adj.w.clamp(-1.0, 1.0)).acos();
+    let v_norm = (g_adj.x * g_adj.x + g_adj.y * g_adj.y + g_adj.z * g_adj.z).sqrt();
+    let dec_g = (g_adj.z / v_norm).clamp(-1.0, 1.0).asin();
+    let ra_g = g_adj.y.atan2(g_adj.x).rem_euclid(std::f64::consts::TAU);
+    let target_dc = r0 * chi_ghost;
+    let mut z_g = 0.7_f64;
+    for _ in 0..35 {
+        let d = closed.comoving_distance_at(z_g).unwrap().unwrap();
+        z_g *= target_dc / d;
+    }
+
+    let poincare_pair = [
+        CatalogObject {
+            id: Some("origin_neighbor".into()),
+            ra_rad: ra_g,
+            dec_rad: dec_g,
+            redshift: 0.001,
+            magnitude: None,
+        },
+        CatalogObject {
+            id: Some("ghost_face".into()),
+            ra_rad: ra_g,
+            dec_rad: dec_g,
+            redshift: z_g,
+            magnitude: None,
+        },
+    ];
+    let p_refs: Vec<&CatalogObject> = poincare_pair.iter().collect();
+    let xi_s3_none = compute_correlation_xi_with_topology(
+        &closed,
+        None,
+        &p_refs,
+        4,
+        Some(100.0),
+        Some(5),
+        &numerics,
+        CompactTopologyConfig::None,
+        CompactTopologyConfig::None,
+    )
+    .unwrap();
+    assert_eq!(xi_s3_none.bins.iter().map(|b| b.dd_count).sum::<usize>(), 0);
+
+    let xi_s3_poincare = compute_correlation_xi_with_topology(
+        &closed,
+        None,
+        &p_refs,
+        4,
+        Some(100.0),
+        Some(5),
+        &numerics,
+        CompactTopologyConfig::PoincareDodecahedron,
+        CompactTopologyConfig::None,
+    )
+    .unwrap();
+    assert_eq!(
+        xi_s3_poincare
+            .bins
+            .iter()
+            .map(|b| b.dd_count)
+            .sum::<usize>(),
+        1,
+        "I* holonomy ghost image must fold within [0, 100] Mpc in S^3/I*"
+    );
+}

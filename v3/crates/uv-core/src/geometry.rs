@@ -469,6 +469,22 @@ impl UnitQuaternion {
         self.w * rhs.w + self.x * rhs.x + self.y * rhs.y + self.z * rhs.z
     }
 
+    /// Computes the $S^3$ geodesic angle $\theta \in [0, \pi]$ between two unit quaternions,
+    /// using the chord half-angle formula $2\arcsin(\|q_a - q_b\|/2)$ when $\langle q_a, q_b\rangle \ge 0$
+    /// to avoid $\arccos(1 - \epsilon)$ precision loss near $\theta = 0$.
+    fn geodesic_angle(self, other: Self, dot: f64) -> f64 {
+        if dot >= 0.0 {
+            let dw = self.w - other.w;
+            let dx = self.x - other.x;
+            let dy = self.y - other.y;
+            let dz = self.z - other.z;
+            let half_chord = 0.5 * (dw * dw + dx * dx + dy * dy + dz * dz).sqrt();
+            2.0 * half_chord.min(1.0).asin()
+        } else {
+            dot.clamp(-1.0, 1.0).acos()
+        }
+    }
+
     fn from_vec4(point: Vec4, r0: f64) -> Self {
         Self {
             w: point.t / r0,
@@ -614,6 +630,24 @@ fn poincare_fundamental_vertices() -> Vec<[f64; 3]> {
     verts
 }
 
+fn closest_poincare_image(
+    qa: UnitQuaternion,
+    qb: UnitQuaternion,
+    group: &[UnitQuaternion],
+) -> (UnitQuaternion, f64) {
+    let mut best = qb;
+    let mut max_dot = -1.0_f64;
+    for g in group {
+        let cand = g.compose(qb);
+        let dot = qa.dot4(cand);
+        if dot > max_dot {
+            max_dot = dot;
+            best = cand;
+        }
+    }
+    (best, max_dot)
+}
+
 impl CompactTopologyConfig {
     /// Validates periodicity lengths and topology parameters.
     pub fn validate(&self) -> Result<(), ModelError> {
@@ -713,14 +747,77 @@ impl CompactTopologyConfig {
                 let r0 = require_r0(curvature_radius_mpc)?;
                 let qa = UnitQuaternion::from_vec4(a, r0);
                 let qb = UnitQuaternion::from_vec4(b, r0);
-                let mut max_dot = -1.0_f64;
-                for g in binary_icosahedral_group() {
-                    let dot = qa.dot4(g.compose(qb));
-                    if dot > max_dot {
-                        max_dot = dot;
-                    }
+                let group = binary_icosahedral_group();
+                let (best_b, max_dot) = closest_poincare_image(qa, qb, &group);
+                Ok(r0 * qa.geodesic_angle(best_b, max_dot))
+            }
+        }
+    }
+
+    /// Resolves `(a_rep, b_rep, d_min)` where `a_rep` and `b_rep` are quotient representatives
+    /// realizing the minimal geodesic separation `d_min` (Mpc), avoiding repeated $I^*$ group
+    /// allocations when `poincare_group` is precomputed.
+    pub fn closest_image_pair(
+        &self,
+        a: Vec4,
+        b: Vec4,
+        signature: MetricSignature,
+        curvature_radius_mpc: Option<f64>,
+        poincare_group: Option<&[UnitQuaternion]>,
+    ) -> Result<(Vec4, Vec4, f64), ModelError> {
+        self.validate()?;
+        match *self {
+            Self::None => {
+                let d = geodesic_distance_4d(a, b, signature, curvature_radius_mpc)?;
+                Ok((a, b, d))
+            }
+            Self::FlatTorus3 {
+                lx_mpc,
+                ly_mpc,
+                lz_mpc,
+            } => {
+                let dx = wrap_torus_coord(b.x - a.x, lx_mpc);
+                let dy = wrap_torus_coord(b.y - a.y, ly_mpc);
+                let dz = wrap_torus_coord(b.z - a.z, lz_mpc);
+                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                if !dist.is_finite() {
+                    return Err(ModelError::numerical(
+                        "error.numerical.non_finite_geodesic_distance",
+                    ));
                 }
-                Ok(r0 * max_dot.clamp(-1.0, 1.0).acos())
+                let b_near = Vec4 {
+                    x: a.x + dx,
+                    y: a.y + dy,
+                    z: a.z + dz,
+                    t: a.t,
+                };
+                Ok((a, b_near, dist))
+            }
+            Self::PoincareDodecahedron => {
+                if signature != MetricSignature::Euclidean4D {
+                    return Err(ModelError::numerical(
+                        "error.geometry.poincare_requires_closed",
+                    ));
+                }
+                let r0 = require_r0(curvature_radius_mpc)?;
+                let qa = UnitQuaternion::from_vec4(a, r0);
+                let qb = UnitQuaternion::from_vec4(b, r0);
+                let owned_group;
+                let group = match poincare_group {
+                    Some(g) => g,
+                    None => {
+                        owned_group = binary_icosahedral_group();
+                        &owned_group
+                    }
+                };
+                let (best_b, max_dot) = closest_poincare_image(qa, qb, group);
+                let dist = r0 * qa.geodesic_angle(best_b, max_dot);
+                if !dist.is_finite() {
+                    return Err(ModelError::numerical(
+                        "error.numerical.non_finite_geodesic_distance",
+                    ));
+                }
+                Ok((a, best_b.to_vec4(r0), dist))
             }
         }
     }

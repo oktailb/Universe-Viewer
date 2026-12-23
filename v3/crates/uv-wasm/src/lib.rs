@@ -17,8 +17,9 @@ use uv_core::catalog::{
 use uv_core::config::{CustomModelConfig, NumericsConfig, PhysicalConstants};
 use uv_core::diagnostics::{
     ComparisonReport, Correlation2DReport, CorrelationReport, Curve2D, OmegaPlaneCurves,
-    RadialHomogeneityReport, RedshiftHistogram, compute_causal_cells, compute_correlation_2d,
-    compute_correlation_xi, compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
+    RadialHomogeneityReport, RedshiftHistogram, compute_causal_cells,
+    compute_correlation_2d_with_topology, compute_correlation_xi_with_topology,
+    compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
     compute_iso_causal_cells_curve, compute_lookback_curve, compute_omega_plane_curves,
     compute_present_age_gyr, compute_radial_homogeneity, compute_redshift_histogram,
     compute_scale_factor_curve, compute_spacetime_curve, compute_volume_distortion_curve,
@@ -2453,7 +2454,13 @@ impl UniverseSession {
         } else {
             Some(r_max_mpc)
         };
-        compute_correlation_xi(
+        let topo_a = self
+            .effective_topology_for(model_a.metric_signature())
+            .unwrap_or(CompactTopologyConfig::None);
+        let topo_b = model_b
+            .and_then(|mb| self.effective_topology_for(mb.metric_signature()))
+            .unwrap_or(CompactTopologyConfig::None);
+        compute_correlation_xi_with_topology(
             model_a,
             model_b,
             &selected,
@@ -2461,6 +2468,8 @@ impl UniverseSession {
             r_max,
             None,
             &self.numerics,
+            topo_a,
+            topo_b,
         )
         .map_err(|err| err.i18n_key())
     }
@@ -2487,7 +2496,13 @@ impl UniverseSession {
         } else {
             Some(r_max_mpc)
         };
-        compute_correlation_2d(
+        let topo_a = self
+            .effective_topology_for(model_a.metric_signature())
+            .unwrap_or(CompactTopologyConfig::None);
+        let topo_b = model_b
+            .and_then(|mb| self.effective_topology_for(mb.metric_signature()))
+            .unwrap_or(CompactTopologyConfig::None);
+        compute_correlation_2d_with_topology(
             model_a,
             model_b,
             &selected,
@@ -2496,6 +2511,8 @@ impl UniverseSession {
             r_max,
             None,
             &self.numerics,
+            topo_a,
+            topo_b,
         )
         .map_err(|err| err.i18n_key())
     }

@@ -2890,10 +2890,17 @@ pub fn pair_perp_para(
             m_norm = (mx * mx + my * my + mz * mz).sqrt();
         }
         let (pi_flat, rp_flat) = if m_norm > 1e-12 {
-            let dot = (sx * mx + sy * my + sz * mz) / m_norm;
-            let pi = dot.abs();
-            let rp = (s_sq - pi * pi).max(0.0).sqrt();
-            (pi, rp)
+            let inv_m = 1.0 / m_norm;
+            let ux = mx * inv_m;
+            let uy = my * inv_m;
+            let uz = mz * inv_m;
+            let s_para = sx * ux + sy * uy + sz * uz;
+            // Compute orthogonal residual vector directly to avoid sqrt(s^2 - s_para^2) cancellation on radial pairs.
+            let px = sx - s_para * ux;
+            let py = sy - s_para * uy;
+            let pz = sz - s_para * uz;
+            let rp = (px * px + py * py + pz * pz).sqrt();
+            (s_para.abs(), rp)
         } else {
             (s_norm, 0.0)
         };
@@ -2962,10 +2969,31 @@ pub fn pair_perp_para(
         return Ok((0.0, d_geod));
     }
 
-    let cos_theta =
-        (diff.dot(v_los, sig) / (diff_norm_sq.sqrt() * los_norm_sq.sqrt())).clamp(-1.0, 1.0);
+    let inv_d = 1.0 / diff_norm_sq.sqrt();
+    let inv_l = 1.0 / los_norm_sq.sqrt();
+    let u_delta = Vec4 {
+        x: diff.x * inv_d,
+        y: diff.y * inv_d,
+        z: diff.z * inv_d,
+        t: diff.t * inv_d,
+    };
+    let u_los = Vec4 {
+        x: v_los.x * inv_l,
+        y: v_los.y * inv_l,
+        z: v_los.z * inv_l,
+        t: v_los.t * inv_l,
+    };
+    let cos_theta = u_delta.dot(u_los, sig).clamp(-1.0, 1.0);
+    // Project orthogonal tangent residual directly in T_M M to avoid sqrt(1 - cos^2) cancellation near theta = 0.
+    let perp = Vec4 {
+        x: u_delta.x - cos_theta * u_los.x,
+        y: u_delta.y - cos_theta * u_los.y,
+        z: u_delta.z - cos_theta * u_los.z,
+        t: u_delta.t - cos_theta * u_los.t,
+    };
+    let sin_theta = perp.dot(perp, sig).max(0.0).sqrt().min(1.0);
     let pi = d_geod * cos_theta.abs();
-    let rp = d_geod * (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+    let rp = d_geod * sin_theta;
     Ok((rp, pi))
 }
 

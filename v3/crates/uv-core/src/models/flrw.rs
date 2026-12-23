@@ -505,6 +505,8 @@ impl CosmologyModel for FlrwModel {
             angular_diameter_distance_expr: None,
             lookback_time_expr: None,
             comoving_volume_expr: None,
+            speed_of_light_expr: None,
+            etherington_eta_expr: None,
             embed_x_expr: None,
             embed_y_expr: None,
             embed_z_expr: None,

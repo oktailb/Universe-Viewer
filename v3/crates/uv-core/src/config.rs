@@ -283,6 +283,12 @@ pub struct CustomModelConfig {
     /// Optional override for full-sky comoving volume $V_C(z)$, in $\mathrm{Mpc}^3$.
     #[serde(default)]
     pub comoving_volume_expr: Option<String>,
+    /// Optional local speed-of-light law $c(z)$ in km/s coupling only into radial distance integrals.
+    #[serde(default)]
+    pub speed_of_light_expr: Option<String>,
+    /// Optional Etherington duality violation exponent $\eta(z)$ yielding $D_L = (1+z)^{1+\eta(z)} D_M$.
+    #[serde(default)]
+    pub etherington_eta_expr: Option<String>,
     /// Optional override for the 4D embedding $x$ coordinate, in Mpc.
     #[serde(default)]
     pub embed_x_expr: Option<String>,

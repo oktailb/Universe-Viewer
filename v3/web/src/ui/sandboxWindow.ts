@@ -54,6 +54,8 @@ export interface CustomModelConfigDto {
   angular_diameter_distance_expr?: string | null;
   lookback_time_expr?: string | null;
   comoving_volume_expr?: string | null;
+  speed_of_light_expr?: string | null;
+  etherington_eta_expr?: string | null;
   embed_x_expr?: string | null;
   embed_y_expr?: string | null;
   embed_z_expr?: string | null;
@@ -97,6 +99,8 @@ function makePresetConfig(
     angular_diameter_distance_expr: null,
     lookback_time_expr: null,
     comoving_volume_expr: null,
+    speed_of_light_expr: null,
+    etherington_eta_expr: null,
     embed_x_expr: null,
     embed_y_expr: null,
     embed_z_expr: null,
@@ -162,17 +166,18 @@ const SANDBOX_PRESETS: Array<{ labelKey: string; config: CustomModelConfigDto }>
     labelKey: "ui.sandbox.preset.vsl",
     config: makePresetConfig("sandbox_custom", {
       signature: "flat",
-      distance_expr: "let cz = c * (1 + beta_c * z); (cz / H0) * ln(1 + z)",
+      hubble_expr: "sqrt(0.3 * (1 + z)^3 + 0.7)",
+      speed_of_light_expr: "c * (1 + z)^alpha_vsl",
       parameters: [
         defaultH0Spec(),
         {
-          id: "beta_c",
-          label: "β_c",
-          symbol: "β_c",
+          id: "alpha_vsl",
+          label: "α_c",
+          symbol: "α_c",
           unit: null,
           default_value: 0.25,
-          min: -0.4,
-          max: 2.0,
+          min: -0.5,
+          max: 1.5,
           step: 0.05,
         },
       ],
@@ -199,6 +204,7 @@ const BASE_VAR_CHIPS: ReadonlyArray<{ label: string; insert: string }> = [
   { label: "z", insert: "z" },
   { label: "c", insert: "c" },
   { label: "d_C", insert: "d" },
+  { label: "d_M", insert: "dm" },
   { label: "α (ra)", insert: "ra" },
   { label: "δ (dec)", insert: "dec" },
 ];
@@ -439,12 +445,16 @@ export function mountSandboxWindow(
   const daInput = makeExprField("ui.sandbox.obs.da", "sandbox-da");
   const tlInput = makeExprField("ui.sandbox.obs.tl", "sandbox-tl");
   const vcInput = makeExprField("ui.sandbox.obs.vc", "sandbox-vc");
+  const czInput = makeExprField("ui.sandbox.obs.cz", "sandbox-cz");
+  const etaInput = makeExprField("ui.sandbox.obs.eta", "sandbox-eta");
   obsDetails.append(
     obsSummary,
     dlInput.parentElement!,
     daInput.parentElement!,
     tlInput.parentElement!,
     vcInput.parentElement!,
+    czInput.parentElement!,
+    etaInput.parentElement!,
   );
   body.append(obsDetails);
 
@@ -584,6 +594,8 @@ export function mountSandboxWindow(
       [daInput, ["d", "A"], "Mpc"],
       [tlInput, ["t", "L"], "Gyr"],
       [vcInput, ["V", "C"], "Mpc³"],
+      [czInput, ["c"], "km/s"],
+      [etaInput, ["η"], undefined],
       [exInput, ["x"], "Mpc"],
       [eyInput, ["y"], "Mpc"],
       [ezInput, ["z", "coord"], "Mpc"],
@@ -597,7 +609,9 @@ export function mountSandboxWindow(
       wysiwygSheet.append(buildWysiwygLine(mathSym(base, sub), rendered.node, unit));
     }
 
-    const hasDualityOverride = Boolean(dlInput.value.trim() || daInput.value.trim());
+    const hasDualityOverride = Boolean(
+      dlInput.value.trim() || daInput.value.trim() || etaInput.value.trim(),
+    );
     wysiwygSheet.append(
       mathEl(
         "div",
@@ -781,6 +795,8 @@ export function mountSandboxWindow(
       angular_diameter_distance_expr: optString(daInput.value),
       lookback_time_expr: optString(tlInput.value),
       comoving_volume_expr: optString(vcInput.value),
+      speed_of_light_expr: optString(czInput.value),
+      etherington_eta_expr: optString(etaInput.value),
       embed_x_expr: optString(exInput.value),
       embed_y_expr: optString(eyInput.value),
       embed_z_expr: optString(ezInput.value),
@@ -805,6 +821,8 @@ export function mountSandboxWindow(
     daInput.value = cfg.angular_diameter_distance_expr ?? "";
     tlInput.value = cfg.lookback_time_expr ?? "";
     vcInput.value = cfg.comoving_volume_expr ?? "";
+    czInput.value = cfg.speed_of_light_expr ?? "";
+    etaInput.value = cfg.etherington_eta_expr ?? "";
     exInput.value = cfg.embed_x_expr ?? "";
     eyInput.value = cfg.embed_y_expr ?? "";
     ezInput.value = cfg.embed_z_expr ?? "";
@@ -814,7 +832,16 @@ export function mountSandboxWindow(
     renderVarChips();
     syncPrimaryLabel();
     syncOk0Visibility();
-    if (dlInput.value || daInput.value || tlInput.value || vcInput.value) obsDetails.open = true;
+    if (
+      dlInput.value ||
+      daInput.value ||
+      tlInput.value ||
+      vcInput.value ||
+      czInput.value ||
+      etaInput.value
+    ) {
+      obsDetails.open = true;
+    }
     if (exInput.value || eyInput.value || ezInput.value || etInput.value) embedDetails.open = true;
   };
 

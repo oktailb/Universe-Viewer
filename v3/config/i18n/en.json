@@ -365,6 +365,8 @@
     "ui.sandbox.obs.da": "Angular diameter distance d_A(z) [Mpc]",
     "ui.sandbox.obs.tl": "Lookback time t_L(z) [Gyr]",
     "ui.sandbox.obs.vc": "Comoving volume V_C(z) [Mpc³]",
+    "ui.sandbox.obs.cz": "Speed of light c(z) [km/s]",
+    "ui.sandbox.obs.eta": "Etherington violation η(z): d_L = (1+z)^(1+η) D_M",
     "ui.sandbox.embed.title": "Free 4D embedding (optional: x, y, z, t)",
     "ui.sandbox.embed.hint": "Available variables: d, z, ra (rad), dec (rad), mag, c, H0 and your parameters.",
     "ui.sandbox.embed.x": "Coordinate x [Mpc]",

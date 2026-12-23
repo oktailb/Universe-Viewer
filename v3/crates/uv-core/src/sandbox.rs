@@ -86,6 +86,14 @@ pub struct EquationSource {
     /// Optional override for full-sky comoving volume $V_C(z)$ (in $\mathrm{Mpc}^3$; receives `d`, `z`, `c`, params).
     #[serde(default)]
     pub comoving_volume_expr: Option<String>,
+    /// Optional redshift-varying speed of light $c(z)$ (km/s; scales comoving distance integrand
+    /// $c(z')/H(z')$ without modifying lookback time $t_L(z)$).
+    #[serde(default)]
+    pub speed_of_light_expr: Option<String>,
+    /// Optional Etherington distance-duality violation exponent $\eta(z)$ such that
+    /// $d_L(z) = (1+z)^{1+\eta(z)} D_M(z)$ when no explicit `luminosity_distance_expr` override is set.
+    #[serde(default)]
+    pub etherington_eta_expr: Option<String>,
     /// Optional override for the 4D embedding $x$ coordinate (Mpc; receives `d`, `z`, `ra`, `dec`, `mag`, `c`, params).
     #[serde(default)]
     pub embed_x_expr: Option<String>,
@@ -706,6 +714,8 @@ pub struct EquationProgram {
     angular_diameter_distance_ast: Option<Expr>,
     lookback_time_ast: Option<Expr>,
     comoving_volume_ast: Option<Expr>,
+    speed_of_light_ast: Option<Expr>,
+    etherington_eta_ast: Option<Expr>,
     embed_x_ast: Option<Expr>,
     embed_y_ast: Option<Expr>,
     embed_z_ast: Option<Expr>,
@@ -724,6 +734,8 @@ impl EquationProgram {
             compile_optional(source.angular_diameter_distance_expr.as_deref())?;
         let lookback_time_ast = compile_optional(source.lookback_time_expr.as_deref())?;
         let comoving_volume_ast = compile_optional(source.comoving_volume_expr.as_deref())?;
+        let speed_of_light_ast = compile_optional(source.speed_of_light_expr.as_deref())?;
+        let etherington_eta_ast = compile_optional(source.etherington_eta_expr.as_deref())?;
         let embed_x_ast = compile_optional(source.embed_x_expr.as_deref())?;
         let embed_y_ast = compile_optional(source.embed_y_expr.as_deref())?;
         let embed_z_ast = compile_optional(source.embed_z_expr.as_deref())?;
@@ -745,6 +757,8 @@ impl EquationProgram {
             angular_diameter_distance_ast,
             lookback_time_ast,
             comoving_volume_ast,
+            speed_of_light_ast,
+            etherington_eta_ast,
             embed_x_ast,
             embed_y_ast,
             embed_z_ast,
@@ -765,6 +779,11 @@ impl EquationProgram {
     /// Returns `true` if a direct $d(z)$ expression is compiled.
     pub fn has_distance(&self) -> bool {
         self.distance_ast.is_some()
+    }
+
+    /// Returns `true` if a custom speed-of-light $c(z)$ expression is compiled.
+    pub fn has_speed_of_light(&self) -> bool {
+        self.speed_of_light_ast.is_some()
     }
 
     /// Returns `true` if at least one 4D embedding axis override is compiled.
@@ -815,6 +834,22 @@ impl EquationProgram {
         vars: &BTreeMap<String, f64>,
     ) -> Result<Option<f64>, SandboxError> {
         eval_opt(&self.comoving_volume_ast, vars)
+    }
+
+    /// Evaluates the compiled varying speed-of-light $c(z)$ expression if present (km/s).
+    pub fn eval_speed_of_light(
+        &self,
+        vars: &BTreeMap<String, f64>,
+    ) -> Result<Option<f64>, SandboxError> {
+        eval_opt(&self.speed_of_light_ast, vars)
+    }
+
+    /// Evaluates the compiled Etherington duality exponent $\eta(z)$ if present.
+    pub fn eval_etherington_eta(
+        &self,
+        vars: &BTreeMap<String, f64>,
+    ) -> Result<Option<f64>, SandboxError> {
+        eval_opt(&self.etherington_eta_ast, vars)
     }
 
     /// Evaluates the compiled 4D embedding $x$ override if present.

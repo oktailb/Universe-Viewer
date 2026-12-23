@@ -283,6 +283,8 @@ impl CosmologyModel for TiredLightModel {
             angular_diameter_distance_expr: Some("d".to_string()),
             lookback_time_expr: None,
             comoving_volume_expr: Some("(4 / 3) * pi * d^3".to_string()),
+            speed_of_light_expr: None,
+            etherington_eta_expr: None,
             embed_x_expr: None,
             embed_y_expr: None,
             embed_z_expr: None,

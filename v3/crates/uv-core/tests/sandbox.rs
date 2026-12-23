@@ -923,6 +923,8 @@ fn observable_overrides_reproduce_exact_non_etherington_tired_light_and_custom_v
         angular_diameter_distance_expr: Some("d".to_string()),
         lookback_time_expr: Some("2.5 * z".to_string()),
         comoving_volume_expr: Some("(4 / 3) * pi * d^3".to_string()),
+        speed_of_light_expr: None,
+        etherington_eta_expr: None,
         embed_x_expr: None,
         embed_y_expr: None,
         embed_z_expr: None,
@@ -1010,6 +1012,8 @@ fn free_4d_embedding_overrides_and_json_roundtrip() {
         angular_diameter_distance_expr: None,
         lookback_time_expr: None,
         comoving_volume_expr: None,
+        speed_of_light_expr: None,
+        etherington_eta_expr: None,
         embed_x_expr: None,
         embed_y_expr: None,
         embed_z_expr: None,
@@ -1174,6 +1178,8 @@ fn sandbox_extended_mutation_hardening() {
         angular_diameter_distance_expr: None,
         lookback_time_expr: None,
         comoving_volume_expr: None,
+        speed_of_light_expr: None,
+        etherington_eta_expr: None,
         embed_x_expr: None,
         embed_y_expr: None,
         embed_z_expr: None,
@@ -1373,4 +1379,100 @@ fn extended_builtin_presets_match_analytical_identities_and_export_templates() {
         let d_rebuilt = rebuilt.comoving_distance_at(1.0).unwrap().unwrap();
         assert_rel_close(d_orig, d_rebuilt, 1e-9, &format!("template roundtrip {id}"));
     }
+}
+
+#[test]
+fn vsl_coupled_c_of_z_and_etherington_eta_preserve_lookback_and_duality_violation() {
+    use uv_core::config::NumericsConfig;
+
+    // 1. VSL preset: c(z) = c * (1+z)^alpha_vsl scales D_C(z) without distorting t_L(z) or E(z).
+    let numerics = NumericsConfig::default_preset().unwrap();
+    let mut vsl0 = CustomEquationModel::vsl();
+    vsl0.set_parameter("alpha_vsl", 0.0).unwrap();
+    let mut vsl_pos = CustomEquationModel::vsl();
+    vsl_pos.set_parameter("alpha_vsl", 0.5).unwrap();
+
+    let obs0 = vsl0.observables_at(TEST_Z).unwrap();
+    let obs_pos = vsl_pos.observables_at(TEST_Z).unwrap();
+    assert_rel_close(
+        obs_pos.lookback_time_gyr.unwrap(),
+        obs0.lookback_time_gyr.unwrap(),
+        ANALYTICAL_REL_TOL,
+        "VSL t_L(z) invariant under c(z)",
+    );
+    assert!(
+        obs_pos.comoving_distance_mpc.unwrap() > obs0.comoving_distance_mpc.unwrap() * 1.15,
+        "VSL c(z) > c0 must expand D_C(z): alpha=0.5 gave {:?} vs alpha=0 {:?}",
+        obs_pos.comoving_distance_mpc,
+        obs0.comoving_distance_mpc
+    );
+    let table = vsl_pos
+        .tabulate_comoving_distance(0.0, TEST_Z, 16, numerics.quadrature)
+        .unwrap();
+    assert_rel_close(
+        *table.last().unwrap(),
+        obs_pos.comoving_distance_mpc.unwrap(),
+        1e-7,
+        "tabulate_comoving_distance couples c(z)",
+    );
+
+    // Non-positive c(z) cleanly returns InvalidDomain.
+    let mut vsl_bad = CustomEquationModel::from_config(CustomModelConfig {
+        speed_of_light_expr: Some("c * (1 - 2 * z)".to_string()),
+        ..vsl0.to_config()
+    })
+    .unwrap();
+    assert_eq!(
+        vsl_bad.comoving_distance_at(1.0).unwrap_err().i18n_key(),
+        "error.model.invalid_domain"
+    );
+    vsl_bad.set_parameter("alpha_vsl", 0.1).unwrap();
+
+    // 2. Etherington duality exponent eta(z) gives D_L = (1+z)^(1+eta) * D_M in curved H^3 geometry
+    //    while `dm` binding also works cleanly inside explicit d_L(z) overrides.
+    let milne_tpl = CustomEquationModel::milne().to_config();
+    let eta_val = 0.25_f64;
+    let eta_cfg = CustomModelConfig {
+        id: "milne_eta".to_string(),
+        etherington_eta_expr: Some("0.25".to_string()),
+        ..milne_tpl.clone()
+    };
+    let eta_model = CustomEquationModel::from_config(eta_cfg).unwrap();
+    let obs_eta = eta_model.observables_at(TEST_Z).unwrap();
+    let d_a = obs_eta.angular_diameter_distance_mpc.unwrap();
+    let d_m = d_a * (1.0 + TEST_Z);
+    assert_rel_close(
+        obs_eta.luminosity_distance_mpc.unwrap(),
+        (1.0 + TEST_Z).powf(1.0 + eta_val) * d_m,
+        ANALYTICAL_REL_TOL,
+        "Etherington violation (1+z)^(1+eta) * D_M",
+    );
+
+    let dm_cfg = CustomModelConfig {
+        id: "milne_dm".to_string(),
+        luminosity_distance_expr: Some("(1 + z)^1.4 * dm".to_string()),
+        ..milne_tpl
+    };
+    let dm_model = CustomEquationModel::from_config(dm_cfg).unwrap();
+    let obs_dm = dm_model.observables_at(TEST_Z).unwrap();
+    assert_rel_close(
+        obs_dm.luminosity_distance_mpc.unwrap(),
+        (1.0 + TEST_Z).powf(1.4) * (obs_dm.angular_diameter_distance_mpc.unwrap() * (1.0 + TEST_Z)),
+        ANALYTICAL_REL_TOL,
+        "Explicit dm binding in d_L override",
+    );
+
+    // 3. Config JSON roundtrip preserves both speed_of_light_expr and etherington_eta_expr.
+    let rt_json = CustomEquationModel::vsl()
+        .to_config()
+        .to_json_pretty()
+        .unwrap();
+    let rt_cfg = CustomModelConfig::from_json(&rt_json).unwrap();
+    assert_eq!(
+        rt_cfg.speed_of_light_expr.as_deref(),
+        Some("c * (1 + z)^alpha_vsl")
+    );
+    let eta_rt_json = eta_model.to_config().to_json_pretty().unwrap();
+    let eta_rt_cfg = CustomModelConfig::from_json(&eta_rt_json).unwrap();
+    assert_eq!(eta_rt_cfg.etherington_eta_expr.as_deref(), Some("0.25"));
 }

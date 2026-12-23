@@ -365,6 +365,8 @@
     "ui.sandbox.obs.da": "Distance angulaire d_A(z) [Mpc]",
     "ui.sandbox.obs.tl": "Temps de regard en arrière t_L(z) [Gyr]",
     "ui.sandbox.obs.vc": "Volume comobile V_C(z) [Mpc³]",
+    "ui.sandbox.obs.cz": "Vitesse de la lumière c(z) [km/s]",
+    "ui.sandbox.obs.eta": "Violation d'Etherington η(z) : d_L = (1+z)^(1+η) D_M",
     "ui.sandbox.embed.title": "Plongement 4D libre (optionnel : x, y, z, t)",
     "ui.sandbox.embed.hint": "Variables disponibles : d, z, ra (rad), dec (rad), mag, c, H0 et vos paramètres.",
     "ui.sandbox.embed.x": "Coordonnée x [Mpc]",

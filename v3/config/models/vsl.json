@@ -3,7 +3,8 @@
   "name_key": "model.vsl.name",
   "description_key": "model.vsl.description",
   "signature": "flat",
-  "hubble_expr": "sqrt(Om0 * (1 + z)^3 + (1 - Om0)) * (1 + z)^(-alpha_vsl)",
+  "hubble_expr": "sqrt(Om0 * (1 + z)^3 + (1 - Om0))",
+  "speed_of_light_expr": "c * (1 + z)^alpha_vsl",
   "parameters": [
     {
       "id": "H0",

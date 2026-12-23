@@ -365,6 +365,8 @@
     "ui.sandbox.obs.da": "Distancia angular d_A(z) [Mpc]",
     "ui.sandbox.obs.tl": "Tiempo retrospectivo t_L(z) [Gyr]",
     "ui.sandbox.obs.vc": "Volumen comóvil V_C(z) [Mpc³]",
+    "ui.sandbox.obs.cz": "Velocidad de la luz c(z) [km/s]",
+    "ui.sandbox.obs.eta": "Violación de Etherington η(z): d_L = (1+z)^(1+η) D_M",
     "ui.sandbox.embed.title": "Inmersión 4D libre (opcional: x, y, z, t)",
     "ui.sandbox.embed.hint": "Variables disponibles: d, z, ra (rad), dec (rad), mag, c, H0 y sus parámetros.",
     "ui.sandbox.embed.x": "Coordenada x [Mpc]",

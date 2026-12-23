@@ -77,6 +77,8 @@ const PARAM_H0: &str = "H0";
 const VAR_REDSHIFT: &str = "z";
 /// Comoving distance variable name bound in observable & embedding contexts (Mpc).
 const VAR_DISTANCE: &str = "d";
+/// Transverse comoving distance $D_M(z)$ variable name bound in observable contexts (Mpc).
+const VAR_TRANSVERSE_DISTANCE: &str = "dm";
 /// Right ascension variable name bound in 4D embedding contexts (rad).
 const VAR_RA: &str = "ra";
 /// Declination variable name bound in 4D embedding contexts (rad).
@@ -185,6 +187,8 @@ impl CustomEquationModel {
             angular_diameter_distance_expr: config.angular_diameter_distance_expr,
             lookback_time_expr: config.lookback_time_expr,
             comoving_volume_expr: config.comoving_volume_expr,
+            speed_of_light_expr: config.speed_of_light_expr,
+            etherington_eta_expr: config.etherington_eta_expr,
             embed_x_expr: config.embed_x_expr,
             embed_y_expr: config.embed_y_expr,
             embed_z_expr: config.embed_z_expr,
@@ -347,6 +351,8 @@ impl CustomEquationModel {
             angular_diameter_distance_expr: src.angular_diameter_distance_expr.clone(),
             lookback_time_expr: src.lookback_time_expr.clone(),
             comoving_volume_expr: src.comoving_volume_expr.clone(),
+            speed_of_light_expr: src.speed_of_light_expr.clone(),
+            etherington_eta_expr: src.etherington_eta_expr.clone(),
             embed_x_expr: src.embed_x_expr.clone(),
             embed_y_expr: src.embed_y_expr.clone(),
             embed_z_expr: src.embed_z_expr.clone(),
@@ -369,16 +375,19 @@ impl CustomEquationModel {
         vars
     }
 
-    /// Builds an evaluation context enriched with radial comoving distance `d` (Mpc).
-    fn eval_vars_with_distance(&self, z: f64, d_c: f64) -> BTreeMap<String, f64> {
+    /// Builds an evaluation context enriched with radial comoving distance `d` and transverse
+    /// comoving distance `dm` (Mpc).
+    fn eval_vars_with_distances(&self, z: f64, d_c: f64, d_m: f64) -> BTreeMap<String, f64> {
         let mut vars = self.eval_vars(z);
         vars.insert(VAR_DISTANCE.to_string(), d_c);
+        vars.insert(VAR_TRANSVERSE_DISTANCE.to_string(), d_m);
         vars
     }
 
     /// Builds an evaluation context for 4D embedding overrides (`z`, `d`, `ra`, `dec`, `mag`, `c`, params).
     fn eval_vars_for_object(&self, obj: &CatalogObject, d_c: f64) -> BTreeMap<String, f64> {
-        let mut vars = self.eval_vars_with_distance(obj.redshift, d_c);
+        let mut vars = self.eval_vars(obj.redshift);
+        vars.insert(VAR_DISTANCE.to_string(), d_c);
         vars.insert(VAR_RA.to_string(), obj.ra_rad);
         vars.insert(VAR_DEC.to_string(), obj.dec_rad);
         vars.insert(VAR_MAG.to_string(), obj.magnitude.unwrap_or(0.0));
@@ -444,6 +453,26 @@ impl CustomEquationModel {
         }
     }
 
+    fn eval_speed_of_light_ratio(&self, z: f64) -> Result<f64, ModelError> {
+        if !self.program.has_speed_of_light() {
+            return Ok(1.0);
+        }
+        let vars = self.eval_vars(z);
+        match self
+            .program
+            .eval_speed_of_light(&vars)
+            .map_err(map_sandbox_error)?
+        {
+            Some(c_z) => {
+                if !c_z.is_finite() || c_z <= 0.0 {
+                    return Err(ModelError::InvalidDomain);
+                }
+                Ok(c_z / self.constants.speed_of_light_km_s)
+            }
+            None => Ok(1.0),
+        }
+    }
+
     /// Evaluates radial comoving distance $D_C(z)$, in Mpc, returning `(d_c, uses_hubble)`.
     fn comoving_distance_mpc(&self, z: f64) -> Result<(f64, bool), ModelError> {
         let vars = self.eval_vars(z);
@@ -467,7 +496,8 @@ impl CustomEquationModel {
         let integral = integrate(
             |zp| {
                 let e_z = self.eval_hubble(zp)?.ok_or(ModelError::InvalidDomain)?;
-                Ok(1.0 / e_z)
+                let c_ratio = self.eval_speed_of_light_ratio(zp)?;
+                Ok(c_ratio / e_z)
             },
             0.0,
             z,
@@ -621,8 +651,8 @@ impl CosmologyModel for CustomEquationModel {
             });
         }
         let (d_c, uses_hubble) = self.comoving_distance_mpc(z)?;
-        let obs_vars = self.eval_vars_with_distance(z, d_c);
         let d_m = self.transverse_comoving_distance_mpc(d_c)?;
+        let obs_vars = self.eval_vars_with_distances(z, d_c, d_m);
         let one_plus_z = 1.0 + z;
         let d_l = match self
             .program
@@ -635,7 +665,23 @@ impl CosmologyModel for CustomEquationModel {
                 }
                 v
             }
-            None => one_plus_z * d_m,
+            None => match self
+                .program
+                .eval_etherington_eta(&obs_vars)
+                .map_err(map_sandbox_error)?
+            {
+                Some(eta) => {
+                    if !eta.is_finite() {
+                        return Err(ModelError::InvalidDomain);
+                    }
+                    let v = one_plus_z.powf(1.0 + eta) * d_m;
+                    if !v.is_finite() || v < 0.0 {
+                        return Err(ModelError::InvalidDomain);
+                    }
+                    v
+                }
+                None => one_plus_z * d_m,
+            },
         };
         let d_a = match self
             .program
@@ -719,7 +765,8 @@ impl CosmologyModel for CustomEquationModel {
         {
             return Err(ModelError::InvalidDomain);
         }
-        let obs_vars = self.eval_vars_with_distance(z, comoving_distance_mpc);
+        let d_m = self.transverse_comoving_distance_mpc(comoving_distance_mpc)?;
+        let obs_vars = self.eval_vars_with_distances(z, comoving_distance_mpc, d_m);
         if let Some(v) = self
             .program
             .eval_angular_diameter_distance(&obs_vars)
@@ -730,7 +777,6 @@ impl CosmologyModel for CustomEquationModel {
             }
             return Ok(Some(v));
         }
-        let d_m = self.transverse_comoving_distance_mpc(comoving_distance_mpc)?;
         Ok(Some(d_m / (1.0 + z)))
     }
 
@@ -742,7 +788,8 @@ impl CosmologyModel for CustomEquationModel {
             });
         }
         let (d_c, _) = self.comoving_distance_mpc(z)?;
-        let obs_vars = self.eval_vars_with_distance(z, d_c);
+        let d_m = self.transverse_comoving_distance_mpc(d_c)?;
+        let obs_vars = self.eval_vars_with_distances(z, d_c, d_m);
         let comoving_volume_mpc3 = match self
             .program
             .eval_comoving_volume(&obs_vars)
@@ -796,7 +843,8 @@ impl CosmologyModel for CustomEquationModel {
             return tabulate_integral(
                 |zp| {
                     let e_z = self.eval_hubble(zp)?.ok_or(ModelError::InvalidDomain)?;
-                    Ok(1.0 / e_z)
+                    let c_ratio = self.eval_speed_of_light_ratio(zp)?;
+                    Ok(c_ratio / e_z)
                 },
                 self.hubble_distance_mpc()?,
                 z_min,

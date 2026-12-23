@@ -74,6 +74,8 @@ export interface SandboxFormulaSnapshot {
   angular_diameter_distance_expr?: string | null;
   lookback_time_expr?: string | null;
   comoving_volume_expr?: string | null;
+  speed_of_light_expr?: string | null;
+  etherington_eta_expr?: string | null;
   embed_x_expr?: string | null;
   embed_y_expr?: string | null;
   embed_z_expr?: string | null;
@@ -399,7 +401,7 @@ export function buildModelEquationsBlock(slotData: ReportModelSlotData): HTMLEle
       eqLine(
         eqFrag(eqSym("D", "C"), "(z)"),
         buildComovingIntegralNode(),
-        "D_H = c / H₀ [Mpc]",
+        sb.speed_of_light_expr ? "D_H(z) = c(z) / H₀ [Mpc]" : "D_H = c / H₀ [Mpc]",
       ),
     );
   } else if (sb?.distance_expr) {
@@ -416,7 +418,19 @@ export function buildModelEquationsBlock(slotData: ReportModelSlotData): HTMLEle
   const daExpr = sb?.angular_diameter_distance_expr ?? sb?.d_a_expr;
   const tlExpr = sb?.lookback_time_expr ?? sb?.lookback_expr;
   const vcExpr = sb?.comoving_volume_expr ?? sb?.v_c_expr;
+  const czExpr = sb?.speed_of_light_expr;
+  const etaExpr = sb?.etherington_eta_expr;
 
+  if (czExpr) box.append(eqLine("c(z)", renderMathExpression(czExpr, mathOpts).node, "km/s"));
+  if (etaExpr) {
+    box.append(
+      eqLine(
+        "η(z)",
+        renderMathExpression(etaExpr, mathOpts).node,
+        "d_L = (1 + z)^(1 + η) D_M",
+      ),
+    );
+  }
   if (dlExpr) box.append(eqLine(eqFrag(eqSym("d", "L"), "(z)"), renderMathExpression(dlExpr, mathOpts).node));
   if (daExpr) box.append(eqLine(eqFrag(eqSym("d", "A"), "(z)"), renderMathExpression(daExpr, mathOpts).node));
   if (tlExpr) box.append(eqLine(eqFrag(eqSym("t", "L"), "(z)"), renderMathExpression(tlExpr, mathOpts).node));
@@ -426,7 +440,7 @@ export function buildModelEquationsBlock(slotData: ReportModelSlotData): HTMLEle
       "div",
       "eq-note",
       t(
-        dlExpr || daExpr
+        dlExpr || daExpr || etaExpr
           ? "ui.sandbox.wysiwyg.etherington_overridden"
           : "ui.sandbox.wysiwyg.etherington_assumed",
       ),

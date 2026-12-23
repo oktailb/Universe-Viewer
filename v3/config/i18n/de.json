@@ -365,6 +365,8 @@
     "ui.sandbox.obs.da": "Winkeldurchmesser-Distanz d_A(z) [Mpc]",
     "ui.sandbox.obs.tl": "Rückblickzeit t_L(z) [Gyr]",
     "ui.sandbox.obs.vc": "Mitbewegtes Volumen V_C(z) [Mpc³]",
+    "ui.sandbox.obs.cz": "Lichtgeschwindigkeit c(z) [km/s]",
+    "ui.sandbox.obs.eta": "Etherington-Verletzung η(z): d_L = (1+z)^(1+η) D_M",
     "ui.sandbox.embed.title": "Freie 4D-Einbettung (optional: x, y, z, t)",
     "ui.sandbox.embed.hint": "Verfügbare Variablen: d, z, ra (rad), dec (rad), mag, c, H0 und Ihre Parameter.",
     "ui.sandbox.embed.x": "Koordinate x [Mpc]",

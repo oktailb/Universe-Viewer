@@ -1,49 +1,45 @@
 # Universe Viewer — ROADMAP (V3)
 
-## 1. Socle acquis (V3 opérationnelle)
+## 1. Socle acquis (V3.0 opérationnelle)
 
-La base scientifique, WASM et WebGL2 de **Universe Viewer V3** (`v3/`) est fonctionnelle, testée et déployable :
+La base scientifique, WASM et WebGL2 de **Universe Viewer V3** (`v3/`) est fonctionnelle, validée et déployable :
 
 - **Cœur scientifique Rust pur (`v3/crates/uv-core`)** :
-  - **13 modèles intégrés** + évaluateur live **Sandbox** (`sandbox.rs`, `CustomEquationModel`) : FLRW courbe ($w_0 w_a$CDM), Lumière fatiguée, Milne, $R_h = ct$, Einstein–de Sitter, de Sitter, Radiatif pur, DGP 5D, Gaz de Chaplygin généralisé, Cardassian, SIV, Cosmographie cinématique $(q_0, j_0)$ et Janus bimétrique.
-  - Géométrie 4D ($S^3, H^3, \mathbb{R}^3$), projections 3D (*orthogonale, stéréographique, gnomonique*), 6 vues orthogonales, hypercube 4D, distances géodésiques exactes, cône isotrope sur $S^2$.
-  - Tolérances & constantes externes (`v3/config/constants.json`, `numerics.json`, `models/*.json`), validation croisée Astropy ($< 10^{-8}$) et campagnes de tests de mutation (`cargo-mutants`).
-  - Gestion non bloquante des catalogues sortant partiellement du domaine d'un modèle (projection directionnelle sur sphère horizon et comptage explicite).
+  - **13 modèles intégrés** (`flrw_lcdm`, lumière fatiguée, Milne, $R_h = ct$, Einstein–de Sitter, de Sitter, radiatif pur, DGP 5D, gaz de Chaplygin généralisé, Cardassian, SIV, cosmographie cinématique $(q_0, j_0)$, Janus bimétrique), **presets externes** (`vsl.json`, `bounce_torsion.json`, `mond_effective.json`) et évaluateur live **Sandbox** (`sandbox.rs`, `CustomEquationModel`).
+  - **Cosmographie 4D & topologies compactes** : plongement exact ($S^3 \subset \mathbb{R}^4$, $H^3 \subset \mathbb{R}^{3,1}$, $\mathbb{R}^3$), projections 3D (*orthogonale, stéréographique, gnomonique*), 6 vues orthogonales, hypercube 4D, distances géodésiques exactes, bascule radiale $d_C(z) / d_A(z)$, filtre d'époque $[t_{L,\min}, t_{L,\max}]$, cône isotrope sur $S^2$ (avec option $\sigma_v$), et topologies multiconnexes **tore plat $T^3$** / **dodécaèdre de Poincaré $S^3/I^*$**.
+  - **Diagnostics statistiques & plan des paramètres** : plan $(\Omega_m, \Omega_\Lambda)$ (frontières analytiques, iso-âge $t_0 \pm \Delta t_0$, cellules causales à $z_{\mathrm{dec}}$), courbes comparatives A/B dont distorsion de volume $(dV_B/dz)/(dV_A/dz)$, histogramme $N(z)$, test radial $V/V_{\max}$ (KS $D$, $\chi^2_\nu$), fonctions de corrélation 1D $\xi(r)$ et 2D $\xi(r_\perp, r_\parallel)$ (Landy–Szalay).
+  - **Précision & robustesse** : constantes et tolérances externalisées (`v3/config/constants.json`, `numerics.json`), validation croisée Astropy ($< 10^{-8}$), tests de mutation (`cargo-mutants`) et gestion non bloquante des domaines partiels.
 - **Passerelle WASM (`v3/crates/uv-wasm`) & Interface Web (`v3/web`)** :
-  - Rendu WebGL2 (+ fallback Canvas 2D) et 6 vues 2D haute densité (`Uint32Array`), zoom/pan synchronisé, marqueur Terre, *Localize Zoom*, mode comparatif A/B (split / fondu), coloration par observables (LUT perceptuelles), règle géodésique 2 clics.
-  - Fenêtres flottantes : **Plan $(\Omega_m, \Omega_\Lambda)$** (iso-âge configurable $t_0 \pm \Delta t_0$ et cellules causales), **Courbes diagnostiques** ($d(z)$, $t_L(z)$, $a(t)$, $1/\sqrt{P(a)}$, $N(z)$, $\xi(r)$ en mode simple ou grille 2×2), **Sandbox** avec aperçu mathématique WYSIWYG et clonage de modèles, **Couleurs**, **À propos**.
-  - Import/export complet : fichiers locaux (ASCII, CSV/TSV, JSON/TAP, VOTable XML, HTML, FITS, `.gz`), connecteurs **SDSS DR17** et **Gaia DR3** par tranches avec reprise, cache IndexedDB, exports **PNG / SVG / VOTable / CSV / rapport PDF complet (annexe de thèse)** et partage par URL.
-  - Internationalisation complète en **4 langues** (`fr`, `en`, `es`, `de`) avec sélecteur temps réel.
+  - Exécution asynchrone dans un Web Worker dédié (`wasmWorker.ts` / `wasmClient.ts`) avec transfert *zero-copy* (`Transferable`) pour catalogues $> 10^6$ objets, rendu WebGL2 (+ fallback Canvas 2D), mode comparatif A/B, règle géodésique 2 clics.
+  - Connecteurs locaux (ASCII, CSV/TSV, JSON/TAP, VOTable XML, HTML, FITS, `.gz`) et distants (**SDSS DR17**, **Gaia DR3**) avec cache IndexedDB, exports **CSV / VOTable / JSON / PNG / SVG / rapport PDF complet (annexe de thèse)** et interface en **4 langues** (`fr`, `en`, `es`, `de`).
 
 ---
 
-## 2. Priorité 1 (Top 1) — Statistique anisotrope & métriques d'homogénéité A/B
+## 2. Chantier prioritaire — Rigueur statistique sur relevés réels (biais de sélection & estimateurs)
 
-Axes scientifiques prioritaires pour l'exploitation quantitative de vrais relevés (`SDSS`, `Gaia`, `Burbridge`) :
+Points de vigilance identifiés lors de la revue scientifique du moteur pour l'exploitation quantitative de catalogues observationnels profonds (SDSS, Gaia, relevés de quasars) :
 
-- [x] **Fonction de corrélation 2D $\xi(r_\perp, r_\parallel)$ (distorsions dans l'espace des redshifts)** *(fait — carte thermique Canvas/SVG, décomposition ligne de visée et $\sigma_v$ pédagogique sur cône isotrope)*
-  - Décomposer chaque séparation de paires $(\vec{x}_i, \vec{x}_j)$ selon la ligne de visée moyenne (composante radiale $r_\parallel$ et transverse $r_\perp$) via l'estimateur de Landy–Szalay.
-  - Visualiser directement sur les données les signatures observationnelles réelles : allongement radial aux petites échelles (*Fingers of God*) et aplatissement Kaiser aux grandes échelles (sans altération artificielle des positions individuelles du catalogue).
-  - Option pédagogique sur le *cône isotrope synthétique* : injection d'un champ de vitesses aléatoires $\sigma_v$ pour illustrer la déformation en $z_{\mathrm{obs}}$.
-- [x] **Distorsion de volume A/B & test d'homogénéité radiale ($V/V_{\max}$)** *(fait — courbe différentielle $(dV_B/dz)/(dV_A/dz)$, statistique $V/V_{\max}$, KS $D$, $\chi^2_\nu$ et fiche PDF)*
-
----
-
-## 3. Priorité 2 (Top 2) — Cône de lumière passé & topologies compactes
-
-Axes cosmographiques et géométriques fidèles à l'esprit historique CPT Marseille :
-
-- [x] **Cône de lumière passé, tranches temporelles & bascule $d_C$ / $d_A$**
-  - Ajouter un mode de visualisation en **distance diamètre angulaire physique $d_A(z)$** (en plus de $d_C(z)$) afin d'observer directement l'inversion d'échelle angulaire à grand $z$ et d'afficher l'équivalence $\theta \leftrightarrow \mathrm{kpc}$.
-  - Ajouter un filtre/curseur de **tranche d'époque cosmique** $[t_{L,\min}, t_{L,\max}]$ et un graphe espace-temps $(d_C(z), t_L(z))$ reliant distance observée et âge à l'émission.
-- [x] **Topologies compactes (espaces multiconnexes)**
-  - **Tore plat $T^3$** : repliement périodique de taille fondamentale $L_x \times L_y \times L_z$ réglable, pavage visuel des mailles voisines en 3D/6 vues et distance géodésique minimale (*images fantômes*).
-  - **Extension $S^3$** : espace dodécaédrique de Poincaré (générateurs $I^*$) pour les modèles fermés courbes ($\Omega_k < 0$).
+- **Test $V/V_{\max}$ & effet Malmquist (`uv-core::diagnostics`)** :
+  - Distinguer explicitement dans l'interface et le rapport PDF l'homogénéité en volume géométrique (valide pour un échantillon complet en volume ou synthétique) du véritable test de Schmidt (1968) pour un catalogue limité en flux.
+  - Introduire une modélisation optionnelle de la limite en magnitude apparente $m_{\lim}$ (avec correction $K(z)$ simple et $D_L(z)$) ou d'une fonction de sélection radiale $S(z) / n(z)$ afin d'éviter de confondre géométrie cosmologique et biais de sélection.
+- **Estimateur de Landy–Szalay $\xi(r)$ & $\xi(r_\perp, r_\parallel)$ haute fidélité** :
+  - Supporter un masque angulaire réaliste et un profil radial $n(z)$ empirique/lissé (ou un catalogue aléatoire importé) en complément du cône englobant uniforme actuel.
+  - Lever le plafond de sous-échantillonnage $O(N^2)$ (`MAX_CORR_DATA_SAMPLES = 600`) via un partitionnement spatial (grille / arbre) pour exploiter des relevés massifs.
+  - Remplacer ou compléter l'approximation poissonienne de $\sigma_\xi$ par un rééchantillonnage (*jackknife* spatial par sous-régions ou *bootstrap*) capturant la covariance des paires.
 
 ---
 
-## 4. Priorité 3 — Compléments cosmologiques & mise à l'échelle
+## 3. Chantier géométrique & topologique — Courbure forte et espaces multiconnexes
 
-- [x] **Presets alternatifs complémentaires (`v3/config/models/`)** : modèles prêts à l'emploi pour constantes variables (VSL $c(z)$), cosmologie à rebond / torsion (type Poplawski) et paramétrisation MOND effective (`vsl.json`, `bounce_torsion.json`, `mond_effective.json`).
-- [x] **Export JSON d'une sélection hypercube 4D** (en complément des exports CSV et VOTable déjà actifs).
-- [x] **Web Worker pour très gros catalogues ($> 10^6$ objets)** : déport asynchrone de l'intégration/tabulation et du plongement 4D hors du thread principal (`wasmWorker.ts` / `wasmClient.ts` avec transfert zero-copy `Transferable`).
+- **Décomposition $(r_\perp, r_\parallel)$ exacte en géométrie courbe (`pair_perp_para`)** :
+  - Passer de la projection sur la médiane cartésienne 3D rééchelonnée par $d_{\mathrm{geod}} / \|\Delta \vec{x}\|_3$ à une projection tangente géodésique exacte sur $S^3$ et $H^3$ le long de la géodésique reliant l'observateur au point milieu sur la variété (indispensable aux grandes séparations devant $R_0$).
+- **Corrélation à 2 points dans les topologies compactes ($T^3$, $S^3/I^*$)** :
+  - Relier `CompactTopologyConfig::minimal_geodesic_distance` aux compteurs de paires de $\xi(r)$ et $\xi(r_\perp, r_\parallel)$ pour permettre l'étude directe des signatures topologiques (paires fantômes / échelle d'injectivité).
+
+---
+
+## 4. Chantier physique — Hypothèses des modèles phénoménologiques & Sandbox
+
+- **Dualité d'Etherington & modèles non métriques / à constantes variables** :
+  - Expliciter dans le Sandbox et le rapport PDF que les modèles définis par $d(z)$ directe (`distance_expr`, ex. `janus.json`) ou par $E(z)$ effectif (ex. `vsl.json`) utilisent par défaut les relations FLRW standard $D_L = (1+z) D_M$, $D_A = D_M/(1+z)$ et $V_C(z)$ associées à la signature choisie.
+  - Permettre la surcharge optionnelle de $D_L(z)$ / $D_A(z)$ (ou de la variation effective $c(z)$ dans $D_H$ et les temps de regard) dans `CustomEquationModel` pour les théories violant la dualité de distance ou la constance de $c$.

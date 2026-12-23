@@ -93,6 +93,8 @@ describe("Frontend contracts", () => {
         expect(t("ui.about.title")).not.toBe("ui.about.title");
         expect(t("ui.about.credits_heading")).not.toBe("ui.about.credits_heading");
         expect(t("ui.sandbox.wysiwyg.title")).not.toBe("ui.sandbox.wysiwyg.title");
+        expect(t("ui.sandbox.wysiwyg.etherington_assumed")).not.toBe("ui.sandbox.wysiwyg.etherington_assumed");
+        expect(t("ui.sandbox.wysiwyg.etherington_overridden")).not.toBe("ui.sandbox.wysiwyg.etherington_overridden");
         expect(t("ui.sandbox.presets.title")).not.toBe("ui.sandbox.presets.title");
         expect(t("ui.sandbox.palette.label")).not.toBe("ui.sandbox.palette.label");
         expect(t("ui.sandbox.template.load")).not.toBe("ui.sandbox.template.load");

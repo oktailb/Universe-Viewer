@@ -367,6 +367,9 @@ export function buildModelEquationsBlock(slotData: ReportModelSlotData): HTMLEle
     siv: "Maeder (2017) / de Jesus (2018), Invariance d'échelle du vide (ℝ³)",
     cosmography: "Cattoën & Visser (2007), série cosmographique y = z/(1+z)",
     janus: "D'Agostini & Petit (2018), modèle alternatif · domaine 1 + 2 q₀ z > 0",
+    vsl: "Vitesse de la lumière variable effective c(z) = c₀ (1+z)^α_c (ℝ³)",
+    bounce_torsion: "Cosmologie à rebond non singulière (torsion −Ω_tor (1+z)⁶, ℝ³)",
+    mond_effective: "Paramétrisation effective type MOND à grand z (ℝ³)",
   };
 
   // All remaining registered models (`dgp`, `chaplygin`, `cardassian`, `siv`, `cosmography`, `janus`, `de_sitter`, `radiation`)
@@ -418,6 +421,17 @@ export function buildModelEquationsBlock(slotData: ReportModelSlotData): HTMLEle
   if (daExpr) box.append(eqLine(eqFrag(eqSym("d", "A"), "(z)"), renderMathExpression(daExpr, mathOpts).node));
   if (tlExpr) box.append(eqLine(eqFrag(eqSym("t", "L"), "(z)"), renderMathExpression(tlExpr, mathOpts).node));
   if (vcExpr) box.append(eqLine(eqFrag(eqSym("V", "C"), "(z)"), renderMathExpression(vcExpr, mathOpts).node));
+  box.append(
+    createEl(
+      "div",
+      "eq-note",
+      t(
+        dlExpr || daExpr
+          ? "ui.sandbox.wysiwyg.etherington_overridden"
+          : "ui.sandbox.wysiwyg.etherington_assumed",
+      ),
+    ),
+  );
 
   if (sb?.embed_x_expr || sb?.embed_y_expr || sb?.embed_z_expr || sb?.embed_t_expr) {
     const coords = [

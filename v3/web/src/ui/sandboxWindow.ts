@@ -597,6 +597,19 @@ export function mountSandboxWindow(
       wysiwygSheet.append(buildWysiwygLine(mathSym(base, sub), rendered.node, unit));
     }
 
+    const hasDualityOverride = Boolean(dlInput.value.trim() || daInput.value.trim());
+    wysiwygSheet.append(
+      mathEl(
+        "div",
+        "sandbox-math-note",
+        t(
+          hasDualityOverride
+            ? "ui.sandbox.wysiwyg.etherington_overridden"
+            : "ui.sandbox.wysiwyg.etherington_assumed",
+        ),
+      ),
+    );
+
     wysiwygBadge.textContent = allValid
       ? t("ui.sandbox.wysiwyg.valid")
       : t("ui.sandbox.wysiwyg.editing");

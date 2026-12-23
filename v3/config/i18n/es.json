@@ -342,6 +342,8 @@
     "ui.sandbox.wysiwyg.empty": "Introduzca una ecuación abajo…",
     "ui.sandbox.wysiwyg.curvature_closed": "Métrica cerrada S³: S_k(χ) = R_c sin(χ / R_c)",
     "ui.sandbox.wysiwyg.curvature_open": "Métrica abierta H³: S_k(χ) = R_c sinh(χ / R_c)",
+    "ui.sandbox.wysiwyg.etherington_assumed": "Hipótesis FLRW por defecto: dualidad de Etherington d_L = (1+z) D_M, d_A = D_M/(1+z), c constante en D_H = c/H₀ (salvo anulación).",
+    "ui.sandbox.wysiwyg.etherington_overridden": "Anulación d_L(z) / d_A(z) activa: se omite la dualidad de Etherington estándar.",
     "ui.sandbox.palette.label": "Insertar:",
     "ui.sandbox.vars.label": "Variables:",
     "ui.sandbox.syntax_help": "Ayuda sintáctica y funciones avanzadas",

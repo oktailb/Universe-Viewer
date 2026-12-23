@@ -342,6 +342,8 @@
     "ui.sandbox.wysiwyg.empty": "Enter an equation below…",
     "ui.sandbox.wysiwyg.curvature_closed": "Closed S³ metric: S_k(χ) = R_c sin(χ / R_c)",
     "ui.sandbox.wysiwyg.curvature_open": "Open H³ metric: S_k(χ) = R_c sinh(χ / R_c)",
+    "ui.sandbox.wysiwyg.etherington_assumed": "Default FLRW assumptions: Etherington duality d_L = (1+z) D_M, d_A = D_M/(1+z), constant c in D_H = c/H₀ (unless overridden).",
+    "ui.sandbox.wysiwyg.etherington_overridden": "Custom d_L(z) / d_A(z) override active: standard Etherington distance duality is bypassed.",
     "ui.sandbox.palette.label": "Insert:",
     "ui.sandbox.vars.label": "Variables:",
     "ui.sandbox.syntax_help": "Syntax guide & advanced functions",

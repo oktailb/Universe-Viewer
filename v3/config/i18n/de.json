@@ -342,6 +342,8 @@
     "ui.sandbox.wysiwyg.empty": "Unten eine Gleichung eingeben…",
     "ui.sandbox.wysiwyg.curvature_closed": "Geschlossene S³-Metrik: S_k(χ) = R_c sin(χ / R_c)",
     "ui.sandbox.wysiwyg.curvature_open": "Offene H³-Metrik: S_k(χ) = R_c sinh(χ / R_c)",
+    "ui.sandbox.wysiwyg.etherington_assumed": "FLRW-Standardannahmen: Etherington-Dualität d_L = (1+z) D_M, d_A = D_M/(1+z), konstantes c in D_H = c/H₀ (falls nicht überschrieben).",
+    "ui.sandbox.wysiwyg.etherington_overridden": "Benutzerdefiniertes d_L(z) / d_A(z) aktiv: Standard-Etherington-Dualität wird umgangen.",
     "ui.sandbox.palette.label": "Einfügen:",
     "ui.sandbox.vars.label": "Variablen:",
     "ui.sandbox.syntax_help": "Syntaxhilfe & erweiterte Funktionen",

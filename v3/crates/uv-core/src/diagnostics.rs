@@ -29,10 +29,10 @@ const MIN_CORR_BINS: usize = 2;
 const MAX_CORR_BINS: usize = 80;
 const MIN_CORR2D_BINS: usize = 2;
 const MAX_CORR2D_BINS: usize = 32;
-const MAX_CORR_DATA_SAMPLES: usize = 1800;
+const MAX_CORR_DATA_SAMPLES: usize = 1000;
 const MAX_CORR_TOPO_DATA_SAMPLES: usize = 600;
 const MIN_CORR_RANDOM_SAMPLES: usize = 200;
-const MAX_CORR_RANDOM_SAMPLES: usize = 1800;
+const MAX_CORR_RANDOM_SAMPLES: usize = 1200;
 const MAX_CORR_TOPO_RANDOM_SAMPLES: usize = 800;
 const CORR_RANDOM_MULTIPLIER: usize = 2;
 const JACKKNIFE_SECTORS: usize = 8;
@@ -2030,10 +2030,11 @@ fn can_prune_radially(
 fn corr_sample_caps(
     topology_a: CompactTopologyConfig,
     topology_b: Option<CompactTopologyConfig>,
+    r_max_mpc: Option<f64>,
 ) -> (usize, usize) {
     let uses_compact = !matches!(topology_a, CompactTopologyConfig::None)
         || topology_b.is_some_and(|t| !matches!(t, CompactTopologyConfig::None));
-    if uses_compact {
+    if uses_compact || r_max_mpc.is_none() {
         (MAX_CORR_TOPO_DATA_SAMPLES, MAX_CORR_TOPO_RANDOM_SAMPLES)
     } else {
         (MAX_CORR_DATA_SAMPLES, MAX_CORR_RANDOM_SAMPLES)
@@ -2173,6 +2174,7 @@ fn count_slot_correlation(
     numerics: &NumericsConfig,
     pre_embedded_data: Option<Vec<CorrPoint>>,
     topology: CompactTopologyConfig,
+    compute_jackknife: bool,
 ) -> Result<SlotPairCounts, ModelError> {
     let bins = r_edges.len() - 1;
     let sig = model.metric_signature();
@@ -2198,16 +2200,30 @@ fn count_slot_correlation(
     let mut dd = vec![0usize; bins];
     let mut dr = vec![0usize; bins];
     let mut rr = vec![0usize; bins];
-    let mut dd_drop = vec![0usize; JACKKNIFE_SECTORS * bins];
-    let mut dr_drop = vec![0usize; JACKKNIFE_SECTORS * bins];
-    let mut rr_drop = vec![0usize; JACKKNIFE_SECTORS * bins];
+    let mut dd_drop = if compute_jackknife {
+        vec![0usize; JACKKNIFE_SECTORS * bins]
+    } else {
+        Vec::new()
+    };
+    let mut dr_drop = if compute_jackknife {
+        vec![0usize; JACKKNIFE_SECTORS * bins]
+    } else {
+        Vec::new()
+    };
+    let mut rr_drop = if compute_jackknife {
+        vec![0usize; JACKKNIFE_SECTORS * bins]
+    } else {
+        Vec::new()
+    };
 
     let record_pair =
         |counts: &mut [usize], drop: &mut [usize], s1: usize, s2: usize, bin: usize| {
             counts[bin] += 1;
-            drop[s1 * bins + bin] += 1;
-            if s2 != s1 {
-                drop[s2 * bins + bin] += 1;
+            if compute_jackknife {
+                drop[s1 * bins + bin] += 1;
+                if s2 != s1 {
+                    drop[s2 * bins + bin] += 1;
+                }
             }
         };
 
@@ -2325,6 +2341,10 @@ fn count_slot_correlation(
         xi.push(Some(val));
         sigma.push(Some(sig_est));
 
+        if !compute_jackknife {
+            jackknife_sigma.push(None);
+            continue;
+        }
         jk_vals.clear();
         for s in 0..JACKKNIFE_SECTORS {
             if sector_d_counts[s] == 0 && sector_r_counts[s] == 0 {
@@ -2375,7 +2395,7 @@ fn count_slot_correlation(
 /// catalog objects (full catalog or active selection) compared to an isotropic random catalog.
 ///
 /// - When `r_max_mpc` is `None`, automatically chooses an informative scale from the sample diameter.
-/// - Samples above the configured correlation cap (`1800` in standard geometry, `600` in compact
+/// - Samples above the configured correlation cap (`1000` in standard geometry, `600` in compact
 ///   topologies) are uniformly strided to bound runtime in WASM.
 pub fn compute_correlation_xi(
     model_a: &dyn CosmologyModel,
@@ -2441,7 +2461,7 @@ pub fn compute_correlation_xi_with_topology(
         });
     }
 
-    let (max_data, max_rand) = corr_sample_caps(topology_a, model_b.map(|_| topology_b));
+    let (max_data, max_rand) = corr_sample_caps(topology_a, model_b.map(|_| topology_b), r_max_mpc);
     let sampled = sample_uniform_strided(&valid, max_data);
     let random_count =
         (sampled.len() * CORR_RANDOM_MULTIPLIER).clamp(MIN_CORR_RANDOM_SAMPLES, max_rand);
@@ -2480,6 +2500,7 @@ pub fn compute_correlation_xi_with_topology(
         numerics,
         Some(embedded_a),
         topology_a,
+        true,
     )?;
 
     let counts_b = match model_b {
@@ -2494,6 +2515,7 @@ pub fn compute_correlation_xi_with_topology(
                 numerics,
                 None,
                 topology_b,
+                false,
             )?)
         }
         None => None,
@@ -2848,7 +2870,7 @@ pub fn compute_correlation_2d_with_topology(
         });
     }
 
-    let (max_data, max_rand) = corr_sample_caps(topology_a, model_b.map(|_| topology_b));
+    let (max_data, max_rand) = corr_sample_caps(topology_a, model_b.map(|_| topology_b), r_max_mpc);
     let sampled = sample_uniform_strided(&valid, max_data);
     let random_count =
         (sampled.len() * CORR_RANDOM_MULTIPLIER).clamp(MIN_CORR_RANDOM_SAMPLES, max_rand);

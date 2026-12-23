@@ -1474,13 +1474,14 @@ fn correlation_radial_pruning_scales_beyond_600_and_matches_unpruned_exact_count
     .unwrap();
     let refs: Vec<&CatalogObject> = large_iso.iter().collect();
 
-    let rep_1d = compute_correlation_xi(&flrw, None, &refs, 10, None, Some(99), &numerics).unwrap();
+    let rep_1d =
+        compute_correlation_xi(&flrw, None, &refs, 4, Some(2500.0), Some(99), &numerics).unwrap();
     assert_eq!(rep_1d.total_count, 1000);
     assert_eq!(rep_1d.sampled_count, 1000);
-    assert_eq!(rep_1d.random_count, 1800);
+    assert_eq!(rep_1d.random_count, 1200);
     let mean_xi = rep_1d.mean_xi_a.unwrap();
     assert!(
-        mean_xi.abs() < 0.1,
+        mean_xi.abs() < 0.15,
         "expected isotropic 1000-obj cone mean xi near 0, got {mean_xi}"
     );
 

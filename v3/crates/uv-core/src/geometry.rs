@@ -4,7 +4,6 @@
 //! - Triay, R., Spinelli, L., & Lafaye, R. (1995), *Framework for cosmography at high redshift*,
 //!   CPT-94/P.3138.
 
-use nalgebra::Vector4;
 use serde::{Deserialize, Serialize};
 
 use crate::model::ModelError;
@@ -129,22 +128,14 @@ impl Vec4 {
     /// - [`MetricSignature::Euclidean4D`]: $u_x v_x + u_y v_y + u_z v_z + u_t v_t$
     /// - [`MetricSignature::Minkowski31`]: $u_x v_x + u_y v_y + u_z v_z - u_t v_t$
     /// - [`MetricSignature::Flat3D`]: $u_x v_x + u_y v_y + u_z v_z$
+    #[inline(always)]
     pub fn dot(&self, other: Self, signature: MetricSignature) -> f64 {
-        let (v1, v2): (Vector4<f64>, Vector4<f64>) = match signature {
-            MetricSignature::Euclidean4D => (
-                [self.x, self.y, self.z, self.t].into(),
-                [other.x, other.y, other.z, other.t].into(),
-            ),
-            MetricSignature::Minkowski31 => (
-                [self.x, self.y, self.z, -self.t].into(),
-                [other.x, other.y, other.z, other.t].into(),
-            ),
-            MetricSignature::Flat3D => (
-                [self.x, self.y, self.z, 0.0].into(),
-                [other.x, other.y, other.z, 0.0].into(),
-            ),
-        };
-        v1.dot(&v2)
+        let spatial = self.x * other.x + self.y * other.y + self.z * other.z;
+        match signature {
+            MetricSignature::Euclidean4D => spatial + self.t * other.t,
+            MetricSignature::Minkowski31 => spatial - self.t * other.t,
+            MetricSignature::Flat3D => spatial,
+        }
     }
 }
 

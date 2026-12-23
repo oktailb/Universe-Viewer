@@ -75,6 +75,8 @@ describe("Frontend contracts", () => {
         expect(activeLocale()).toBe(locale);
         expect(t("ui.diagnostics.toggle")).not.toBe("ui.diagnostics.toggle");
         expect(t("ui.diagnostics.multi_mode")).not.toBe("ui.diagnostics.multi_mode");
+        expect(t("ui.diagnostics.schmidt_flux_mode")).not.toBe("ui.diagnostics.schmidt_flux_mode");
+        expect(t("ui.diagnostics.radial_volume_warning")).not.toBe("ui.diagnostics.radial_volume_warning");
         expect(t("ui.diagnostics.kind.spacetime")).not.toBe("ui.diagnostics.kind.spacetime");
         expect(t("ui.view.radial_mode.comoving")).not.toBe("ui.view.radial_mode.comoving");
         expect(t("ui.view.radial_mode.angular_diameter")).not.toBe("ui.view.radial_mode.angular_diameter");

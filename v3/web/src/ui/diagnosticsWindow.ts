@@ -99,6 +99,7 @@ export interface RadialHomogeneityBinDto {
 
 export interface RadialHomogeneityReportDto {
   total_count: number;
+  flux_limited?: boolean;
   valid_count_a: number;
   v_vmax_mean_a: number | null;
   v_vmax_sigma_a: number | null;
@@ -132,6 +133,7 @@ export interface DiagnosticsCallbacks {
   fetchRadialHomogeneity(
     bins: number,
     selectionOnly: boolean,
+    flux?: { useFluxLimit: boolean; magLimit: number; kAlpha: number },
   ): RadialHomogeneityReportDto | null | Promise<RadialHomogeneityReportDto | null>;
   fetchCorrelationXi(
     bins: number,
@@ -248,6 +250,10 @@ export class DiagnosticsWindow {
   private binsInput: HTMLInputElement | null = null;
   private selectionOnlyRow: HTMLElement | null = null;
   private selectionOnlyBox: HTMLInputElement | null = null;
+  private schmidtRow: HTMLElement | null = null;
+  private schmidtToggleBox: HTMLInputElement | null = null;
+  private magLimitInput: HTMLInputElement | null = null;
+  private kAlphaInput: HTMLInputElement | null = null;
   private statusEl: HTMLElement | null = null;
   private rootEl: HTMLElement | null = null;
   private readonly i18nUpdaters: (() => void)[] = [];
@@ -421,6 +427,58 @@ export class DiagnosticsWindow {
     this.selectionOnlyRow = selRow;
     this.selectionOnlyBox = selBox;
 
+    const schmidtRow = document.createElement("div");
+    schmidtRow.className = "diagnostics-controls";
+    schmidtRow.hidden = true;
+    const schmidtToggleLabel = document.createElement("label");
+    schmidtToggleLabel.className = "checkbox-row";
+    const schmidtBox = document.createElement("input");
+    schmidtBox.type = "checkbox";
+    schmidtBox.checked = false;
+    schmidtBox.dataset.testid = "diagnostics-schmidt-toggle";
+    const schmidtSpan = document.createElement("span");
+    bindText(schmidtSpan, "ui.diagnostics.schmidt_flux_mode");
+    schmidtToggleLabel.append(schmidtBox, schmidtSpan);
+
+    const magWrap = document.createElement("label");
+    magWrap.className = "diagnostics-zmax";
+    const magSpan = document.createElement("span");
+    bindText(magSpan, "ui.diagnostics.mag_limit");
+    const magInput = document.createElement("input");
+    magInput.type = "number";
+    magInput.className = "param-number";
+    magInput.step = "0.25";
+    magInput.value = "19.5";
+    magInput.disabled = true;
+    magInput.dataset.testid = "diagnostics-mag-limit";
+    magWrap.append(magSpan, magInput);
+
+    const kWrap = document.createElement("label");
+    kWrap.className = "diagnostics-zmax";
+    const kSpan = document.createElement("span");
+    bindText(kSpan, "ui.diagnostics.k_alpha");
+    const kInput = document.createElement("input");
+    kInput.type = "number";
+    kInput.className = "param-number";
+    kInput.step = "0.1";
+    kInput.value = "-0.5";
+    kInput.disabled = true;
+    kInput.dataset.testid = "diagnostics-k-alpha";
+    kWrap.append(kSpan, kInput);
+
+    schmidtBox.addEventListener("change", () => {
+      magInput.disabled = !schmidtBox.checked;
+      kInput.disabled = !schmidtBox.checked;
+      this.refresh();
+    });
+    magInput.addEventListener("change", () => this.refresh());
+    kInput.addEventListener("change", () => this.refresh());
+    schmidtRow.append(schmidtToggleLabel, magWrap, kWrap);
+    this.schmidtRow = schmidtRow;
+    this.schmidtToggleBox = schmidtBox;
+    this.magLimitInput = magInput;
+    this.kAlphaInput = kInput;
+
     const canvasWrap = document.createElement("div");
     canvasWrap.className = "diagnostics-canvas-wrap";
     const canvas = document.createElement("canvas");
@@ -508,7 +566,7 @@ export class DiagnosticsWindow {
     });
 
     exportRow.append(exportPngBtn, exportSvgBtn);
-    body.append(controls, multiRow, multiChips, selRow, canvasWrap, legend, statusEl, exportRow);
+    body.append(controls, multiRow, multiChips, selRow, schmidtRow, canvasWrap, legend, statusEl, exportRow);
     root.append(titleBar, body);
 
     this.resizeObserver?.disconnect();
@@ -643,10 +701,18 @@ export class DiagnosticsWindow {
       };
     }
     if (kind === "radial_homogeneity") {
+      const useFluxLimit = Boolean(this.schmidtToggleBox?.checked);
+      const magLimit = Number(this.magLimitInput?.value ?? "19.5");
+      const kAlpha = Number(this.kAlphaInput?.value ?? "-0.5");
       return {
         kind,
         labelKey,
-        radial: (await this.callbacks?.fetchRadialHomogeneity(bins, selOnly)) ?? null,
+        radial:
+          (await this.callbacks?.fetchRadialHomogeneity(bins, selOnly, {
+            useFluxLimit,
+            magLimit: Number.isFinite(magLimit) ? magLimit : 19.5,
+            kAlpha: Number.isFinite(kAlpha) ? kAlpha : -0.5,
+          })) ?? null,
       };
     }
     if (kind === "volume_distortion") {
@@ -790,10 +856,12 @@ export class DiagnosticsWindow {
     );
     const hasCatalogStat = hasHist || hasCorr;
 
+    const hasRadial = kinds.includes("radial_homogeneity");
     if (this.zMaxWrap) this.zMaxWrap.hidden = !hasCosmo;
     if (this.rMaxWrap) this.rMaxWrap.hidden = !hasCorr;
     if (this.binsWrap) this.binsWrap.hidden = !hasCatalogStat;
     if (this.selectionOnlyRow) this.selectionOnlyRow.hidden = !hasCatalogStat;
+    if (this.schmidtRow) this.schmidtRow.hidden = !hasRadial;
     if (this.legendObsItem) this.legendObsItem.hidden = !hasHist;
 
     const zMax = Math.max(0.2, Number(this.zMaxInput.value) || DEFAULT_Z_MAX);
@@ -1059,9 +1127,15 @@ export class DiagnosticsWindow {
         ks: (rep.ks_stat_a ?? 0).toFixed(3),
         chi2: (rep.chi2_reduced_a ?? 0).toFixed(2),
       });
-      return this.abEnabled && rep.v_vmax_mean_b !== null
-        ? `${summary} · B=${rep.v_vmax_mean_b.toFixed(3)}`
-        : summary;
+      const bPart =
+        this.abEnabled && rep.v_vmax_mean_b !== null ? ` · B=${rep.v_vmax_mean_b.toFixed(3)}` : "";
+      const modeNote = rep.flux_limited
+        ? t("ui.diagnostics.radial_flux_tag", {
+            magLim: (Number(this.magLimitInput?.value ?? "19.5") || 19.5).toFixed(2),
+            alpha: (Number(this.kAlphaInput?.value ?? "-0.5") || -0.5).toFixed(2),
+          })
+        : t("ui.diagnostics.radial_volume_warning");
+      return `${summary}${bPart} · ${modeNote}`;
     }
 
     if (snap.kind === "correlation_xi") {

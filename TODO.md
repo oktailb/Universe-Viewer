@@ -9,8 +9,8 @@ Ce document recense uniquement les **points de vigilance scientifiques et travau
 ## 1. Vigilance statistique : biais de sélection & test $V/V_{\max}$
 
 ### 1.1 Clarification et extension du test $V/V_{\max}$ (`uv-core::diagnostics`, `DiagnosticsWindow`, PDF)
-- [ ] **Documentation & avertissement UI/PDF** : préciser explicitement dans `compute_radial_homogeneity`, les infobulles UI et l'annexe PDF que la statistique actuelle $(V(z)-V_{\min})/(V_{\max}-V_{\min})$ suppose un échantillon **complet en volume** (ou synthétique) et qu'un écart à $0{,}5$ sur un relevé réel limité en flux reflète conjointement la géométrie, l'évolution de luminosité et la coupure observationnelle (effet Malmquist).
-- [ ] **Option $V/V_{\max}$ de Schmidt (1968) pondéré par limite de flux** : ajouter un paramètre optionnel `apparent_mag_limit` ($m_{\lim}$) et une correction $K(z)$ simplifiée (spectre en loi de puissance $\alpha_\nu$) pour calculer $z_{\max, i}$ et $V_{\max, i}$ par objet lorsque la magnitude apparente est présente dans le catalogue.
+- [x] **Documentation & avertissement UI/PDF** : préciser explicitement dans `compute_radial_homogeneity`, `DiagnosticsWindow` et l'annexe PDF que le mode géométrique sans limite de flux suppose un échantillon complet en volume (risque de biais de Malmquist si limité en flux).
+- [x] **Option $V/V_{\max}$ de Schmidt (1968) pondéré par limite de flux** : `SchmidtFluxConfig` et `compute_schmidt_v_vmax` (`apparent_mag_limit` $m_{\lim}$, indice spectral `k_corr_alpha` $\alpha_\nu$) calculant $z_{\max, i}$ et $V_{\max, i}$ par objet, exposés via `uv-wasm` et `DiagnosticsWindow`.
 - [ ] **Fonction de sélection radiale $S(z)$** : permettre d'injecter un profil $n(z)$ empirique lissé (histogramme/KDE) dans la génération du catalogue aléatoire de référence plutôt que de supposer systématiquement $dN \propto dV_C$.
 
 ---

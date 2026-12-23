@@ -1290,3 +1290,25 @@ fn session_correlation_uses_active_compact_topology() {
         .unwrap();
     assert_eq!(c2d_torus.cells.iter().map(|c| c.dd_count).sum::<usize>(), 1);
 }
+
+#[test]
+fn session_computes_schmidt_v_vmax_with_flux_limit() {
+    let mut session = UniverseSession::new();
+    session.set_slot_model_key("A", "flrw_lcdm").unwrap();
+    let csv = "ra,dec,z,mag\n10.0,10.0,0.2,17.0\n12.0,11.0,0.5,18.5\n14.0,12.0,0.8,19.4\n16.0,13.0,1.5,21.2\n";
+    session.load_catalog_key(csv, "csv").unwrap();
+
+    let geom = session
+        .compute_schmidt_v_vmax_key(&[], 4, false, false, 19.5, -0.5)
+        .unwrap();
+    assert!(!geom.flux_limited);
+    assert_eq!(geom.valid_count_a, 4);
+
+    let flux = session
+        .compute_schmidt_v_vmax_key(&[], 4, false, true, 19.5, -0.5)
+        .unwrap();
+    assert!(flux.flux_limited);
+    assert_eq!(flux.total_count, 4);
+    assert_eq!(flux.valid_count_a, 3);
+    assert!(flux.v_vmax_mean_a.is_some());
+}

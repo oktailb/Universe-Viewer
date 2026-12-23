@@ -17,13 +17,13 @@ use uv_core::catalog::{
 use uv_core::config::{CustomModelConfig, NumericsConfig, PhysicalConstants};
 use uv_core::diagnostics::{
     ComparisonReport, Correlation2DReport, CorrelationReport, Curve2D, OmegaPlaneCurves,
-    RadialHomogeneityReport, RedshiftHistogram, compute_causal_cells,
+    RadialHomogeneityReport, RedshiftHistogram, SchmidtFluxConfig, compute_causal_cells,
     compute_correlation_2d_with_topology, compute_correlation_xi_with_topology,
     compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
     compute_iso_causal_cells_curve, compute_lookback_curve, compute_omega_plane_curves,
     compute_present_age_gyr, compute_radial_homogeneity, compute_redshift_histogram,
-    compute_scale_factor_curve, compute_spacetime_curve, compute_volume_distortion_curve,
-    summarize_distance_comparison,
+    compute_scale_factor_curve, compute_schmidt_v_vmax, compute_spacetime_curve,
+    compute_volume_distortion_curve, summarize_distance_comparison,
 };
 use uv_core::geometry::{
     CompactTopologyConfig, Hypercube4D, MetricSignature, ObserverFrame, Projection3D,
@@ -1717,6 +1717,32 @@ impl UniverseSession {
             .map_err(|err| err.i18n_key())
     }
 
+    /// Evaluates radial $V/V_{\max}$ homogeneity with optional Schmidt (1968) flux-limit
+    /// completeness (`apparent_mag_limit`, `k_corr_alpha`) when `use_flux_limit` is `true`.
+    pub fn compute_schmidt_v_vmax_key(
+        &self,
+        mask: &[u8],
+        bins: usize,
+        include_b: bool,
+        use_flux_limit: bool,
+        apparent_mag_limit: f64,
+        k_corr_alpha: f64,
+    ) -> Result<RadialHomogeneityReport, &'static str> {
+        let selected = self.selected_objects(mask)?;
+        let model_a = self.slot_model(SLOT_A)?;
+        let model_b = if include_b {
+            Some(self.slot_model(SLOT_B)?)
+        } else {
+            None
+        };
+        let flux = use_flux_limit.then_some(SchmidtFluxConfig {
+            apparent_mag_limit,
+            k_corr_alpha,
+        });
+        compute_schmidt_v_vmax(model_a, model_b, &selected, bins, flux, &self.numerics)
+            .map_err(|err| err.i18n_key())
+    }
+
     /// Evaluates fast cached per-object lookback times $t_L(z)$ in Julian Gyr (`f32::NAN` when
     /// undefined or outside domain), enabling instantaneous epoch-slice filtering.
     pub fn compute_lookback_times_key(&self, slot: &str) -> Result<Vec<f32>, &'static str> {
@@ -2991,6 +3017,29 @@ impl UniverseSession {
     ) -> Result<JsValue, JsValue> {
         let report = self
             .compute_radial_homogeneity_key(mask, bins, include_b)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Evaluates radial $V/V_{\max}$ homogeneity with optional Schmidt (1968) flux-limit modeling.
+    pub fn compute_schmidt_v_vmax(
+        &self,
+        mask: &[u8],
+        bins: usize,
+        include_b: bool,
+        use_flux_limit: bool,
+        apparent_mag_limit: f64,
+        k_corr_alpha: f64,
+    ) -> Result<JsValue, JsValue> {
+        let report = self
+            .compute_schmidt_v_vmax_key(
+                mask,
+                bins,
+                include_b,
+                use_flux_limit,
+                apparent_mag_limit,
+                k_corr_alpha,
+            )
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }

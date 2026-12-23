@@ -592,7 +592,8 @@ export function buildCompleteReportDocument(input: CompleteReportInput): HTMLEle
       });
       const bSuffix =
         input.abEnabled && rh.v_vmax_mean_b !== null ? ` · B: ${rh.v_vmax_mean_b.toFixed(3)}` : "";
-      addSummaryCard(t("ui.report.radial_homogeneity"), `${base}${bSuffix}`);
+      const caveat = rh.flux_limited ? "" : ` — ${t("ui.diagnostics.radial_volume_warning")}`;
+      addSummaryCard(t("ui.report.radial_homogeneity"), `${base}${bSuffix}${caveat}`);
     }
   }
 

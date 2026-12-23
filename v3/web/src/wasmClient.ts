@@ -164,6 +164,14 @@ export interface WasmSessionHandle {
     bins: number,
     includeB: boolean,
   ): RadialHomogeneityReportDto;
+  compute_schmidt_v_vmax(
+    mask: Uint8Array,
+    bins: number,
+    includeB: boolean,
+    useFluxLimit: boolean,
+    apparentMagLimit: number,
+    kCorrAlpha: number,
+  ): RadialHomogeneityReportDto;
   compute_correlation_xi(
     mask: Uint8Array,
     bins: number,
@@ -770,6 +778,24 @@ export class WasmSessionClient {
     includeB: boolean,
   ): Promise<RadialHomogeneityReportDto> {
     return this.rpc("compute_radial_homogeneity", [mask, bins, includeB]);
+  }
+
+  computeSchmidtVVmax(
+    mask: Uint8Array,
+    bins: number,
+    includeB: boolean,
+    useFluxLimit: boolean,
+    apparentMagLimit: number,
+    kCorrAlpha: number,
+  ): Promise<RadialHomogeneityReportDto> {
+    return this.rpc("compute_schmidt_v_vmax", [
+      mask,
+      bins,
+      includeB,
+      useFluxLimit,
+      apparentMagLimit,
+      kCorrAlpha,
+    ]);
   }
 
   computeCorrelationXi(

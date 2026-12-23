@@ -1729,10 +1729,21 @@ export async function bootstrap(): Promise<void> {
         fetchRadialHomogeneity: async (
           bins: number,
           selectionOnly: boolean,
+          flux?: { useFluxLimit: boolean; magLimit: number; kAlpha: number },
         ): Promise<RadialHomogeneityReportDto | null> => {
           if (!session || session.objectCount() < 2) return null;
           const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
           try {
+            if (flux?.useFluxLimit) {
+              return await session.computeSchmidtVVmax(
+                mask,
+                bins,
+                abEnabled,
+                true,
+                flux.magLimit,
+                flux.kAlpha,
+              );
+            }
             return await session.computeRadialHomogeneity(mask, bins, abEnabled);
           } catch {
             return null;

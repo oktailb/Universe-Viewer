@@ -1540,3 +1540,89 @@ fn correlation_radial_pruning_scales_beyond_600_and_matches_unpruned_exact_count
         );
     }
 }
+
+#[test]
+fn schmidt_v_vmax_flux_limit_recovers_uniform_mean_and_filters_faint_objects() {
+    use uv_core::diagnostics::{SchmidtFluxConfig, compute_schmidt_v_vmax};
+    use uv_core::models::custom::CustomEquationModel;
+
+    let numerics = NumericsConfig::default_preset().unwrap();
+    let flrw = FlrwModel::new_planck18();
+    let ds = CustomEquationModel::de_sitter();
+
+    // Generate uniform comoving volume sample in [0.05, 1.5] and assign standard-candle magnitudes
+    // M_ref such that objects up to z = 1.0 are brighter than m_lim = 20.0.
+    let z_lim_ref = 1.0_f64;
+    let dl_ref = flrw
+        .observables_at(z_lim_ref)
+        .unwrap()
+        .luminosity_distance_mpc
+        .unwrap();
+    let m_lim = 20.0_f64;
+    let alpha = -0.5_f64;
+    let k_corr = |z: f64| -2.5 * (1.0 + alpha) * (1.0 + z).log10();
+    let m_zero = m_lim - 5.0 * dl_ref.log10() - k_corr(z_lim_ref);
+
+    let cone = generate_isotropic_catalog(
+        &flrw,
+        IsotropicConeConfig {
+            count: 900,
+            z_min: 0.05,
+            z_max: 1.5,
+            center_ra_rad: 0.0,
+            center_dec_rad: 0.0,
+            half_angle_rad: 0.6,
+            seed: 2026,
+        },
+    )
+    .unwrap();
+
+    let objects: Vec<CatalogObject> = cone
+        .into_iter()
+        .map(|mut o| {
+            let dl = flrw
+                .observables_at(o.redshift)
+                .unwrap()
+                .luminosity_distance_mpc
+                .unwrap();
+            o.magnitude = Some(m_zero + 5.0 * dl.log10() + k_corr(o.redshift));
+            o
+        })
+        .collect();
+    let refs: Vec<&CatalogObject> = objects.iter().collect();
+
+    // Flux = None delegates cleanly to geometric volume-complete mode.
+    let geom = compute_schmidt_v_vmax(&flrw, None, &refs, 10, None, &numerics).unwrap();
+    assert!(!geom.flux_limited);
+    assert_eq!(geom.valid_count_a, 900);
+
+    // Flux = Some(cfg) excludes z > 1.0 (m > m_lim) and recovers <V/Vmax> ≈ 0.50 on surviving objects.
+    let cfg = SchmidtFluxConfig {
+        apparent_mag_limit: m_lim,
+        k_corr_alpha: alpha,
+    };
+    let schmidt =
+        compute_schmidt_v_vmax(&flrw, Some(&ds), &refs, 10, Some(cfg), &numerics).unwrap();
+    assert!(schmidt.flux_limited);
+    assert_eq!(schmidt.total_count, 900);
+    assert!(schmidt.valid_count_a > 200 && schmidt.valid_count_a < 700);
+    let mean_a = schmidt.v_vmax_mean_a.unwrap();
+    let sig_a = schmidt.v_vmax_sigma_a.unwrap();
+    assert!(
+        (mean_a - 0.5).abs() < 4.0 * sig_a,
+        "expected Schmidt <V/Vmax> ≈ 0.5 ± {sig_a}, got {mean_a}"
+    );
+    assert!(schmidt.v_vmax_mean_b.is_some());
+
+    // Invalid Schmidt config is rejected with i18n key.
+    let bad_cfg = SchmidtFluxConfig {
+        apparent_mag_limit: f64::NAN,
+        k_corr_alpha: -0.5,
+    };
+    assert_eq!(
+        compute_schmidt_v_vmax(&flrw, None, &refs, 5, Some(bad_cfg), &numerics)
+            .unwrap_err()
+            .i18n_key(),
+        "error.model.out_of_range"
+    );
+}

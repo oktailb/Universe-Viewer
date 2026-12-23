@@ -90,7 +90,7 @@ import {
   type SandboxWindowController,
 } from "./ui/sandboxWindow.js";
 import {
-  compressCatalogCsv,
+  compressCatalogCsvStream,
   loadCachedCatalog,
   saveCachedCatalog,
   triggerBlobDownload,
@@ -227,6 +227,31 @@ export async function bootstrap(): Promise<void> {
 
   let session: WasmSessionClient | null = null;
   let wasmVersion = "";
+  const CSV_EXPORT_CHUNK_SIZE = 100_000;
+  const exportSessionCsvCompressed = async (
+    syncHeader = "",
+  ): Promise<{ count: number; bytes: Uint8Array; compressed: boolean }> => {
+    if (!session) {
+      return { count: 0, bytes: new Uint8Array(0), compressed: false };
+    }
+    const activeSession = session;
+    const count = activeSession.objectCount();
+    const mask = new Uint8Array(0);
+    async function* generateChunks(): AsyncGenerator<string> {
+      if (syncHeader) yield syncHeader;
+      for (let start = 0; start < count; start += CSV_EXPORT_CHUNK_SIZE) {
+        yield await activeSession.exportCatalogCsvChunk(
+          mask,
+          start,
+          CSV_EXPORT_CHUNK_SIZE,
+          start === 0,
+        );
+      }
+    }
+    const { bytes, compressed } = await compressCatalogCsvStream(generateChunks());
+    return { count, bytes, compressed };
+  };
+
   const setStatusBusy = (): void => {
     if (!wasmVersion) return;
     statusEl.dataset.state = "busy";
@@ -1125,15 +1150,13 @@ export async function bootstrap(): Promise<void> {
         return;
       }
       setStatusBusy();
-      void session
-        .exportCatalogCsv(new Uint8Array(0))
-        .then(async (rawCsv) => {
+      const total = session.objectCount();
+      const header = activeSyncState
+        ? serializeSyncHeader({ ...activeSyncState, loadedObjects: total })
+        : "";
+      void exportSessionCsvCompressed(header)
+        .then(({ count, bytes, compressed }) => {
           if (!session) return;
-          const count = session.objectCount();
-          const csv = activeSyncState
-            ? `${serializeSyncHeader({ ...activeSyncState, loadedObjects: count })}${rawCsv}`
-            : rawCsv;
-          const { bytes, compressed } = await compressCatalogCsv(csv);
           const filename = compressed
             ? `universe_catalog_${count}.csv.gz`
             : `universe_catalog_${count}.csv`;
@@ -1846,9 +1869,9 @@ export async function bootstrap(): Promise<void> {
             loadedObjects: count,
           };
           updateSyncState(persistedSync);
-          const rawCsv = await session.exportCatalogCsv(new Uint8Array(0));
-          const csv = `${serializeSyncHeader(persistedSync)}${rawCsv}`;
-          const { bytes, compressed } = await compressCatalogCsv(csv);
+          const { bytes, compressed } = await exportSessionCsvCompressed(
+            serializeSyncHeader(persistedSync),
+          );
           const sourceId = syncState.params.source;
           const filename = compressed ? `${sourceId}_${count}.csv.gz` : `${sourceId}_${count}.csv`;
           const ok = await saveCachedCatalog({

@@ -9,9 +9,9 @@ Ce document recense uniquement les **travaux à venir sur la montée en charge m
 ## 1. Catalogues au-delà de $1\,000\,000$ d'objets (`v3/web`, `uv-wasm`)
 
 ### 1.1 Levée des plafonds frontend et découpage dynamique (`onlineCatalogs.ts`, `onlineCatalogWindow.ts`, `ui/index.ts`)
-- [ ] **Supprimer `MAX_TOTAL_LIMIT = 1_000_000`** : autoriser une cible supérieure à $10^6$ dans `normalizeParams` et sur l'attribut `max` du champ `online-limit-input` (avec calcul dynamique du nombre de tranches au-delà de l'ancienne borne `MAX_SLICES = 200`, tout en respectant `serverMaxSlice` par requête HTTP).
-- [ ] **Étendre le plafond d'affichage `displayCap`** (`ui/index.ts`) : ajouter des paliers au-dessus de `1 000 000` (ex. `2 000 000`, `5 000 000`) tout en conservant `0 = Illimité`.
-- [ ] **Robustesse mémoire / IndexedDB / Export $> 10^6$** : vérifier le comportement et gérer proprement le dépassement de quota IndexedDB ou de taille de chaîne JS lors de l'export CSV/cache de très gros catalogues (export par morceaux ou avertissement i18n explicite sans perte de session).
+- [x] **Supprimer `MAX_TOTAL_LIMIT = 1_000_000`** : plafond supprimé dans `onlineCatalogs.ts` (`normalizeParams` et `online-limit-input`), calcul dynamique de `totalSlices` au-delà de l'ancienne borne `MAX_SLICES = 200` (sous contrainte `serverMaxSlice` par tranche HTTP).
+- [x] **Étendre le plafond d'affichage `displayCap`** (`ui/index.ts`) : paliers étendus (`2 000 000`, `5 000 000`) en plus de `0 = Illimité`.
+- [x] **Robustesse mémoire / IndexedDB / Export $> 10^6$** : export CSV en tranches (`export_catalog_csv_chunk` / `exportCatalogCsvChunk` + `compressCatalogCsvStream` via `ReadableStream` + `CompressionStream("gzip")`) à mémoire JS constante sans limite de taille de chaîne V8.
 
 ---
 

@@ -49,6 +49,12 @@ export interface WasmSessionHandle {
   append_catalog(raw: string, format: string): number;
   append_catalog_dedup(raw: string, format: string): number;
   export_catalog_csv(mask: Uint8Array): string;
+  export_catalog_csv_chunk(
+    mask: Uint8Array,
+    start: number,
+    limit: number,
+    includeHeader: boolean,
+  ): string;
   export_catalog_votable_xml(mask: Uint8Array): string;
   export_catalog_json(mask: Uint8Array): string;
   load_catalog_bytes(bytes: Uint8Array, format: string): number;
@@ -540,6 +546,15 @@ export class WasmSessionClient {
 
   exportCatalogCsv(mask: Uint8Array): Promise<string> {
     return this.rpc("export_catalog_csv", [mask]);
+  }
+
+  exportCatalogCsvChunk(
+    mask: Uint8Array,
+    start: number,
+    limit: number,
+    includeHeader: boolean,
+  ): Promise<string> {
+    return this.rpc("export_catalog_csv_chunk", [mask, start, limit, includeHeader]);
   }
 
   exportCatalogVotableXml(mask: Uint8Array): Promise<string> {

@@ -16,7 +16,7 @@ import {
   fetchOnlineCatalogChunked,
   serializeSyncHeader,
 } from "../../src/onlineCatalogs.js";
-import { compressCatalogCsv } from "../../src/catalogStorage.js";
+import { compressCatalogCsv, compressCatalogCsvStream } from "../../src/catalogStorage.js";
 import {
   computeCrossfadeAlphas,
   hexToRgb01,
@@ -400,6 +400,18 @@ describe("Frontend contracts", () => {
     expect(zPlan).toHaveLength(4);
     expect(zPlan[0].sql).toContain("z >= 0.20000 AND z < 0.70000");
     expect(zPlan[3].sql).toContain("z BETWEEN 1.70000 AND 2.20000");
+
+    // Limits above 1,000,000 and > 200 slices are supported without artificial caps.
+    const multiMillionPlan = buildOnlineQueryPlan({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "sdss_qso",
+      radiusDeg: 180,
+      limit: 12_000_000,
+      sliceSize: 50_000,
+      sliceMode: "sky",
+    });
+    expect(multiMillionPlan).toHaveLength(240);
+    expect(multiMillionPlan[239].totalSlices).toBe(240);
     expect(
       formatErrorMessage({ key: "error.catalog.invalid_format", params: { detail: "votable_xml" } }),
     ).toBe("Format de catalogue invalide : votable_xml");
@@ -433,6 +445,8 @@ describe("Frontend contracts", () => {
     const { bytes, compressed } = await compressCatalogCsv("ra,dec,z\n10,20,0.5\n");
     expect(bytes.length).toBeGreaterThan(0);
     expect(typeof compressed).toBe("boolean");
+    const streamed = await compressCatalogCsvStream(["id,ra_deg,dec_deg,z,mag\n", "1,10,20,0.5,\n"]);
+    expect(streamed.bytes.byteLength).toBeGreaterThan(0);
 
     const origFetch = globalThis.fetch;
     try {

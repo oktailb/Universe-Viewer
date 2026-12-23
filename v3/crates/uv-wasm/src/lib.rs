@@ -2660,8 +2660,33 @@ impl UniverseSession {
     /// (`id,ra_deg,dec_deg,z,mag`), ready for local download or IndexedDB caching.
     pub fn export_catalog_csv_key(&self, mask: &[u8]) -> Result<String, &'static str> {
         let selected = self.selected_objects(mask)?;
-        let mut out = String::with_capacity(selected.len() * 48 + 24);
-        out.push_str("id,ra_deg,dec_deg,z,mag\n");
+        Ok(Self::write_catalog_csv_slice(&selected, true))
+    }
+
+    /// Exports a bounded slice `[start .. start + limit)` of the catalog or masked selection as
+    /// RFC-4180 CSV so multi-million catalogs can stream without overflowing JS string limits.
+    pub fn export_catalog_csv_range_key(
+        &self,
+        mask: &[u8],
+        start: usize,
+        limit: usize,
+        include_header: bool,
+    ) -> Result<String, &'static str> {
+        let selected = self.selected_objects(mask)?;
+        let from = start.min(selected.len());
+        let to = from.saturating_add(limit).min(selected.len());
+        Ok(Self::write_catalog_csv_slice(
+            &selected[from..to],
+            include_header,
+        ))
+    }
+
+    fn write_catalog_csv_slice(selected: &[&CatalogObject], include_header: bool) -> String {
+        let header_len = if include_header { 24 } else { 0 };
+        let mut out = String::with_capacity(selected.len() * 48 + header_len);
+        if include_header {
+            out.push_str("id,ra_deg,dec_deg,z,mag\n");
+        }
         for obj in selected {
             if let Some(id) = obj.id.as_deref() {
                 if id.contains([',', '"', '\r', '\n']) {
@@ -2687,7 +2712,7 @@ impl UniverseSession {
                 out.push('\n');
             }
         }
-        Ok(out)
+        out
     }
 
     /// Exports the active catalog (or masked selection when `mask` is non-empty) as IVOA VOTable 1.3 XML.
@@ -3522,6 +3547,18 @@ impl UniverseSession {
     /// Exports the active catalog (or masked selection when `mask` is non-empty) as RFC-4180 CSV.
     pub fn export_catalog_csv(&self, mask: &[u8]) -> Result<String, JsValue> {
         self.export_catalog_csv_key(mask).map_err(JsValue::from_str)
+    }
+
+    /// Exports a slice `[start .. start + limit)` of the catalog or masked selection as RFC-4180 CSV.
+    pub fn export_catalog_csv_chunk(
+        &self,
+        mask: &[u8],
+        start: usize,
+        limit: usize,
+        include_header: bool,
+    ) -> Result<String, JsValue> {
+        self.export_catalog_csv_range_key(mask, start, limit, include_header)
+            .map_err(JsValue::from_str)
     }
 
     /// Exports the active catalog (or masked selection when `mask` is non-empty) as IVOA VOTable 1.3 XML.

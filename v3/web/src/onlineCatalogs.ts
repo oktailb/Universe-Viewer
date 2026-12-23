@@ -54,10 +54,8 @@ export interface OnlineQueryParams {
 export const DEFAULT_SLICE_SIZE = 5000;
 export const DEFAULT_SLICE_DELAY_MS = 350;
 export const DEFAULT_SLICE_TIMEOUT_SEC = 25;
-export const MAX_TOTAL_LIMIT = 1_000_000;
 export const MAX_SLICE_SIZE = 50_000;
 export const MIN_SLICE_SIZE = 50;
-export const MAX_SLICES = 200;
 
 export const DEFAULT_ONLINE_QUERY_PARAMS: Required<OnlineQueryParams> = {
   source: "sdss_qso",
@@ -134,7 +132,7 @@ export function extractSyncStateFromText(headText: string): OnlineSyncState | nu
         return null;
       }
       const normParams = normalizeParams(parsed.params);
-      const totalSlices = Math.max(1, Math.min(MAX_SLICES, Math.round(parsed.totalSlices)));
+      const totalSlices = Math.max(1, Math.round(parsed.totalSlices));
       const completedSlices = Math.max(0, Math.min(totalSlices, Math.round(parsed.completedSlices)));
       return {
         version: 1,
@@ -216,7 +214,7 @@ function normalizeParams(raw: OnlineQueryParams): Required<OnlineQueryParams> {
   }
   const sourceMeta = ONLINE_CATALOG_SOURCES.find((s) => s.id === normalized.source);
   const serverCap = sourceMeta?.serverMaxSlice ?? MAX_SLICE_SIZE;
-  normalized.limit = Math.min(MAX_TOTAL_LIMIT, Math.max(1, Math.round(normalized.limit)));
+  normalized.limit = Math.max(1, Math.round(normalized.limit));
   normalized.sliceSize = Math.min(serverCap, MAX_SLICE_SIZE, Math.max(MIN_SLICE_SIZE, Math.round(normalized.sliceSize)));
   normalized.delayMs = Math.min(MAX_DELAY_MS, Math.max(0, Math.round(normalized.delayMs)));
   normalized.timeoutSec = Math.min(MAX_TIMEOUT_SEC, Math.max(MIN_TIMEOUT_SEC, Math.round(normalized.timeoutSec)));
@@ -333,7 +331,7 @@ export function buildOnlineQuerySpec(raw: OnlineQueryParams): OnlineQuerySpec {
 export function buildOnlineQueryPlan(raw: OnlineQueryParams): OnlineQuerySpec[] {
   const params = normalizeParams(raw);
   const strategy = resolveStrategy(params);
-  const totalSlices = Math.max(1, Math.min(MAX_SLICES, Math.ceil(params.limit / params.sliceSize)));
+  const totalSlices = Math.max(1, Math.ceil(params.limit / params.sliceSize));
   const plan: OnlineQuerySpec[] = [];
   for (let i = 0; i < totalSlices; i += 1) {
     const remainingNominal = params.limit - i * params.sliceSize;
@@ -505,7 +503,7 @@ export async function fetchOnlineCatalogChunked(
 ): Promise<ChunkFetchResult> {
   const params = normalizeParams(raw);
   const strategy = resolveStrategy(params);
-  const totalSlices = Math.max(1, Math.min(MAX_SLICES, Math.ceil(params.limit / params.sliceSize)));
+  const totalSlices = Math.max(1, Math.ceil(params.limit / params.sliceSize));
   const timeoutMs = params.timeoutSec * MS_PER_SEC;
 
   const startIndex = Math.max(0, Math.min(totalSlices, Math.round(options?.startSliceIndex ?? 0)));

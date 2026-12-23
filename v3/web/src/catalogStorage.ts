@@ -19,17 +19,59 @@ const DB_VERSION = 1;
 const STORE_NAME = "catalogs";
 const LATEST_KEY = "latest";
 
+function concatByteChunks(chunks: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const chunk of chunks) total += chunk.byteLength;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Compresses streamed CSV string slices into `.gz` bytes (keeping constant JS heap memory for
+ * multi-million object catalogs without creating one monolithic UTF-16 string).
+ */
+export async function compressCatalogCsvStream(
+  chunks: AsyncIterable<string> | Iterable<string>,
+): Promise<{ bytes: Uint8Array; compressed: boolean }> {
+  const encoder = new TextEncoder();
+  if (typeof CompressionStream === "function" && typeof ReadableStream === "function") {
+    const rawStream = new ReadableStream<BufferSource>({
+      async start(controller) {
+        try {
+          for await (const text of chunks) {
+            if (text.length > 0) {
+              controller.enqueue(encoder.encode(text));
+            }
+          }
+          controller.close();
+        } catch (err) {
+          controller.error(err);
+        }
+      },
+    });
+    const gzStream = rawStream.pipeThrough(new CompressionStream("gzip"));
+    const compressedBytes = new Uint8Array(await new Response(gzStream).arrayBuffer());
+    return { bytes: compressedBytes, compressed: true };
+  }
+  const encoded: Uint8Array[] = [];
+  for await (const text of chunks) {
+    if (text.length > 0) {
+      encoded.push(encoder.encode(text));
+    }
+  }
+  return { bytes: concatByteChunks(encoded), compressed: false };
+}
+
 /** Compresses a UTF-8 CSV catalog string into `.gz` bytes when `CompressionStream` is available. */
 export async function compressCatalogCsv(
   csv: string,
 ): Promise<{ bytes: Uint8Array; compressed: boolean }> {
-  const utf8 = new TextEncoder().encode(csv);
-  if (typeof CompressionStream !== "function") {
-    return { bytes: utf8, compressed: false };
-  }
-  const stream = new Blob([utf8]).stream().pipeThrough(new CompressionStream("gzip"));
-  const compressedBytes = new Uint8Array(await new Response(stream).arrayBuffer());
-  return { bytes: compressedBytes, compressed: true };
+  return compressCatalogCsvStream([csv]);
 }
 
 /** Triggers a local browser file download from raw bytes without blocking the UI thread. */

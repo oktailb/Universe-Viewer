@@ -6,7 +6,6 @@ import { t } from "../i18n.js";
 import {
   DEFAULT_ONLINE_QUERY_PARAMS,
   MAX_SLICE_SIZE,
-  MAX_TOTAL_LIMIT,
   MIN_SLICE_SIZE,
   ONLINE_CATALOG_SOURCES,
   OnlineCatalogError,
@@ -120,7 +119,6 @@ export function mountOnlineCatalogWindow(
     DEFAULT_ONLINE_QUERY_PARAMS.limit,
     "1000",
     "1",
-    String(MAX_TOTAL_LIMIT),
   );
   const zMinInput = makeNumberField(grid, "ui.online.z_min", "online-zmin-input", DEFAULT_ONLINE_QUERY_PARAMS.zMin, "0.05", "0", "20");
   const zMaxInput = makeNumberField(grid, "ui.online.z_max", "online-zmax-input", DEFAULT_ONLINE_QUERY_PARAMS.zMax, "0.1", "0.05", "20");

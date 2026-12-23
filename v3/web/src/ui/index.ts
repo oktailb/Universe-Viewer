@@ -1789,6 +1789,8 @@ export class DomUniverseUiController implements UniverseUiController {
         { value: "200000", label: "200 000" },
         { value: "500000", label: "500 000" },
         { value: "1000000", label: "1 000 000" },
+        { value: "2000000", label: "2 000 000" },
+        { value: "5000000", label: "5 000 000" },
       ],
       String(this.displayCap),
       (val) => {

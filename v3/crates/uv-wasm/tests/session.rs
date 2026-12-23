@@ -1382,3 +1382,22 @@ fn session_loads_clears_and_uses_external_random_catalog() {
         .unwrap_err();
     assert_eq!(err, "error.diagnostics.invalid_external_randoms");
 }
+
+#[test]
+fn session_exports_chunked_csv_identically_to_full_export() {
+    let mut session = UniverseSession::new();
+    let csv = "id,ra_deg,dec_deg,z,mag\nA,10.0,1.0,0.2,18.1\n\"B,1\",20.0,-2.0,0.4,\nC,30.0,3.0,0.6,19.5\nD,40.0,4.0,0.8,20.2\n";
+    session.load_catalog_key(csv, "csv").unwrap();
+
+    let full = session.export_catalog_csv_key(&[]).unwrap();
+    let c1 = session
+        .export_catalog_csv_range_key(&[], 0, 2, true)
+        .unwrap();
+    let c2 = session
+        .export_catalog_csv_range_key(&[], 2, 2, false)
+        .unwrap();
+    let c3 = session
+        .export_catalog_csv_range_key(&[], 4, 2, false)
+        .unwrap();
+    assert_eq!(format!("{c1}{c2}{c3}"), full);
+}

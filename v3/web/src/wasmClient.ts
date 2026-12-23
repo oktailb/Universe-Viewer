@@ -178,12 +178,27 @@ export interface WasmSessionHandle {
     rMaxMpc: number,
     includeB: boolean,
   ): CorrelationReportDto;
+  compute_correlation_xi_with_options(
+    mask: Uint8Array,
+    bins: number,
+    rMaxMpc: number,
+    includeB: boolean,
+    empiricalNz: boolean,
+  ): CorrelationReportDto;
   compute_correlation_xi_2d(
     mask: Uint8Array,
     binsPerp: number,
     binsPara: number,
     rMaxMpc: number,
     includeB: boolean,
+  ): Correlation2DReportDto;
+  compute_correlation_xi_2d_with_options(
+    mask: Uint8Array,
+    binsPerp: number,
+    binsPara: number,
+    rMaxMpc: number,
+    includeB: boolean,
+    empiricalNz: boolean,
   ): Correlation2DReportDto;
   select_hypercube(
     slot: string,
@@ -803,7 +818,17 @@ export class WasmSessionClient {
     bins: number,
     rMaxMpc: number,
     includeB: boolean,
+    empiricalNz = false,
   ): Promise<CorrelationReportDto> {
+    if (empiricalNz) {
+      return this.rpc("compute_correlation_xi_with_options", [
+        mask,
+        bins,
+        rMaxMpc,
+        includeB,
+        true,
+      ]);
+    }
     return this.rpc("compute_correlation_xi", [mask, bins, rMaxMpc, includeB]);
   }
 
@@ -813,7 +838,18 @@ export class WasmSessionClient {
     binsPara: number,
     rMaxMpc: number,
     includeB: boolean,
+    empiricalNz = false,
   ): Promise<Correlation2DReportDto> {
+    if (empiricalNz) {
+      return this.rpc("compute_correlation_xi_2d_with_options", [
+        mask,
+        binsPerp,
+        binsPara,
+        rMaxMpc,
+        includeB,
+        true,
+      ]);
+    }
     return this.rpc("compute_correlation_xi_2d", [mask, binsPerp, binsPara, rMaxMpc, includeB]);
   }
 }

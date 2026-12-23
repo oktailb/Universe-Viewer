@@ -1312,3 +1312,31 @@ fn session_computes_schmidt_v_vmax_with_flux_limit() {
     assert_eq!(flux.valid_count_a, 3);
     assert!(flux.v_vmax_mean_a.is_some());
 }
+
+#[test]
+fn session_correlation_opts_sets_empirical_smoothed_nz_mode() {
+    use uv_core::diagnostics::RadialSelectionMode;
+
+    let mut session = UniverseSession::new();
+    session.set_slot_model_key("A", "flrw_lcdm").unwrap();
+    let csv = "ra,dec,z\n0.0,0.0,0.20\n2.0,1.0,0.32\n4.0,-1.0,0.34\n1.0,2.0,0.45\n";
+    session.load_catalog_key(csv, "csv").unwrap();
+
+    let rep_1d = session
+        .compute_correlation_xi_opts_key(&[], 4, 400.0, false, true)
+        .unwrap();
+    assert_eq!(
+        rep_1d.radial_selection,
+        RadialSelectionMode::EmpiricalSmoothedNz
+    );
+    assert_eq!(rep_1d.bins.len(), 4);
+
+    let rep_2d = session
+        .compute_correlation_xi_2d_opts_key(&[], 4, 4, 400.0, false, true)
+        .unwrap();
+    assert_eq!(
+        rep_2d.radial_selection,
+        RadialSelectionMode::EmpiricalSmoothedNz
+    );
+    assert_eq!(rep_2d.cells.len(), 16);
+}

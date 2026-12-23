@@ -65,6 +65,7 @@ export interface CorrelationReportDto {
   bins: CorrelationBinDto[];
   mean_xi_a: number | null;
   peak_significance: number | null;
+  radial_selection?: "isotropic_volume" | "empirical_smoothed_nz";
 }
 
 export interface Correlation2DCellDto {
@@ -87,6 +88,7 @@ export interface Correlation2DReportDto {
   bins_para: number;
   cells: Correlation2DCellDto[];
   max_abs_xi_a: number | null;
+  radial_selection?: "isotropic_volume" | "empirical_smoothed_nz";
 }
 
 export interface RadialHomogeneityBinDto {
@@ -139,11 +141,13 @@ export interface DiagnosticsCallbacks {
     bins: number,
     rMaxMpc: number,
     selectionOnly: boolean,
+    opts?: { empiricalNz?: boolean },
   ): CorrelationReportDto | null | Promise<CorrelationReportDto | null>;
   fetchCorrelationXi2d(
     bins: number,
     rMaxMpc: number,
     selectionOnly: boolean,
+    opts?: { empiricalNz?: boolean },
   ): Correlation2DReportDto | null | Promise<Correlation2DReportDto | null>;
   getExportMetadata?: () => ExportMetadataHeader;
 }
@@ -254,6 +258,8 @@ export class DiagnosticsWindow {
   private schmidtToggleBox: HTMLInputElement | null = null;
   private magLimitInput: HTMLInputElement | null = null;
   private kAlphaInput: HTMLInputElement | null = null;
+  private corrOptionsRow: HTMLElement | null = null;
+  private empiricalNzBox: HTMLInputElement | null = null;
   private statusEl: HTMLElement | null = null;
   private rootEl: HTMLElement | null = null;
   private readonly i18nUpdaters: (() => void)[] = [];
@@ -479,6 +485,23 @@ export class DiagnosticsWindow {
     this.magLimitInput = magInput;
     this.kAlphaInput = kInput;
 
+    const corrOptionsRow = document.createElement("div");
+    corrOptionsRow.className = "diagnostics-controls";
+    corrOptionsRow.hidden = true;
+    const empNzLabel = document.createElement("label");
+    empNzLabel.className = "checkbox-row";
+    const empNzBox = document.createElement("input");
+    empNzBox.type = "checkbox";
+    empNzBox.checked = false;
+    empNzBox.dataset.testid = "diagnostics-empirical-nz";
+    empNzBox.addEventListener("change", () => this.refresh());
+    const empNzSpan = document.createElement("span");
+    bindText(empNzSpan, "ui.diagnostics.empirical_nz");
+    empNzLabel.append(empNzBox, empNzSpan);
+    corrOptionsRow.append(empNzLabel);
+    this.corrOptionsRow = corrOptionsRow;
+    this.empiricalNzBox = empNzBox;
+
     const canvasWrap = document.createElement("div");
     canvasWrap.className = "diagnostics-canvas-wrap";
     const canvas = document.createElement("canvas");
@@ -566,7 +589,18 @@ export class DiagnosticsWindow {
     });
 
     exportRow.append(exportPngBtn, exportSvgBtn);
-    body.append(controls, multiRow, multiChips, selRow, schmidtRow, canvasWrap, legend, statusEl, exportRow);
+    body.append(
+      controls,
+      multiRow,
+      multiChips,
+      selRow,
+      schmidtRow,
+      corrOptionsRow,
+      canvasWrap,
+      legend,
+      statusEl,
+      exportRow,
+    );
     root.append(titleBar, body);
 
     this.resizeObserver?.disconnect();
@@ -724,13 +758,17 @@ export class DiagnosticsWindow {
       };
     }
     if (kind === "correlation_xi") {
+      const empiricalNz = Boolean(this.empiricalNzBox?.checked);
       return {
         kind,
         labelKey,
-        correlation: (await this.callbacks?.fetchCorrelationXi(bins, rMax, selOnly)) ?? null,
+        correlation:
+          (await this.callbacks?.fetchCorrelationXi(bins, rMax, selOnly, { empiricalNz })) ??
+          null,
       };
     }
     if (kind === "correlation_xi_2d") {
+      const empiricalNz = Boolean(this.empiricalNzBox?.checked);
       const gridBins = Math.max(
         MIN_CORR2D_GRID_BINS,
         Math.min(
@@ -742,7 +780,8 @@ export class DiagnosticsWindow {
         kind,
         labelKey,
         correlation2d:
-          (await this.callbacks?.fetchCorrelationXi2d(gridBins, rMax, selOnly)) ?? null,
+          (await this.callbacks?.fetchCorrelationXi2d(gridBins, rMax, selOnly, { empiricalNz })) ??
+          null,
       };
     }
     const [curveA, curveB] = await Promise.all([
@@ -862,6 +901,7 @@ export class DiagnosticsWindow {
     if (this.binsWrap) this.binsWrap.hidden = !hasCatalogStat;
     if (this.selectionOnlyRow) this.selectionOnlyRow.hidden = !hasCatalogStat;
     if (this.schmidtRow) this.schmidtRow.hidden = !hasRadial;
+    if (this.corrOptionsRow) this.corrOptionsRow.hidden = !hasCorr;
     if (this.legendObsItem) this.legendObsItem.hidden = !hasHist;
 
     const zMax = Math.max(0.2, Number(this.zMaxInput.value) || DEFAULT_Z_MAX);
@@ -1228,7 +1268,7 @@ export class DiagnosticsWindow {
       drawXi((b) => b.xi_a, this.colorA, []);
       if (this.abEnabled) drawXi((b) => b.xi_b, this.colorB, [5, 3]);
 
-      return t("ui.diagnostics.corr_summary", {
+      const base = t("ui.diagnostics.corr_summary", {
         sampled: report.sampled_count,
         total: report.total_count,
         random: report.random_count,
@@ -1237,6 +1277,9 @@ export class DiagnosticsWindow {
         peakSig:
           report.peak_significance !== null ? report.peak_significance.toFixed(1) : t("ui.ab.na"),
       });
+      return report.radial_selection === "empirical_smoothed_nz"
+        ? `${base} · ${t("ui.diagnostics.corr_nz_tag")}`
+        : base;
     }
 
     if (snap.kind === "correlation_xi_2d") {
@@ -1301,13 +1344,16 @@ export class DiagnosticsWindow {
         ry + h - 6,
       );
 
-      return t("ui.diagnostics.corr2d_summary", {
+      const base2d = t("ui.diagnostics.corr2d_summary", {
         sampled: rep2d.sampled_count,
         total: rep2d.total_count,
         grid: rep2d.bins_perp,
         rMax: Math.round(rep2d.r_perp_max_mpc),
         maxXi: vMax.toFixed(2),
       });
+      return rep2d.radial_selection === "empirical_smoothed_nz"
+        ? `${base2d} · ${t("ui.diagnostics.corr_nz_tag")}`
+        : base2d;
     }
 
     const curveA = snap.curveA ?? null;

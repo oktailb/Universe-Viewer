@@ -1753,11 +1753,18 @@ export async function bootstrap(): Promise<void> {
           bins: number,
           rMaxMpc: number,
           selectionOnly: boolean,
+          opts?: { empiricalNz?: boolean },
         ): Promise<CorrelationReportDto | null> => {
           if (!session || session.objectCount() < 2) return null;
           const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
           try {
-            return await session.computeCorrelationXi(mask, bins, rMaxMpc, abEnabled);
+            return await session.computeCorrelationXi(
+              mask,
+              bins,
+              rMaxMpc,
+              abEnabled,
+              opts?.empiricalNz ?? false,
+            );
           } catch {
             return null;
           }
@@ -1766,11 +1773,19 @@ export async function bootstrap(): Promise<void> {
           bins: number,
           rMaxMpc: number,
           selectionOnly: boolean,
+          opts?: { empiricalNz?: boolean },
         ): Promise<Correlation2DReportDto | null> => {
           if (!session || session.objectCount() < 2) return null;
           const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
           try {
-            return await session.computeCorrelationXi2d(mask, bins, bins, rMaxMpc, abEnabled);
+            return await session.computeCorrelationXi2d(
+              mask,
+              bins,
+              bins,
+              rMaxMpc,
+              abEnabled,
+              opts?.empiricalNz ?? false,
+            );
           } catch {
             return null;
           }

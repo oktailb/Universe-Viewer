@@ -1117,6 +1117,30 @@ pub fn compute_redshift_histogram(
     })
 }
 
+/// Radial selection prescription $S(z)$ used when synthesizing the Landy-Szalay random
+/// baseline catalog $R$.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RadialSelectionMode {
+    /// Homogeneous comoving-volume baseline $dN_R \propto dV_C(z)$ predicted by each model.
+    #[default]
+    IsotropicVolume,
+    /// Empirical smoothed survey selection $S(z) \propto n_{\mathrm{obs}}(z)$ estimated via
+    /// Gaussian-kernel smoothing with reflecting redshift boundaries.
+    EmpiricalSmoothedNz,
+}
+
+/// Optional topology and baseline configuration for two-point correlation diagnostics.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CorrelationOptions {
+    /// Compact quotient topology for model A.
+    pub topology_a: CompactTopologyConfig,
+    /// Compact quotient topology for model B.
+    pub topology_b: CompactTopologyConfig,
+    /// Radial selection prescription for the synthetic random catalog $R$.
+    pub radial_selection: RadialSelectionMode,
+}
+
 /// Single comoving-separation bin of the Landy-Szalay two-point correlation function $\xi(r)$.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CorrelationBin {
@@ -1168,6 +1192,9 @@ pub struct CorrelationReport {
     pub mean_xi_a: Option<f64>,
     /// Peak positive clustering excess $\max_r (\xi_A(r) / \sigma_\xi(r))$, in units of $\sigma$.
     pub peak_significance: Option<f64>,
+    /// Radial selection prescription applied to generate the random baseline $R$.
+    #[serde(default)]
+    pub radial_selection: RadialSelectionMode,
 }
 
 /// Single $(r_\perp, r_\parallel)$ cell of the 2D anisotropic correlation function $\xi(r_\perp, r_\parallel)$.
@@ -1211,6 +1238,9 @@ pub struct Correlation2DReport {
     pub cells: Vec<Correlation2DCell>,
     /// Peak absolute correlation magnitude $\max |\xi_A|$ across populated cells.
     pub max_abs_xi_a: Option<f64>,
+    /// Radial selection prescription applied to generate the random baseline $R$.
+    #[serde(default)]
+    pub radial_selection: RadialSelectionMode,
 }
 
 /// Single uniform quantile bin $u \in [0, 1]$ of the radial $V/V_{\max}$ homogeneity test.
@@ -1868,25 +1898,160 @@ fn bounding_cone_config(
     }
 }
 
+/// Grid resolution for Gaussian KDE smoothing of empirical survey selection $n(z)$.
+const EMPIRICAL_NZ_GRID_BINS: usize = 128;
+
+/// Draws `count` redshifts from a Gaussian-kernel smoothed empirical distribution $n_{\mathrm{obs}}(z)$
+/// with reflecting boundaries at $[z_{\min}, z_{\max}]$.
+///
+/// Uses Silverman's robust bandwidth $h = 0.9 \min(\sigma_z, \mathrm{IQR}/1.34) N^{-1/5}$
+/// clamped to $[0.02\,\Delta z, 0.25\,\Delta z]$ so small-scale radial BAO/shot-noise spikes are
+/// smoothed out while large-scale survey selection envelopes $S(z)$ (e.g. magnitude limits or
+/// Gaussian shells) are preserved strictly within $[z_{\min}, z_{\max}]$.
+fn sample_empirical_smoothed_nz(redshifts: &[f64], count: usize, seed: u64) -> Vec<f64> {
+    let mut sorted: Vec<f64> = redshifts
+        .iter()
+        .copied()
+        .filter(|z| z.is_finite() && *z >= 0.0)
+        .collect();
+    if sorted.is_empty() || count == 0 {
+        return Vec::new();
+    }
+    sorted.sort_by(f64::total_cmp);
+    let n = sorted.len();
+    let z_min = sorted[0];
+    let z_max = sorted[n - 1];
+    let z_span = z_max - z_min;
+    if z_span <= 1e-12 {
+        return vec![z_min; count];
+    }
+
+    let mean = sorted.iter().sum::<f64>() / n as f64;
+    let var = sorted
+        .iter()
+        .map(|&z| {
+            let d = z - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / n as f64;
+    let std_dev = var.sqrt();
+    let q25 = sorted[(n - 1) / 4];
+    let q75 = sorted[((n - 1) * 3) / 4];
+    let iqr_scale = (q75 - q25) / 1.34;
+    let scale = if iqr_scale > 0.0 {
+        std_dev.min(iqr_scale)
+    } else {
+        std_dev
+    };
+    let silverman = 0.9 * scale * (n as f64).powf(-0.2);
+    let bandwidth = silverman.clamp(0.02 * z_span, 0.25 * z_span);
+    let inv_h2 = 0.5 / (bandwidth * bandwidth);
+
+    let m = EMPIRICAL_NZ_GRID_BINS;
+    let dz_bin = z_span / m as f64;
+    let mut hist = vec![0.0_f64; m];
+    for &z in &sorted {
+        let bin = (((z - z_min) / dz_bin).floor() as usize).min(m - 1);
+        hist[bin] += 1.0;
+    }
+
+    let mut cdf = Vec::with_capacity(m + 1);
+    cdf.push(0.0);
+    let mut accum = 0.0;
+    for k in 0..m {
+        let ck = z_min + (k as f64 + 0.5) * dz_bin;
+        let mut density = 0.0;
+        for (j, &w) in hist.iter().enumerate() {
+            if w <= 0.0 {
+                continue;
+            }
+            let cj = z_min + (j as f64 + 0.5) * dz_bin;
+            let d_direct = ck - cj;
+            let d_low = ck + cj - 2.0 * z_min;
+            let d_high = ck + cj - 2.0 * z_max;
+            let kern = (-d_direct * d_direct * inv_h2).exp()
+                + (-d_low * d_low * inv_h2).exp()
+                + (-d_high * d_high * inv_h2).exp();
+            density += w * kern;
+        }
+        accum += density.max(0.0);
+        cdf.push(accum);
+    }
+
+    if accum <= 0.0 || !accum.is_finite() {
+        let mut rng = SeededRng::new(seed);
+        return (0..count)
+            .map(|_| z_min + rng.next_unit_f64() * z_span)
+            .collect();
+    }
+    for v in &mut cdf {
+        *v /= accum;
+    }
+    cdf[m] = 1.0;
+
+    let mut rng = SeededRng::new(seed);
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let u = rng.next_unit_f64().clamp(0.0, 1.0 - f64::EPSILON);
+        let idx = cdf
+            .partition_point(|&c| c <= u)
+            .saturating_sub(1)
+            .min(m - 1);
+        let c0 = cdf[idx];
+        let c1 = cdf[idx + 1];
+        let frac = if c1 > c0 {
+            ((u - c0) / (c1 - c0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let z = (z_min + (idx as f64 + frac) * dz_bin).clamp(z_min, z_max);
+        out.push(z);
+    }
+    out
+}
+
+fn generate_empirical_nz_baseline(
+    objects: &[&CatalogObject],
+    cone: IsotropicConeConfig,
+) -> Vec<CatalogObject> {
+    let redshifts_obs: Vec<f64> = objects.iter().map(|o| o.redshift).collect();
+    let sampled_z = sample_empirical_smoothed_nz(&redshifts_obs, cone.count, cone.seed);
+    let basis = cone_basis_from_config(&cone);
+    // Decorrelate angular RNG stream from redshift inversion RNG stream.
+    let mut angle_rng = SeededRng::new(cone.seed ^ 0x9E37_79B9_7F4A_7C15);
+    sampled_z
+        .into_iter()
+        .map(|redshift| {
+            let (ra_rad, dec_rad) =
+                sample_cone_direction(&basis, cone.half_angle_rad, &mut angle_rng);
+            CatalogObject {
+                id: None,
+                ra_rad,
+                dec_rad,
+                redshift,
+                magnitude: None,
+            }
+        })
+        .collect()
+}
+
 fn generate_random_baseline(
     model: &dyn CosmologyModel,
     objects: &[&CatalogObject],
     cone: IsotropicConeConfig,
     numerics: &NumericsConfig,
+    radial_selection: RadialSelectionMode,
 ) -> Result<Vec<CatalogObject>, ModelError> {
+    if radial_selection == RadialSelectionMode::EmpiricalSmoothedNz {
+        return Ok(generate_empirical_nz_baseline(objects, cone));
+    }
     match generate_isotropic_catalog_with_config(model, cone, numerics) {
         Ok(randoms) => Ok(randoms),
         Err(_) => {
             // Fallback for custom equation models without a comoving-volume override:
             // preserve exact empirical redshift distribution and uniform cone directions.
-            let basis = ProjectionBasis::from_observer(
-                ObserverFrame {
-                    ra_rad: cone.center_ra_rad,
-                    dec_rad: cone.center_dec_rad,
-                    beta_rad: 0.0,
-                },
-                MetricSignature::Flat3D,
-            );
+            let basis = cone_basis_from_config(&cone);
             let mut rng = SeededRng::new(cone.seed);
             let mut out = Vec::with_capacity(cone.count);
             for _ in 0..cone.count {
@@ -2433,6 +2598,38 @@ pub fn compute_correlation_xi_with_topology(
     topology_a: CompactTopologyConfig,
     topology_b: CompactTopologyConfig,
 ) -> Result<CorrelationReport, ModelError> {
+    compute_correlation_xi_with_options(
+        model_a,
+        model_b,
+        objects,
+        bins,
+        r_max_mpc,
+        seed,
+        numerics,
+        CorrelationOptions {
+            topology_a,
+            topology_b,
+            radial_selection: RadialSelectionMode::IsotropicVolume,
+        },
+    )
+}
+
+/// Computes the Landy-Szalay two-point spatial correlation function $\xi(r)$ with full
+/// topology and radial selection configuration [`CorrelationOptions`].
+#[allow(clippy::too_many_arguments)]
+pub fn compute_correlation_xi_with_options(
+    model_a: &dyn CosmologyModel,
+    model_b: Option<&dyn CosmologyModel>,
+    objects: &[&CatalogObject],
+    bins: usize,
+    r_max_mpc: Option<f64>,
+    seed: Option<u64>,
+    numerics: &NumericsConfig,
+    options: CorrelationOptions,
+) -> Result<CorrelationReport, ModelError> {
+    let topology_a = options.topology_a;
+    let topology_b = options.topology_b;
+    let radial_selection = options.radial_selection;
     if !(MIN_CORR_BINS..=MAX_CORR_BINS).contains(&bins) {
         return Err(ModelError::numerical("error.diagnostics.invalid_samples"));
     }
@@ -2457,6 +2654,7 @@ pub fn compute_correlation_xi_with_topology(
     if valid.len() < 2 {
         return Ok(CorrelationReport {
             total_count: valid.len(),
+            radial_selection,
             ..CorrelationReport::default()
         });
     }
@@ -2490,7 +2688,7 @@ pub fn compute_correlation_xi_with_topology(
         r_edges.push(edge);
     }
 
-    let randoms_a = generate_random_baseline(model_a, &sampled, cone, numerics)?;
+    let randoms_a = generate_random_baseline(model_a, &sampled, cone, numerics, radial_selection)?;
     let counts_a = count_slot_correlation(
         model_a,
         &sampled,
@@ -2505,11 +2703,19 @@ pub fn compute_correlation_xi_with_topology(
 
     let counts_b = match model_b {
         Some(mb) => {
-            let randoms_b = generate_random_baseline(mb, &sampled, cone, numerics)?;
+            let owned_b;
+            let randoms_b_ref: &[CatalogObject] = if radial_selection
+                == RadialSelectionMode::EmpiricalSmoothedNz
+            {
+                &randoms_a
+            } else {
+                owned_b = generate_random_baseline(mb, &sampled, cone, numerics, radial_selection)?;
+                &owned_b
+            };
             Some(count_slot_correlation(
                 mb,
                 &sampled,
-                &randoms_b,
+                randoms_b_ref,
                 &r_edges,
                 &cone_basis,
                 numerics,
@@ -2559,6 +2765,7 @@ pub fn compute_correlation_xi_with_topology(
         bins: out_bins,
         mean_xi_a: (xi_count > 0).then(|| xi_sum / xi_count as f64),
         peak_significance: peak_sig,
+        radial_selection,
     })
 }
 
@@ -2840,6 +3047,40 @@ pub fn compute_correlation_2d_with_topology(
     topology_a: CompactTopologyConfig,
     topology_b: CompactTopologyConfig,
 ) -> Result<Correlation2DReport, ModelError> {
+    compute_correlation_2d_with_options(
+        model_a,
+        model_b,
+        objects,
+        bins_perp,
+        bins_para,
+        r_max_mpc,
+        seed,
+        numerics,
+        CorrelationOptions {
+            topology_a,
+            topology_b,
+            radial_selection: RadialSelectionMode::IsotropicVolume,
+        },
+    )
+}
+
+/// Computes the 2D anisotropic Landy-Szalay correlation $\xi(r_\perp, r_\parallel)$ with full
+/// topology and radial selection configuration [`CorrelationOptions`].
+#[allow(clippy::too_many_arguments)]
+pub fn compute_correlation_2d_with_options(
+    model_a: &dyn CosmologyModel,
+    model_b: Option<&dyn CosmologyModel>,
+    objects: &[&CatalogObject],
+    bins_perp: usize,
+    bins_para: usize,
+    r_max_mpc: Option<f64>,
+    seed: Option<u64>,
+    numerics: &NumericsConfig,
+    options: CorrelationOptions,
+) -> Result<Correlation2DReport, ModelError> {
+    let topology_a = options.topology_a;
+    let topology_b = options.topology_b;
+    let radial_selection = options.radial_selection;
     if !(MIN_CORR2D_BINS..=MAX_CORR2D_BINS).contains(&bins_perp)
         || !(MIN_CORR2D_BINS..=MAX_CORR2D_BINS).contains(&bins_para)
     {
@@ -2866,6 +3107,7 @@ pub fn compute_correlation_2d_with_topology(
     if valid.len() < 2 {
         return Ok(Correlation2DReport {
             total_count: valid.len(),
+            radial_selection,
             ..Correlation2DReport::default()
         });
     }
@@ -2889,7 +3131,7 @@ pub fn compute_correlation_2d_with_topology(
         )?,
     };
 
-    let randoms_a = generate_random_baseline(model_a, &sampled, cone, numerics)?;
+    let randoms_a = generate_random_baseline(model_a, &sampled, cone, numerics, radial_selection)?;
     let counts_a = count_slot_correlation_2d(
         model_a,
         &sampled,
@@ -2906,11 +3148,19 @@ pub fn compute_correlation_2d_with_topology(
 
     let counts_b = match model_b {
         Some(mb) => {
-            let randoms_b = generate_random_baseline(mb, &sampled, cone, numerics)?;
+            let owned_b;
+            let randoms_b_ref: &[CatalogObject] = if radial_selection
+                == RadialSelectionMode::EmpiricalSmoothedNz
+            {
+                &randoms_a
+            } else {
+                owned_b = generate_random_baseline(mb, &sampled, cone, numerics, radial_selection)?;
+                &owned_b
+            };
             Some(count_slot_correlation_2d(
                 mb,
                 &sampled,
-                &randoms_b,
+                randoms_b_ref,
                 bins_perp,
                 bins_para,
                 r_max,
@@ -2955,5 +3205,6 @@ pub fn compute_correlation_2d_with_topology(
         bins_para,
         cells,
         max_abs_xi_a,
+        radial_selection,
     })
 }

@@ -263,6 +263,8 @@
     "ui.diagnostics.k_alpha": "α_ν (K-corr)",
     "ui.diagnostics.radial_flux_tag": "Schmidt m ≤ {magLim} · α_ν={alpha}",
     "ui.diagnostics.radial_volume_warning": "Volume géométrique pur (suppose un échantillon complet en volume ; biais de Malmquist possible si limité en flux)",
+    "ui.diagnostics.empirical_nz": "Sélection radiale empirique n(z)",
+    "ui.diagnostics.corr_nz_tag": "S(z) empirique lissée",
     "ui.diagnostics.unavailable": "Indisponible pour ce modèle",
     "ui.selection.title": "Sélection hypercube 4D",
     "ui.selection.mode": "Mode boîte de sélection (Alt + glisser)",

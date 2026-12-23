@@ -16,14 +16,14 @@ use uv_core::catalog::{
 };
 use uv_core::config::{CustomModelConfig, NumericsConfig, PhysicalConstants};
 use uv_core::diagnostics::{
-    ComparisonReport, Correlation2DReport, CorrelationReport, Curve2D, OmegaPlaneCurves,
-    RadialHomogeneityReport, RedshiftHistogram, SchmidtFluxConfig, compute_causal_cells,
-    compute_correlation_2d_with_topology, compute_correlation_xi_with_topology,
-    compute_distance_curve, compute_integrand_curve, compute_iso_age_curve,
-    compute_iso_causal_cells_curve, compute_lookback_curve, compute_omega_plane_curves,
-    compute_present_age_gyr, compute_radial_homogeneity, compute_redshift_histogram,
-    compute_scale_factor_curve, compute_schmidt_v_vmax, compute_spacetime_curve,
-    compute_volume_distortion_curve, summarize_distance_comparison,
+    ComparisonReport, Correlation2DReport, CorrelationOptions, CorrelationReport, Curve2D,
+    OmegaPlaneCurves, RadialHomogeneityReport, RadialSelectionMode, RedshiftHistogram,
+    SchmidtFluxConfig, compute_causal_cells, compute_correlation_2d_with_options,
+    compute_correlation_xi_with_options, compute_distance_curve, compute_integrand_curve,
+    compute_iso_age_curve, compute_iso_causal_cells_curve, compute_lookback_curve,
+    compute_omega_plane_curves, compute_present_age_gyr, compute_radial_homogeneity,
+    compute_redshift_histogram, compute_scale_factor_curve, compute_schmidt_v_vmax,
+    compute_spacetime_curve, compute_volume_distortion_curve, summarize_distance_comparison,
 };
 use uv_core::geometry::{
     CompactTopologyConfig, Hypercube4D, MetricSignature, ObserverFrame, Projection3D,
@@ -2468,6 +2468,19 @@ impl UniverseSession {
         r_max_mpc: f64,
         include_b: bool,
     ) -> Result<CorrelationReport, &'static str> {
+        self.compute_correlation_xi_opts_key(mask, bins, r_max_mpc, include_b, false)
+    }
+
+    /// Computes $\xi(r)$ with configurable radial baseline mode (`empirical_nz = true` uses
+    /// Gaussian-kernel smoothed empirical $n(z)$ selection $S(z)$).
+    pub fn compute_correlation_xi_opts_key(
+        &self,
+        mask: &[u8],
+        bins: usize,
+        r_max_mpc: f64,
+        include_b: bool,
+        empirical_nz: bool,
+    ) -> Result<CorrelationReport, &'static str> {
         let selected = self.selected_objects(mask)?;
         let model_a = self.slot_model(SLOT_A)?;
         let model_b = if include_b {
@@ -2486,7 +2499,12 @@ impl UniverseSession {
         let topo_b = model_b
             .and_then(|mb| self.effective_topology_for(mb.metric_signature()))
             .unwrap_or(CompactTopologyConfig::None);
-        compute_correlation_xi_with_topology(
+        let radial_selection = if empirical_nz {
+            RadialSelectionMode::EmpiricalSmoothedNz
+        } else {
+            RadialSelectionMode::IsotropicVolume
+        };
+        compute_correlation_xi_with_options(
             model_a,
             model_b,
             &selected,
@@ -2494,8 +2512,11 @@ impl UniverseSession {
             r_max,
             None,
             &self.numerics,
-            topo_a,
-            topo_b,
+            CorrelationOptions {
+                topology_a: topo_a,
+                topology_b: topo_b,
+                radial_selection,
+            },
         )
         .map_err(|err| err.i18n_key())
     }
@@ -2509,6 +2530,22 @@ impl UniverseSession {
         bins_para: usize,
         r_max_mpc: f64,
         include_b: bool,
+    ) -> Result<Correlation2DReport, &'static str> {
+        self.compute_correlation_xi_2d_opts_key(
+            mask, bins_perp, bins_para, r_max_mpc, include_b, false,
+        )
+    }
+
+    /// Computes $\xi(r_\perp, r_\parallel)$ with configurable radial baseline mode
+    /// (`empirical_nz = true` uses Gaussian-kernel smoothed empirical $n(z)$ selection $S(z)$).
+    pub fn compute_correlation_xi_2d_opts_key(
+        &self,
+        mask: &[u8],
+        bins_perp: usize,
+        bins_para: usize,
+        r_max_mpc: f64,
+        include_b: bool,
+        empirical_nz: bool,
     ) -> Result<Correlation2DReport, &'static str> {
         let selected = self.selected_objects(mask)?;
         let model_a = self.slot_model(SLOT_A)?;
@@ -2528,7 +2565,12 @@ impl UniverseSession {
         let topo_b = model_b
             .and_then(|mb| self.effective_topology_for(mb.metric_signature()))
             .unwrap_or(CompactTopologyConfig::None);
-        compute_correlation_2d_with_topology(
+        let radial_selection = if empirical_nz {
+            RadialSelectionMode::EmpiricalSmoothedNz
+        } else {
+            RadialSelectionMode::IsotropicVolume
+        };
+        compute_correlation_2d_with_options(
             model_a,
             model_b,
             &selected,
@@ -2537,8 +2579,11 @@ impl UniverseSession {
             r_max,
             None,
             &self.numerics,
-            topo_a,
-            topo_b,
+            CorrelationOptions {
+                topology_a: topo_a,
+                topology_b: topo_b,
+                radial_selection,
+            },
         )
         .map_err(|err| err.i18n_key())
     }
@@ -3309,8 +3354,20 @@ impl UniverseSession {
         r_max_mpc: f64,
         include_b: bool,
     ) -> Result<JsValue, JsValue> {
+        self.compute_correlation_xi_with_options(mask, bins, r_max_mpc, include_b, false)
+    }
+
+    /// Computes $\xi(r)$ with configurable smoothed empirical $n(z)$ baseline (`empirical_nz`).
+    pub fn compute_correlation_xi_with_options(
+        &self,
+        mask: &[u8],
+        bins: usize,
+        r_max_mpc: f64,
+        include_b: bool,
+        empirical_nz: bool,
+    ) -> Result<JsValue, JsValue> {
         let report = self
-            .compute_correlation_xi_key(mask, bins, r_max_mpc, include_b)
+            .compute_correlation_xi_opts_key(mask, bins, r_max_mpc, include_b, empirical_nz)
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
@@ -3324,8 +3381,30 @@ impl UniverseSession {
         r_max_mpc: f64,
         include_b: bool,
     ) -> Result<JsValue, JsValue> {
+        self.compute_correlation_xi_2d_with_options(
+            mask, bins_perp, bins_para, r_max_mpc, include_b, false,
+        )
+    }
+
+    /// Computes 2D $\xi(r_\perp, r_\parallel)$ with configurable smoothed empirical $n(z)$ baseline (`empirical_nz`).
+    pub fn compute_correlation_xi_2d_with_options(
+        &self,
+        mask: &[u8],
+        bins_perp: usize,
+        bins_para: usize,
+        r_max_mpc: f64,
+        include_b: bool,
+        empirical_nz: bool,
+    ) -> Result<JsValue, JsValue> {
         let report = self
-            .compute_correlation_xi_2d_key(mask, bins_perp, bins_para, r_max_mpc, include_b)
+            .compute_correlation_xi_2d_opts_key(
+                mask,
+                bins_perp,
+                bins_para,
+                r_max_mpc,
+                include_b,
+                empirical_nz,
+            )
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }

@@ -1627,3 +1627,135 @@ fn schmidt_v_vmax_flux_limit_recovers_uniform_mean_and_filters_faint_objects() {
         "error.model.out_of_range"
     );
 }
+
+#[test]
+fn empirical_smoothed_nz_cancels_selection_shell_bias_in_1d_and_2d() {
+    use uv_core::diagnostics::{
+        CorrelationOptions, RadialSelectionMode, compute_correlation_2d_with_options,
+        compute_correlation_xi_with_options,
+    };
+    use uv_core::models::custom::CustomEquationModel;
+    use uv_core::numerics::SeededRng;
+
+    let flrw = FlrwModel::new_planck18();
+    let ds = CustomEquationModel::de_sitter();
+    let numerics = NumericsConfig::default_preset().unwrap();
+
+    // Synthesize an unclustered catalog concentrated inside a strong redshift selection shell
+    // around z ≈ 0.32 (simulating a flux-limited/colour-selected survey n(z) envelope),
+    // inside a wide sky cone where dV_C/dz rises monotonically up to z = 1.0.
+    let mut rng = SeededRng::new(918273);
+    let count = 480usize;
+    let mut objects = Vec::with_capacity(count);
+    for _ in 0..count {
+        // Sum of 6 uniforms -> smooth bell distribution centered at z = 0.32, width ~0.08.
+        let s: f64 = (0..6).map(|_| rng.next_unit_f64()).sum::<f64>() - 3.0;
+        let z = (0.32 + 0.09 * s).clamp(0.05, 0.95);
+        // Uniform inside a spherical cap of half-angle 0.5 rad around (RA=0, Dec=0).
+        let cos_min = 0.5_f64.cos();
+        let cos_th = cos_min + rng.next_unit_f64() * (1.0 - cos_min);
+        let th = cos_th.clamp(-1.0, 1.0).acos();
+        let phi = 2.0 * std::f64::consts::PI * rng.next_unit_f64();
+        let dec_rad = (th.sin() * phi.cos()).asin();
+        let ra_rad = (th.sin() * phi.sin()).atan2(cos_th);
+        objects.push(CatalogObject {
+            id: None,
+            ra_rad,
+            dec_rad,
+            redshift: z,
+            magnitude: None,
+        });
+    }
+    let refs: Vec<&CatalogObject> = objects.iter().collect();
+
+    let vol_1d = compute_correlation_xi_with_options(
+        &flrw,
+        Some(&ds),
+        &refs,
+        12,
+        Some(1400.0),
+        Some(42),
+        &numerics,
+        CorrelationOptions::default(),
+    )
+    .unwrap();
+    let nz_1d = compute_correlation_xi_with_options(
+        &flrw,
+        Some(&ds),
+        &refs,
+        12,
+        Some(1400.0),
+        Some(42),
+        &numerics,
+        CorrelationOptions {
+            radial_selection: RadialSelectionMode::EmpiricalSmoothedNz,
+            ..CorrelationOptions::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        vol_1d.radial_selection,
+        RadialSelectionMode::IsotropicVolume
+    );
+    assert_eq!(
+        nz_1d.radial_selection,
+        RadialSelectionMode::EmpiricalSmoothedNz
+    );
+
+    let max_abs_vol = vol_1d
+        .bins
+        .iter()
+        .filter_map(|b| b.xi_a.map(f64::abs))
+        .fold(0.0_f64, f64::max);
+    let mean_abs_nz = nz_1d
+        .bins
+        .iter()
+        .filter_map(|b| b.xi_a.map(f64::abs))
+        .sum::<f64>()
+        / nz_1d
+            .bins
+            .iter()
+            .filter(|b| b.xi_a.is_some())
+            .count()
+            .max(1) as f64;
+
+    assert!(
+        max_abs_vol > 0.35,
+        "expected strong spurious excess when comparing shell n(z) to dV_C, got max|xi|={max_abs_vol}"
+    );
+    assert!(
+        mean_abs_nz < 0.08 && nz_1d.mean_xi_a.unwrap().abs() < 0.05,
+        "expected EmpiricalSmoothedNz to recover near-zero mean xi on unclustered shell, got mean={:?}, mean|xi|={mean_abs_nz}",
+        nz_1d.mean_xi_a
+    );
+    assert!(nz_1d.bins.iter().any(|b| b.xi_b.is_some()));
+
+    let nz_2d = compute_correlation_2d_with_options(
+        &flrw,
+        Some(&ds),
+        &refs,
+        8,
+        8,
+        Some(1000.0),
+        Some(42),
+        &numerics,
+        CorrelationOptions {
+            radial_selection: RadialSelectionMode::EmpiricalSmoothedNz,
+            ..CorrelationOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        nz_2d.radial_selection,
+        RadialSelectionMode::EmpiricalSmoothedNz
+    );
+    let populated_2d: Vec<f64> = nz_2d.cells.iter().filter_map(|c| c.xi_a).collect();
+    assert!(!populated_2d.is_empty());
+    let mean_2d = populated_2d.iter().sum::<f64>() / populated_2d.len() as f64;
+    assert!(
+        mean_2d.abs() < 0.12,
+        "expected near-zero 2D mean xi under EmpiricalSmoothedNz, got {mean_2d}"
+    );
+    assert!(nz_2d.cells.iter().any(|c| c.xi_b.is_some()));
+}

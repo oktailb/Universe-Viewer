@@ -263,6 +263,8 @@
     "ui.diagnostics.k_alpha": "α_ν (K-corr)",
     "ui.diagnostics.radial_flux_tag": "Schmidt m ≤ {magLim} · α_ν={alpha}",
     "ui.diagnostics.radial_volume_warning": "Geometric volume mode (assumes volume-complete sample; Malmquist bias possible if flux-limited)",
+    "ui.diagnostics.empirical_nz": "Empirical radial selection n(z)",
+    "ui.diagnostics.corr_nz_tag": "smoothed empirical S(z)",
     "ui.diagnostics.unavailable": "Unavailable for this model",
     "ui.selection.title": "4D hypercube selection",
     "ui.selection.mode": "Box selection mode (Alt + drag)",

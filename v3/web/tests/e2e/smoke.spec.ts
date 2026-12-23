@@ -487,6 +487,26 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     await page.getByTestId("online-catalog-toggle").click();
     await expect(page.getByTestId("online-catalog-window")).toBeVisible();
+    await expect(page.getByTestId("online-limit-input")).not.toHaveAttribute("max");
+    const onlineSources = await page
+      .getByTestId("online-source-select")
+      .locator("option")
+      .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+    expect(onlineSources).toEqual(
+      expect.arrayContaining([
+        "sdss_qso",
+        "sdss_galaxy",
+        "milliquas_qso",
+        "glade_plus",
+        "twomrs_galaxy",
+        "sixdfgs_galaxy",
+        "twodfgrs_galaxy",
+        "desi_dr1_galaxy",
+        "desi_dr1_qso",
+        "simbad_extragal",
+        "gaia_qso",
+      ]),
+    );
     await page.getByTestId("online-limit-input").fill("100");
     await page.getByTestId("online-settings").locator("summary").click();
     await page.getByTestId("online-slice-size-input").fill("50");

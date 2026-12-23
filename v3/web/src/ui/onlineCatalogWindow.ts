@@ -77,7 +77,8 @@ export function mountOnlineCatalogWindow(
   }
   sourceSelect.value = DEFAULT_ONLINE_QUERY_PARAMS.source;
   const syncStaticGaiaHint = (): void => {
-    staticGaiaNote.hidden = isDevServer || sourceSelect.value !== "gaia_qso";
+    const meta = ONLINE_CATALOG_SOURCES.find((s) => s.id === sourceSelect.value);
+    staticGaiaNote.hidden = isDevServer || !meta?.requiresDevProxy;
   };
   sourceSelect.addEventListener("change", syncStaticGaiaHint);
   syncStaticGaiaHint();

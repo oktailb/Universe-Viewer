@@ -461,6 +461,53 @@ describe("Frontend contracts", () => {
     });
     expect(twodf.sql).toContain('"VII/250/2dfgrs"');
     expect(twodf.sql).toContain("q_z >= 3");
+
+    // Proxy-backed deep/reference catalogs (DESI DR1 on NOIRLab Data Lab & SIMBAD TAP).
+    const desiGal = buildOnlineQueryPlan({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "desi_dr1_galaxy",
+      radiusDeg: 180,
+      limit: 100_000,
+      sliceSize: 50_000,
+      sliceMode: "sky",
+    });
+    expect(desiGal).toHaveLength(2);
+    expect(desiGal[0].requiresDevProxy).toBe(true);
+    expect(desiGal[0].url).toContain("/api/tap-proxy/datalab");
+    expect(desiGal[0].sql).toContain("desi_dr1.zpix");
+    expect(desiGal[0].sql).toContain("spectype = 'GALAXY'");
+    expect(desiGal[0].sql).toContain("mean_fiber_ra >=");
+
+    const desiQso = buildOnlineQuerySpec({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "desi_dr1_qso",
+      radiusDeg: 10,
+    });
+    expect(desiQso.sql).toContain("spectype = 'QSO'");
+    expect(desiQso.sql).toContain("POINT('ICRS', mean_fiber_ra, mean_fiber_dec)");
+
+    const simbad = buildOnlineQuerySpec({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "simbad_extragal",
+      radiusDeg: 20,
+    });
+    expect(simbad.requiresDevProxy).toBe(true);
+    expect(simbad.url).toContain("/api/tap-proxy/simbad");
+    expect(simbad.sql).toContain("FROM basic");
+    expect(simbad.sql).toContain("rvz_redshift AS z");
+
+    for (const srcKey of [
+      "ui.online.source.milliquas_qso",
+      "ui.online.source.glade_plus",
+      "ui.online.source.twomrs_galaxy",
+      "ui.online.source.sixdfgs_galaxy",
+      "ui.online.source.twodfgrs_galaxy",
+      "ui.online.source.desi_dr1_galaxy",
+      "ui.online.source.desi_dr1_qso",
+      "ui.online.source.simbad_extragal",
+    ]) {
+      expect(t(srcKey)).not.toBe(srcKey);
+    }
     expect(
       formatErrorMessage({ key: "error.catalog.invalid_format", params: { detail: "votable_xml" } }),
     ).toBe("Format de catalogue invalide : votable_xml");

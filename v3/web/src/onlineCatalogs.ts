@@ -4,8 +4,8 @@
  * - **SDSS DR17 SkyServer** (`skyserver.sdss.org`): direct browser CORS (`*`), no account required.
  * - **CDS TAPVizieR** (`tapvizier.cds.unistra.fr`): direct browser CORS (`*`) for Milliquas v8,
  *   GLADE+, 2MRS, 6dFGS DR3, and 2dFGRS without any proxy or account.
- * - **ESA Gaia DR3 Archive** (`gea.esac.esa.int`): anonymous IVOA TAP endpoint routed via Vite dev
- *   proxy (`/api/tap-proxy/gaia`) to bypass missing browser CORS headers during local development.
+ * - **ESA Gaia DR3 Archive**, **NOIRLab DESI DR1**, and **CDS SIMBAD TAP**: anonymous IVOA TAP
+ *   endpoints routed via Vite dev proxy (`/api/tap-proxy/{gaia,datalab,simbad}`) during local dev.
  */
 
 export type OnlineSourceId =
@@ -16,6 +16,9 @@ export type OnlineSourceId =
   | "twomrs_galaxy"
   | "sixdfgs_galaxy"
   | "twodfgrs_galaxy"
+  | "desi_dr1_galaxy"
+  | "desi_dr1_qso"
+  | "simbad_extragal"
   | "gaia_qso";
 export type SliceStrategy = "auto" | "sky" | "redshift";
 
@@ -67,6 +70,24 @@ export const ONLINE_CATALOG_SOURCES: readonly OnlineSourceMeta[] = [
     id: "twodfgrs_galaxy",
     labelKey: "ui.online.source.twodfgrs_galaxy",
     requiresDevProxy: false,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "desi_dr1_galaxy",
+    labelKey: "ui.online.source.desi_dr1_galaxy",
+    requiresDevProxy: true,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "desi_dr1_qso",
+    labelKey: "ui.online.source.desi_dr1_qso",
+    requiresDevProxy: true,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "simbad_extragal",
+    labelKey: "ui.online.source.simbad_extragal",
+    requiresDevProxy: true,
     serverMaxSlice: 50000,
   },
   {
@@ -204,6 +225,8 @@ export class OnlineCatalogError extends Error {
 const SDSS_ENDPOINT = "https://skyserver.sdss.org/dr17/SkyServerWS/SearchTools/SqlSearch";
 const VIZIER_TAP_ENDPOINT = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
 const GAIA_PROXY_ENDPOINT = "/api/tap-proxy/gaia";
+const DATALAB_PROXY_ENDPOINT = "/api/tap-proxy/datalab";
+const SIMBAD_PROXY_ENDPOINT = "/api/tap-proxy/simbad";
 const SPEED_OF_LIGHT_KM_S = "299792.458";
 
 type VizierSourceId =
@@ -213,43 +236,99 @@ type VizierSourceId =
   | "sixdfgs_galaxy"
   | "twodfgrs_galaxy";
 
-interface VizierTableSpec {
+type ProxyTapSourceId = "desi_dr1_galaxy" | "desi_dr1_qso" | "simbad_extragal";
+
+interface AdqlTableSpec {
+  endpoint: string;
   table: string;
   selectCols: string;
+  raCol: string;
+  decCol: string;
   zExpr: string;
   extraWhere: string;
+  requiresDevProxy: boolean;
 }
 
-const VIZIER_TABLE_SPECS: Readonly<Record<VizierSourceId, VizierTableSpec>> = {
+const ADQL_TABLE_SPECS: Readonly<Record<VizierSourceId | ProxyTapSourceId, AdqlTableSpec>> = {
   milliquas_qso: {
+    endpoint: VIZIER_TAP_ENDPOINT,
     table: '"VII/294/catalog"',
     selectCols: "Name AS id, RAJ2000 AS ra, DEJ2000 AS dec, z, Rmag AS mag",
+    raCol: "RAJ2000",
+    decCol: "DEJ2000",
     zExpr: "z",
     extraWhere: "",
+    requiresDevProxy: false,
   },
   glade_plus: {
+    endpoint: VIZIER_TAP_ENDPOINT,
     table: '"VII/291/gladep"',
     selectCols: "recno AS id, RAJ2000 AS ra, DEJ2000 AS dec, zcmb AS z, Bmag AS mag",
+    raCol: "RAJ2000",
+    decCol: "DEJ2000",
     zExpr: "zcmb",
     extraWhere: "",
+    requiresDevProxy: false,
   },
   twomrs_galaxy: {
+    endpoint: VIZIER_TAP_ENDPOINT,
     table: '"J/ApJS/199/26/table3"',
     selectCols: `ID AS id, RAJ2000 AS ra, DEJ2000 AS dec, (cz / ${SPEED_OF_LIGHT_KM_S}) AS z, Ktmag AS mag`,
+    raCol: "RAJ2000",
+    decCol: "DEJ2000",
     zExpr: `(cz / ${SPEED_OF_LIGHT_KM_S})`,
     extraWhere: " AND cz IS NOT NULL",
+    requiresDevProxy: false,
   },
   sixdfgs_galaxy: {
+    endpoint: VIZIER_TAP_ENDPOINT,
     table: '"VII/259/spectra"',
     selectCols: `targetname AS id, RAJ2000 AS ra, DEJ2000 AS dec, (cz / ${SPEED_OF_LIGHT_KM_S}) AS z`,
+    raCol: "RAJ2000",
+    decCol: "DEJ2000",
     zExpr: `(cz / ${SPEED_OF_LIGHT_KM_S})`,
     extraWhere: " AND q_cz >= 3 AND cz IS NOT NULL",
+    requiresDevProxy: false,
   },
   twodfgrs_galaxy: {
+    endpoint: VIZIER_TAP_ENDPOINT,
     table: '"VII/250/2dfgrs"',
     selectCols: "seqnum AS id, RAJ2000 AS ra, DEJ2000 AS dec, z, bjmag AS mag",
+    raCol: "RAJ2000",
+    decCol: "DEJ2000",
     zExpr: "z",
     extraWhere: " AND q_z >= 3",
+    requiresDevProxy: false,
+  },
+  desi_dr1_galaxy: {
+    endpoint: DATALAB_PROXY_ENDPOINT,
+    table: "desi_dr1.zpix",
+    selectCols: "targetid AS id, mean_fiber_ra AS ra, mean_fiber_dec AS dec, z",
+    raCol: "mean_fiber_ra",
+    decCol: "mean_fiber_dec",
+    zExpr: "z",
+    extraWhere: " AND survey = 'main' AND main_primary = TRUE AND zwarn = 0 AND spectype = 'GALAXY'",
+    requiresDevProxy: true,
+  },
+  desi_dr1_qso: {
+    endpoint: DATALAB_PROXY_ENDPOINT,
+    table: "desi_dr1.zpix",
+    selectCols: "targetid AS id, mean_fiber_ra AS ra, mean_fiber_dec AS dec, z",
+    raCol: "mean_fiber_ra",
+    decCol: "mean_fiber_dec",
+    zExpr: "z",
+    extraWhere: " AND survey = 'main' AND main_primary = TRUE AND zwarn = 0 AND spectype = 'QSO'",
+    requiresDevProxy: true,
+  },
+  simbad_extragal: {
+    endpoint: SIMBAD_PROXY_ENDPOINT,
+    table: "basic",
+    selectCols: "main_id AS id, ra, dec, rvz_redshift AS z",
+    raCol: "ra",
+    decCol: "dec",
+    zExpr: "rvz_redshift",
+    extraWhere: "",
+    requiresDevProxy: true,
   },
 };
 const FULL_SKY_RADIUS_DEG = 180;
@@ -350,13 +429,14 @@ function buildSingleSliceSpec(
       extraSql = isFinal
         ? ` AND q.source_id BETWEEN ${idStart} AND ${idEnd}`
         : ` AND q.source_id >= ${idStart} AND q.source_id < ${idEnd}`;
-    } else if (params.source in VIZIER_TABLE_SPECS) {
+    } else if (params.source in ADQL_TABLE_SPECS) {
+      const raCol = ADQL_TABLE_SPECS[params.source as VizierSourceId | ProxyTapSourceId].raCol;
       const raStep = 360 / totalSlices;
       const raStart = (raStep * sliceIndex).toFixed(5);
       const raEnd = (isFinal ? 360 : raStep * (sliceIndex + 1)).toFixed(5);
       extraSql = isFinal
-        ? ` AND RAJ2000 >= ${raStart} AND RAJ2000 <= ${raEnd}`
-        : ` AND RAJ2000 >= ${raStart} AND RAJ2000 < ${raEnd}`;
+        ? ` AND ${raCol} >= ${raStart} AND ${raCol} <= ${raEnd}`
+        : ` AND ${raCol} >= ${raStart} AND ${raCol} < ${raEnd}`;
     } else {
       const raStep = 360 / totalSlices;
       const raStart = (raStep * sliceIndex).toFixed(5);
@@ -393,12 +473,12 @@ function buildSingleSliceSpec(
     };
   }
 
-  if (params.source in VIZIER_TABLE_SPECS) {
-    const spec = VIZIER_TABLE_SPECS[params.source as VizierSourceId];
+  if (params.source in ADQL_TABLE_SPECS) {
+    const spec = ADQL_TABLE_SPECS[params.source as VizierSourceId | ProxyTapSourceId];
     const radiusStr = params.radiusDeg.toFixed(4);
     const coneClause =
       params.radiusDeg < FULL_SKY_RADIUS_DEG
-        ? ` AND CONTAINS(POINT('ICRS', RAJ2000, DEJ2000), CIRCLE('ICRS', ${raStr}, ${decStr}, ${radiusStr})) = 1`
+        ? ` AND CONTAINS(POINT('ICRS', ${spec.raCol}, ${spec.decCol}), CIRCLE('ICRS', ${raStr}, ${decStr}, ${radiusStr})) = 1`
         : "";
     const zClause = useHalfOpenZ
       ? `${spec.zExpr} >= ${zLoStr} AND ${spec.zExpr} < ${zHiStr}`
@@ -407,10 +487,10 @@ function buildSingleSliceSpec(
       `SELECT TOP ${topLimit} ${spec.selectCols} FROM ${spec.table} ` +
       `WHERE ${spec.zExpr} IS NOT NULL AND ${zClause}${spec.extraWhere}${coneClause}${extraSql}`;
     return {
-      url: `${VIZIER_TAP_ENDPOINT}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(sql)}`,
+      url: `${spec.endpoint}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(sql)}`,
       sql,
       format: "csv",
-      requiresDevProxy: false,
+      requiresDevProxy: spec.requiresDevProxy,
       sliceIndex,
       totalSlices,
     };

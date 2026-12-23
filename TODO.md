@@ -23,6 +23,6 @@ Ce document recense uniquement les **travaux à venir sur la montée en charge m
 - [x] **2MRS** (`"J/ApJS/199/26/table3"`), **6dFGS** (`"VII/259/spectra"`) et **2dFGRS** (`"VII/250/2dfgrs"`) : relevés locaux tout-ciel et hémisphère Sud (conversion `cz / 299792.458` pour 2MRS et 6dFGS).
 
 ### 2.2 Sources via proxy Vite dev (NOIRLab Data Lab & SIMBAD)
-- [ ] **DESI DR1 (`desi_dr1.zpix`)** : ajout de `/api/tap-proxy/datalab` vers `https://datalab.noirlab.edu/tap/sync` et des profils `desi_galaxy` / `desi_qso` (`mean_fiber_ra AS ra, mean_fiber_dec AS dec, z` avec `zwarn = 0` et `spectype`).
-- [ ] **SIMBAD TAP (`basic`)** : ajout optionnel de `/api/tap-proxy/simbad` pour requêter `main_id, ra, dec, rvz_redshift` dans l'Univers proche.
-- [ ] **Contrats UI, i18n (4 langues) et tests** : ajouter les libellés `ui.online.source.*` dans `fr/en/es/de.json`, la mention d'indisponibilité proxy hors serveur dev (même mécanisme que `gaia_qso`) et les tests unitaires / E2E associés dans `contracts.test.ts` et `smoke.spec.ts`.
+- [x] **DESI DR1 (`desi_dr1.zpix`)** : proxy `/api/tap-proxy/datalab` vers `https://datalab.noirlab.edu/tap/sync` et profils `desi_dr1_galaxy` / `desi_dr1_qso` (`mean_fiber_ra AS ra, mean_fiber_dec AS dec, z`, `zwarn = 0`).
+- [x] **SIMBAD TAP (`basic`)** : proxy `/api/tap-proxy/simbad` vers `https://simbad.cds.unistra.fr/simbad/sim-tap/sync` et profil `simbad_extragal` (`main_id, ra, dec, rvz_redshift AS z`).
+- [x] **Contrats UI, i18n (4 langues) et tests** : libellés `ui.online.source.*` dans `fr/en/es/de.json`, généralisation de la note proxy pour toutes les sources `requiresDevProxy` et tests unitaires dans `contracts.test.ts`.

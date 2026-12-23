@@ -23,6 +23,16 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api\/tap-proxy\/gaia/, "/tap-server/tap/sync"),
       },
+      "/api/tap-proxy/datalab": {
+        target: "https://datalab.noirlab.edu",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/tap-proxy\/datalab/, "/tap/sync"),
+      },
+      "/api/tap-proxy/simbad": {
+        target: "https://simbad.cds.unistra.fr",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/tap-proxy\/simbad/, "/simbad/sim-tap/sync"),
+      },
     },
   },
   preview: {

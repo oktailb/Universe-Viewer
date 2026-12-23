@@ -425,7 +425,7 @@ fn poincare_dodecahedron_i_star_group_and_dirichlet_domain_are_exact() {
         .wireframe_segments(MetricSignature::Euclidean4D, Some(r0))
         .unwrap();
     assert_eq!(wire.len(), 120);
-    for (edge_idx, edge_chunk) in wire.chunks_exact(4).enumerate() {
+    for (edge_idx, edge_chunk) in wire.as_chunks::<4>().0.iter().enumerate() {
         let mut chord_arcs = [0.0; 4];
         for (k, &(pa, pb)) in edge_chunk.iter().enumerate() {
             let n_a = (pa.x * pa.x + pa.y * pa.y + pa.z * pa.z + pa.t * pa.t).sqrt();
@@ -454,7 +454,7 @@ fn poincare_dodecahedron_i_star_group_and_dirichlet_domain_are_exact() {
 
     // Collect distinct outer endpoints (vertices) and confirm all 20 regular dodecahedron corners exist.
     let mut distinct_verts: Vec<Vec4> = Vec::new();
-    for seg in wire.chunks_exact(4) {
+    for seg in wire.as_chunks::<4>().0 {
         for cand in [seg[0].0, seg[3].1] {
             if !distinct_verts
                 .iter()

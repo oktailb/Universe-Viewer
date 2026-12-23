@@ -792,7 +792,7 @@ pub fn generate_isotropic_catalog_with_rsd(
 
     let c_km_s = PhysicalConstants::default_preset()?.speed_of_light_km_s;
     let mut rng = SeededRng::new(config.seed ^ RSD_SEED_SALT);
-    let mut pair = objects.chunks_exact_mut(2);
+    let (pairs, remainder) = objects.as_chunks_mut::<2>();
     let apply_doppler = |obj: &mut CatalogObject, z_std_norm: f64| {
         let v_para = z_std_norm * sigma_v_km_s;
         let beta = (v_para / c_km_s).clamp(-MAX_PECULIAR_BETA, MAX_PECULIAR_BETA);
@@ -800,14 +800,14 @@ pub fn generate_isotropic_catalog_with_rsd(
         obj.redshift = ((1.0 + obj.redshift) * doppler - 1.0).max(0.0);
     };
 
-    for chunk in &mut pair {
+    for pair in pairs {
         let u1 = rng.next_unit_f64().max(BOX_MULLER_U_MIN);
         let u2 = rng.next_unit_f64() * std::f64::consts::TAU;
         let mag = (-2.0 * u1.ln()).sqrt();
-        apply_doppler(&mut chunk[0], mag * u2.cos());
-        apply_doppler(&mut chunk[1], mag * u2.sin());
+        apply_doppler(&mut pair[0], mag * u2.cos());
+        apply_doppler(&mut pair[1], mag * u2.sin());
     }
-    if let Some(last) = pair.into_remainder().first_mut() {
+    if let Some(last) = remainder.first_mut() {
         let u1 = rng.next_unit_f64().max(BOX_MULLER_U_MIN);
         let u2 = rng.next_unit_f64() * std::f64::consts::TAU;
         let mag = (-2.0 * u1.ln()).sqrt();

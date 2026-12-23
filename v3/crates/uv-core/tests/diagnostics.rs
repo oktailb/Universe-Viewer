@@ -890,6 +890,204 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
     let d_s3 = geodesic_distance_4d(c_a, c_b, MetricSignature::Euclidean4D, Some(r0_s3)).unwrap();
     let (rp_c, pi_c) = pair_perp_para(c_a, c_b, MetricSignature::Euclidean4D, Some(r0_s3)).unwrap();
     assert!(((rp_c * rp_c + pi_c * pi_c).sqrt() - d_s3).abs() < 1e-10);
+
+    // S^3 radial pair straddling the equator (chi_a + chi_b = pi => identical 3D x,y,z!):
+    // exact tangent decomposition recovers pure line-of-sight separation (rp = 0, pi = d_geod).
+    let chi_eq = 1.2_f64;
+    let eq_a = Vec4 {
+        x: r0_s3 * chi_eq.sin(),
+        y: 0.0,
+        z: 0.0,
+        t: r0_s3 * chi_eq.cos(),
+    };
+    let eq_b = Vec4 {
+        x: r0_s3 * (std::f64::consts::PI - chi_eq).sin(),
+        y: 0.0,
+        z: 0.0,
+        t: r0_s3 * (std::f64::consts::PI - chi_eq).cos(),
+    };
+    let d_eq = geodesic_distance_4d(eq_a, eq_b, MetricSignature::Euclidean4D, Some(r0_s3)).unwrap();
+    let (rp_eq, pi_eq) =
+        pair_perp_para(eq_a, eq_b, MetricSignature::Euclidean4D, Some(r0_s3)).unwrap();
+    assert!(
+        rp_eq.abs() < 1e-9,
+        "expected rp=0 across S^3 equator, got {rp_eq}"
+    );
+    assert!(
+        (pi_eq - d_eq).abs() < 1e-9,
+        "expected pi={d_eq}, got {pi_eq}"
+    );
+
+    // S^3 transverse geodesic pair orthogonal to radial LOS at midpoint M(chi_m = 0.8):
+    // moving +/- delta along unit transverse direction +Y gives pi = 0, rp = 2 * r0 * delta.
+    let chi_m = 0.8_f64;
+    let delta = 0.35_f64;
+    let m_pt = Vec4 {
+        x: r0_s3 * chi_m.sin(),
+        y: 0.0,
+        z: 0.0,
+        t: r0_s3 * chi_m.cos(),
+    };
+    let ortho_a = Vec4 {
+        x: m_pt.x * delta.cos(),
+        y: -r0_s3 * delta.sin(),
+        z: 0.0,
+        t: m_pt.t * delta.cos(),
+    };
+    let ortho_b = Vec4 {
+        x: m_pt.x * delta.cos(),
+        y: r0_s3 * delta.sin(),
+        z: 0.0,
+        t: m_pt.t * delta.cos(),
+    };
+    let (rp_ort, pi_ort) =
+        pair_perp_para(ortho_a, ortho_b, MetricSignature::Euclidean4D, Some(r0_s3)).unwrap();
+    assert!(
+        pi_ort.abs() < 1e-10,
+        "expected pi=0 for geodesic orthogonal to LOS, got {pi_ort}"
+    );
+    assert!((rp_ort - 2.0 * r0_s3 * delta).abs() < 1e-9);
+
+    // S^3 antipodal (a + b = 0) and observer-symmetric (m_spatial = 0) pairs stay purely radial.
+    let anti_s3 = Vec4 {
+        x: -eq_a.x,
+        y: 0.0,
+        z: 0.0,
+        t: -eq_a.t,
+    };
+    let d_as3 =
+        geodesic_distance_4d(eq_a, anti_s3, MetricSignature::Euclidean4D, Some(r0_s3)).unwrap();
+    let (rp_as3, pi_as3) =
+        pair_perp_para(eq_a, anti_s3, MetricSignature::Euclidean4D, Some(r0_s3)).unwrap();
+    assert!(rp_as3.abs() < 1e-9);
+    assert!((pi_as3 - d_as3).abs() < 1e-12);
+    assert!((pi_as3 - std::f64::consts::PI * r0_s3).abs() < 1e-3);
+
+    let sym_s3_b = Vec4 {
+        x: -eq_a.x,
+        y: 0.0,
+        z: 0.0,
+        t: eq_a.t,
+    };
+    let (rp_ss3, pi_ss3) =
+        pair_perp_para(eq_a, sym_s3_b, MetricSignature::Euclidean4D, Some(r0_s3)).unwrap();
+    assert!(rp_ss3.abs() < 1e-9);
+    assert!((pi_ss3 - 2.0 * r0_s3 * chi_eq).abs() < 1e-9);
+
+    // H^3 (Minkowski31): purely radial, purely transverse, and general pair decomposition.
+    let r0_h3 = 4500.0;
+    let h_rad_a = Vec4 {
+        x: r0_h3 * 0.6_f64.sinh(),
+        y: 0.0,
+        z: 0.0,
+        t: r0_h3 * 0.6_f64.cosh(),
+    };
+    let h_rad_b = Vec4 {
+        x: r0_h3 * 1.4_f64.sinh(),
+        y: 0.0,
+        z: 0.0,
+        t: r0_h3 * 1.4_f64.cosh(),
+    };
+    let (rp_hr, pi_hr) =
+        pair_perp_para(h_rad_a, h_rad_b, MetricSignature::Minkowski31, Some(r0_h3)).unwrap();
+    assert!(rp_hr.abs() < 1e-9);
+    assert!((pi_hr - r0_h3 * 0.8).abs() < 1e-9);
+
+    let h_tr_a = Vec4 {
+        x: r0_h3 * 1.2_f64.sinh(),
+        y: 0.0,
+        z: 0.0,
+        t: r0_h3 * 1.2_f64.cosh(),
+    };
+    let h_tr_b = Vec4 {
+        x: r0_h3 * 1.2_f64.sinh() * 0.4_f64.cos(),
+        y: r0_h3 * 1.2_f64.sinh() * 0.4_f64.sin(),
+        z: 0.0,
+        t: r0_h3 * 1.2_f64.cosh(),
+    };
+    let d_htr =
+        geodesic_distance_4d(h_tr_a, h_tr_b, MetricSignature::Minkowski31, Some(r0_h3)).unwrap();
+    let (rp_htr, pi_htr) =
+        pair_perp_para(h_tr_a, h_tr_b, MetricSignature::Minkowski31, Some(r0_h3)).unwrap();
+    assert!(pi_htr.abs() < 1e-9);
+    assert!((rp_htr - d_htr).abs() < 1e-9);
+
+    let d_hgen =
+        geodesic_distance_4d(h_rad_a, h_tr_b, MetricSignature::Minkowski31, Some(r0_h3)).unwrap();
+    let (rp_hg, pi_hg) =
+        pair_perp_para(h_rad_a, h_tr_b, MetricSignature::Minkowski31, Some(r0_h3)).unwrap();
+    assert!(((rp_hg * rp_hg + pi_hg * pi_hg).sqrt() - d_hgen).abs() < 1e-9);
+    assert!(rp_hg > 0.0 && pi_hg > 0.0);
+
+    // Exact 3D+t off-axis non-Euclidean law-of-cosines checks on S^3 and H^3 (non-zero x, y, z, t).
+    let u_a = [
+        1.0 / 3.0_f64.sqrt(),
+        1.0 / 3.0_f64.sqrt(),
+        1.0 / 3.0_f64.sqrt(),
+    ];
+    let u_b = [
+        2.0 / 14.0_f64.sqrt(),
+        -1.0 / 14.0_f64.sqrt(),
+        3.0 / 14.0_f64.sqrt(),
+    ];
+    let cos_psi = u_a[0] * u_b[0] + u_a[1] * u_b[1] + u_a[2] * u_b[2];
+
+    let chi_a_s3 = 0.55_f64;
+    let chi_b_s3 = 1.25_f64;
+    let s3_p1 = Vec4 {
+        x: r0_s3 * chi_a_s3.sin() * u_a[0],
+        y: r0_s3 * chi_a_s3.sin() * u_a[1],
+        z: r0_s3 * chi_a_s3.sin() * u_a[2],
+        t: r0_s3 * chi_a_s3.cos(),
+    };
+    let s3_p2 = Vec4 {
+        x: r0_s3 * chi_b_s3.sin() * u_b[0],
+        y: r0_s3 * chi_b_s3.sin() * u_b[1],
+        z: r0_s3 * chi_b_s3.sin() * u_b[2],
+        t: r0_s3 * chi_b_s3.cos(),
+    };
+    let theta_s3 =
+        (chi_a_s3.cos() * chi_b_s3.cos() + chi_a_s3.sin() * chi_b_s3.sin() * cos_psi).acos();
+    let cos_chi_m_s3 = (chi_a_s3.cos() + chi_b_s3.cos()) / (2.0 * (0.5 * theta_s3).cos());
+    let sin_chi_m_s3 = (1.0 - cos_chi_m_s3 * cos_chi_m_s3).sqrt();
+    let cos_los_s3 =
+        ((chi_b_s3.cos() - chi_a_s3.cos()) / (2.0 * sin_chi_m_s3 * (0.5 * theta_s3).sin())).abs();
+    let d_s3_exact = r0_s3 * theta_s3;
+    let exp_pi_s3 = d_s3_exact * cos_los_s3;
+    let exp_rp_s3 = d_s3_exact * (1.0 - cos_los_s3 * cos_los_s3).sqrt();
+    let (rp_s3_3d, pi_s3_3d) =
+        pair_perp_para(s3_p1, s3_p2, MetricSignature::Euclidean4D, Some(r0_s3)).unwrap();
+    assert!((rp_s3_3d - exp_rp_s3).abs() < 1e-9);
+    assert!((pi_s3_3d - exp_pi_s3).abs() < 1e-9);
+
+    let chi_a_h3 = 0.45_f64;
+    let chi_b_h3 = 1.15_f64;
+    let h3_p1 = Vec4 {
+        x: r0_h3 * chi_a_h3.sinh() * u_a[0],
+        y: r0_h3 * chi_a_h3.sinh() * u_a[1],
+        z: r0_h3 * chi_a_h3.sinh() * u_a[2],
+        t: r0_h3 * chi_a_h3.cosh(),
+    };
+    let h3_p2 = Vec4 {
+        x: r0_h3 * chi_b_h3.sinh() * u_b[0],
+        y: r0_h3 * chi_b_h3.sinh() * u_b[1],
+        z: r0_h3 * chi_b_h3.sinh() * u_b[2],
+        t: r0_h3 * chi_b_h3.cosh(),
+    };
+    let theta_h3 =
+        (chi_a_h3.cosh() * chi_b_h3.cosh() - chi_a_h3.sinh() * chi_b_h3.sinh() * cos_psi).acosh();
+    let cosh_chi_m_h3 = (chi_a_h3.cosh() + chi_b_h3.cosh()) / (2.0 * (0.5 * theta_h3).cosh());
+    let sinh_chi_m_h3 = (cosh_chi_m_h3 * cosh_chi_m_h3 - 1.0).sqrt();
+    let cos_los_h3 = ((chi_b_h3.cosh() - chi_a_h3.cosh())
+        / (2.0 * sinh_chi_m_h3 * (0.5 * theta_h3).sinh()))
+    .abs();
+    let d_h3_exact = r0_h3 * theta_h3;
+    let exp_pi_h3 = d_h3_exact * cos_los_h3;
+    let exp_rp_h3 = d_h3_exact * (1.0 - cos_los_h3 * cos_los_h3).sqrt();
+    let (rp_h3_3d, pi_h3_3d) =
+        pair_perp_para(h3_p1, h3_p2, MetricSignature::Minkowski31, Some(r0_h3)).unwrap();
+    assert!((rp_h3_3d - exp_rp_h3).abs() < 1e-9);
+    assert!((pi_h3_3d - exp_pi_h3).abs() < 1e-9);
 }
 
 #[test]

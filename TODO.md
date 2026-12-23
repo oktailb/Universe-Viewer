@@ -27,7 +27,7 @@ Ce document recense uniquement les **points de vigilance scientifiques et travau
 ## 3. Vigilance géométrique : courbure forte & topologies compactes
 
 ### 3.1 Décomposition $(r_\perp, r_\parallel)$ et quotient topologique (`uv-core::diagnostics`, `geometry.rs`)
-- [ ] **Projection tangente géodésique exacte dans `pair_perp_para`** : remplacer l'approximation actuelle (médiane cartésienne 3D $(a+b)/2$ rééchelonnée par $d_{\mathrm{geod}} / \|\Delta\vec{x}\|_3$) par la décomposition rigoureuse le long du vecteur tangent à la géodésique joignant l'observateur au point milieu sur $S^3$ (`Euclidean4D`) et $H^3$ (`Minkowski31`), critique dès que la séparation n'est plus négligeable devant $R_0$.
+- [x] **Projection tangente géodésique exacte dans `pair_perp_para`** : remplacer l'approximation actuelle (médiane cartésienne 3D $(a+b)/2$ rééchelonnée par $d_{\mathrm{geod}} / \|\Delta\vec{x}\|_3$) par la décomposition rigoureuse le long du vecteur tangent à la géodésique joignant l'observateur au point milieu sur $S^3$ (`Euclidean4D`) et $H^3$ (`Minkowski31`), critique dès que la séparation n'est plus négligeable devant $R_0$.
 - [ ] **Corrélation à 2 points en espace multiconnexe** : ajouter une option dans `compute_correlation_xi` / `compute_correlation_2d` pour évaluer les séparations via `CompactTopologyConfig::minimal_geodesic_distance` (en $T^3$ et $S^3/I^*$) au lieu de `pair_chord_sq` dans le recouvrement universel, afin d'observer directement la signature des paires fantômes.
 
 ---

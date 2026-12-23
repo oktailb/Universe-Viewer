@@ -1967,48 +1967,117 @@ pub fn compute_correlation_xi(
 }
 
 /// Decomposes pair separation `(a, b)` into `(r_perp, r_parallel)` along the midpoint line of sight.
+///
+/// In flat $\mathbb{R}^3$, projects $\vec{s} = b - a$ onto the midpoint direction $\frac{1}{2}(a + b)$.
+/// In curved spaces ($S^3 \subset \mathbb{R}^4$ and $H^3 \subset \mathbb{R}^{3,1}$), projects the exact
+/// geodesic tangent $\hat{e}_{ab} \propto b - a$ at the manifold midpoint $M \propto a + b$ onto the
+/// unit radial geodesic tangent $\hat{\ell}_M \in T_M \mathcal{M}$ pointing away from the observer
+/// $O = (0, 0, 0, R_0)$, guaranteeing $r_\perp^2 + r_\parallel^2 = d_{\mathrm{geod}}(a, b)^2$ even near
+/// or beyond the hyperspherical equator ($\chi \ge \pi/2$).
 pub fn pair_perp_para(
     a: Vec4,
     b: Vec4,
     sig: MetricSignature,
     r0: Option<f64>,
 ) -> Result<(f64, f64), ModelError> {
-    let sx = b.x - a.x;
-    let sy = b.y - a.y;
-    let sz = b.z - a.z;
-    let s_sq = sx * sx + sy * sy + sz * sz;
-    if s_sq <= 0.0 {
+    if sig == MetricSignature::Flat3D {
+        let sx = b.x - a.x;
+        let sy = b.y - a.y;
+        let sz = b.z - a.z;
+        let s_sq = sx * sx + sy * sy + sz * sz;
+        if s_sq <= 0.0 {
+            return Ok((0.0, 0.0));
+        }
+        let s_norm = s_sq.sqrt();
+
+        let mut mx = 0.5 * (a.x + b.x);
+        let mut my = 0.5 * (a.y + b.y);
+        let mut mz = 0.5 * (a.z + b.z);
+        let mut m_norm = (mx * mx + my * my + mz * mz).sqrt();
+        if m_norm <= 1e-12 {
+            mx = a.x;
+            my = a.y;
+            mz = a.z;
+            m_norm = (mx * mx + my * my + mz * mz).sqrt();
+        }
+        let (pi_flat, rp_flat) = if m_norm > 1e-12 {
+            let dot = (sx * mx + sy * my + sz * mz) / m_norm;
+            let pi = dot.abs();
+            let rp = (s_sq - pi * pi).max(0.0).sqrt();
+            (pi, rp)
+        } else {
+            (s_norm, 0.0)
+        };
+        return Ok((rp_flat, pi_flat));
+    }
+
+    let d_geod = geodesic_distance_4d(a, b, sig, r0)?;
+    if d_geod <= 0.0 {
         return Ok((0.0, 0.0));
     }
-    let s_norm = s_sq.sqrt();
-
-    let mut mx = 0.5 * (a.x + b.x);
-    let mut my = 0.5 * (a.y + b.y);
-    let mut mz = 0.5 * (a.z + b.z);
-    let mut m_norm = (mx * mx + my * my + mz * mz).sqrt();
-    if m_norm <= 1e-12 {
-        mx = a.x;
-        my = a.y;
-        mz = a.z;
-        m_norm = (mx * mx + my * my + mz * mz).sqrt();
-    }
-    let (pi_flat, rp_flat) = if m_norm > 1e-12 {
-        let dot = (sx * mx + sy * my + sz * mz) / m_norm;
-        let pi = dot.abs();
-        let rp = (s_sq - pi * pi).max(0.0).sqrt();
-        (pi, rp)
-    } else {
-        (s_norm, 0.0)
+    let Some(r0_val) = r0 else {
+        return Err(ModelError::numerical(
+            "error.model.missing_curvature_radius",
+        ));
     };
 
-    match sig {
-        MetricSignature::Flat3D => Ok((rp_flat, pi_flat)),
-        MetricSignature::Euclidean4D | MetricSignature::Minkowski31 => {
-            let d_geod = geodesic_distance_4d(a, b, sig, r0)?;
-            let scale = d_geod / s_norm;
-            Ok((rp_flat * scale, pi_flat * scale))
-        }
+    let diff = Vec4 {
+        x: b.x - a.x,
+        y: b.y - a.y,
+        z: b.z - a.z,
+        t: b.t - a.t,
+    };
+    let diff_norm_sq = diff.dot(diff, sig);
+    if diff_norm_sq <= 0.0 {
+        return Ok((0.0, 0.0));
     }
+
+    let sum = Vec4 {
+        x: a.x + b.x,
+        y: a.y + b.y,
+        z: a.z + b.z,
+        t: a.t + b.t,
+    };
+    let sum_norm_sq = match sig {
+        MetricSignature::Euclidean4D => sum.dot(sum, sig),
+        MetricSignature::Minkowski31 => -sum.dot(sum, sig),
+        MetricSignature::Flat3D => unreachable!(),
+    };
+    let eps_sq = 1e-24 * r0_val * r0_val;
+    if sum_norm_sq <= eps_sq {
+        // Antipodal pair on S^3 (a + b = 0): minimizing geodesic passes through the observer plane.
+        return Ok((0.0, d_geod));
+    }
+
+    let sum_spatial_sq = sum.x * sum.x + sum.y * sum.y + sum.z * sum.z;
+    if sum_spatial_sq <= eps_sq {
+        // Symmetric pair whose manifold midpoint lies at the observer (or antipode) O.
+        return Ok((0.0, d_geod));
+    }
+
+    // Radial geodesic tangent at midpoint M proportional to sum, avoiding t^2 - R0^2 cancellation:
+    // scale-invariant form (sum.t * sum_xyz, +/- sum_spatial_sq) orthogonal to M in both S^3 and H^3.
+    let v_los_t = match sig {
+        MetricSignature::Euclidean4D => -sum_spatial_sq,
+        MetricSignature::Minkowski31 => sum_spatial_sq,
+        MetricSignature::Flat3D => unreachable!(),
+    };
+    let v_los = Vec4 {
+        x: sum.t * sum.x,
+        y: sum.t * sum.y,
+        z: sum.t * sum.z,
+        t: v_los_t,
+    };
+    let los_norm_sq = v_los.dot(v_los, sig);
+    if los_norm_sq <= 0.0 {
+        return Ok((0.0, d_geod));
+    }
+
+    let cos_theta =
+        (diff.dot(v_los, sig) / (diff_norm_sq.sqrt() * los_norm_sq.sqrt())).clamp(-1.0, 1.0);
+    let pi = d_geod * cos_theta.abs();
+    let rp = d_geod * (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+    Ok((rp, pi))
 }
 
 struct SlotPairCounts2D {

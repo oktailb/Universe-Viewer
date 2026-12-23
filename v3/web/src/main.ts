@@ -2314,12 +2314,15 @@ export async function bootstrap(): Promise<void> {
           window.location.hash = hash;
         }
         try {
-          void navigator.clipboard?.writeText(window.location.href);
+          void navigator.clipboard?.writeText?.(window.location.href)?.catch(() => {
+            // Clipboard API may be denied in headless or restricted contexts.
+          });
         } catch {
           // Clipboard API may be unavailable in restricted contexts.
         }
         statusEl.dataset.state = "ready";
         statusEl.textContent = t("ui.share.copied");
+        statusEl.title = statusEl.textContent;
       });
     }
 

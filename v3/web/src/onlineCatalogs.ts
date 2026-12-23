@@ -2,11 +2,21 @@
  * Account-free online astronomical catalog query planners and chunked asynchronous fetchers.
  *
  * - **SDSS DR17 SkyServer** (`skyserver.sdss.org`): direct browser CORS (`*`), no account required.
+ * - **CDS TAPVizieR** (`tapvizier.cds.unistra.fr`): direct browser CORS (`*`) for Milliquas v8,
+ *   GLADE+, 2MRS, 6dFGS DR3, and 2dFGRS without any proxy or account.
  * - **ESA Gaia DR3 Archive** (`gea.esac.esa.int`): anonymous IVOA TAP endpoint routed via Vite dev
  *   proxy (`/api/tap-proxy/gaia`) to bypass missing browser CORS headers during local development.
  */
 
-export type OnlineSourceId = "sdss_qso" | "sdss_galaxy" | "gaia_qso";
+export type OnlineSourceId =
+  | "sdss_qso"
+  | "sdss_galaxy"
+  | "milliquas_qso"
+  | "glade_plus"
+  | "twomrs_galaxy"
+  | "sixdfgs_galaxy"
+  | "twodfgrs_galaxy"
+  | "gaia_qso";
 export type SliceStrategy = "auto" | "sky" | "redshift";
 
 export interface OnlineSourceMeta {
@@ -26,6 +36,36 @@ export const ONLINE_CATALOG_SOURCES: readonly OnlineSourceMeta[] = [
   {
     id: "sdss_galaxy",
     labelKey: "ui.online.source.sdss_galaxy",
+    requiresDevProxy: false,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "milliquas_qso",
+    labelKey: "ui.online.source.milliquas_qso",
+    requiresDevProxy: false,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "glade_plus",
+    labelKey: "ui.online.source.glade_plus",
+    requiresDevProxy: false,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "twomrs_galaxy",
+    labelKey: "ui.online.source.twomrs_galaxy",
+    requiresDevProxy: false,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "sixdfgs_galaxy",
+    labelKey: "ui.online.source.sixdfgs_galaxy",
+    requiresDevProxy: false,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "twodfgrs_galaxy",
+    labelKey: "ui.online.source.twodfgrs_galaxy",
     requiresDevProxy: false,
     serverMaxSlice: 50000,
   },
@@ -162,7 +202,56 @@ export class OnlineCatalogError extends Error {
 }
 
 const SDSS_ENDPOINT = "https://skyserver.sdss.org/dr17/SkyServerWS/SearchTools/SqlSearch";
+const VIZIER_TAP_ENDPOINT = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
 const GAIA_PROXY_ENDPOINT = "/api/tap-proxy/gaia";
+const SPEED_OF_LIGHT_KM_S = "299792.458";
+
+type VizierSourceId =
+  | "milliquas_qso"
+  | "glade_plus"
+  | "twomrs_galaxy"
+  | "sixdfgs_galaxy"
+  | "twodfgrs_galaxy";
+
+interface VizierTableSpec {
+  table: string;
+  selectCols: string;
+  zExpr: string;
+  extraWhere: string;
+}
+
+const VIZIER_TABLE_SPECS: Readonly<Record<VizierSourceId, VizierTableSpec>> = {
+  milliquas_qso: {
+    table: '"VII/294/catalog"',
+    selectCols: "Name AS id, RAJ2000 AS ra, DEJ2000 AS dec, z, Rmag AS mag",
+    zExpr: "z",
+    extraWhere: "",
+  },
+  glade_plus: {
+    table: '"VII/291/gladep"',
+    selectCols: "recno AS id, RAJ2000 AS ra, DEJ2000 AS dec, zcmb AS z, Bmag AS mag",
+    zExpr: "zcmb",
+    extraWhere: "",
+  },
+  twomrs_galaxy: {
+    table: '"J/ApJS/199/26/table3"',
+    selectCols: `ID AS id, RAJ2000 AS ra, DEJ2000 AS dec, (cz / ${SPEED_OF_LIGHT_KM_S}) AS z, Ktmag AS mag`,
+    zExpr: `(cz / ${SPEED_OF_LIGHT_KM_S})`,
+    extraWhere: " AND cz IS NOT NULL",
+  },
+  sixdfgs_galaxy: {
+    table: '"VII/259/spectra"',
+    selectCols: `targetname AS id, RAJ2000 AS ra, DEJ2000 AS dec, (cz / ${SPEED_OF_LIGHT_KM_S}) AS z`,
+    zExpr: `(cz / ${SPEED_OF_LIGHT_KM_S})`,
+    extraWhere: " AND q_cz >= 3 AND cz IS NOT NULL",
+  },
+  twodfgrs_galaxy: {
+    table: '"VII/250/2dfgrs"',
+    selectCols: "seqnum AS id, RAJ2000 AS ra, DEJ2000 AS dec, z, bjmag AS mag",
+    zExpr: "z",
+    extraWhere: " AND q_z >= 3",
+  },
+};
 const FULL_SKY_RADIUS_DEG = 180;
 const ARCMIN_PER_DEG = 60;
 const MS_PER_SEC = 1000;
@@ -261,6 +350,13 @@ function buildSingleSliceSpec(
       extraSql = isFinal
         ? ` AND q.source_id BETWEEN ${idStart} AND ${idEnd}`
         : ` AND q.source_id >= ${idStart} AND q.source_id < ${idEnd}`;
+    } else if (params.source in VIZIER_TABLE_SPECS) {
+      const raStep = 360 / totalSlices;
+      const raStart = (raStep * sliceIndex).toFixed(5);
+      const raEnd = (isFinal ? 360 : raStep * (sliceIndex + 1)).toFixed(5);
+      extraSql = isFinal
+        ? ` AND RAJ2000 >= ${raStart} AND RAJ2000 <= ${raEnd}`
+        : ` AND RAJ2000 >= ${raStart} AND RAJ2000 < ${raEnd}`;
     } else {
       const raStep = 360 / totalSlices;
       const raStart = (raStep * sliceIndex).toFixed(5);
@@ -289,6 +385,29 @@ function buildSingleSliceSpec(
       `WHERE class = '${objClass}' AND zWarning = 0 AND ${zClause}${coneClause}${extraSql}`;
     return {
       url: `${SDSS_ENDPOINT}?format=csv&cmd=${encodeURIComponent(sql)}`,
+      sql,
+      format: "csv",
+      requiresDevProxy: false,
+      sliceIndex,
+      totalSlices,
+    };
+  }
+
+  if (params.source in VIZIER_TABLE_SPECS) {
+    const spec = VIZIER_TABLE_SPECS[params.source as VizierSourceId];
+    const radiusStr = params.radiusDeg.toFixed(4);
+    const coneClause =
+      params.radiusDeg < FULL_SKY_RADIUS_DEG
+        ? ` AND CONTAINS(POINT('ICRS', RAJ2000, DEJ2000), CIRCLE('ICRS', ${raStr}, ${decStr}, ${radiusStr})) = 1`
+        : "";
+    const zClause = useHalfOpenZ
+      ? `${spec.zExpr} >= ${zLoStr} AND ${spec.zExpr} < ${zHiStr}`
+      : `${spec.zExpr} BETWEEN ${zLoStr} AND ${zHiStr}`;
+    const sql =
+      `SELECT TOP ${topLimit} ${spec.selectCols} FROM ${spec.table} ` +
+      `WHERE ${spec.zExpr} IS NOT NULL AND ${zClause}${spec.extraWhere}${coneClause}${extraSql}`;
+    return {
+      url: `${VIZIER_TAP_ENDPOINT}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(sql)}`,
       sql,
       format: "csv",
       requiresDevProxy: false,

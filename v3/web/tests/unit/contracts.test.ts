@@ -412,6 +412,55 @@ describe("Frontend contracts", () => {
     });
     expect(multiMillionPlan).toHaveLength(240);
     expect(multiMillionPlan[239].totalSlices).toBe(240);
+
+    // CDS TAPVizieR direct CORS catalog query planning (Milliquas, GLADE+, 2MRS, 6dFGS, 2dFGRS).
+    const milliquas = buildOnlineQuerySpec({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "milliquas_qso",
+      radiusDeg: 180,
+    });
+    expect(milliquas.requiresDevProxy).toBe(false);
+    expect(milliquas.url).toContain("https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync");
+    expect(milliquas.sql).toContain('"VII/294/catalog"');
+
+    const gladePlan = buildOnlineQueryPlan({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "glade_plus",
+      radiusDeg: 180,
+      limit: 60_000,
+      sliceSize: 30_000,
+      sliceMode: "sky",
+    });
+    expect(gladePlan).toHaveLength(2);
+    expect(gladePlan[0].sql).toContain("zcmb AS z");
+    expect(gladePlan[0].sql).toContain("RAJ2000 >=");
+
+    const twomrs = buildOnlineQuerySpec({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "twomrs_galaxy",
+      zMin: 0.001,
+      zMax: 0.1,
+    });
+    expect(twomrs.sql).toContain('"J/ApJS/199/26/table3"');
+    expect(twomrs.sql).toContain("(cz / 299792.458) AS z");
+
+    const sixdf = buildOnlineQuerySpec({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "sixdfgs_galaxy",
+      zMin: 0.005,
+      zMax: 0.2,
+    });
+    expect(sixdf.sql).toContain('"VII/259/spectra"');
+    expect(sixdf.sql).toContain("q_cz >= 3");
+
+    const twodf = buildOnlineQuerySpec({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "twodfgrs_galaxy",
+      zMin: 0.01,
+      zMax: 0.3,
+    });
+    expect(twodf.sql).toContain('"VII/250/2dfgrs"');
+    expect(twodf.sql).toContain("q_z >= 3");
     expect(
       formatErrorMessage({ key: "error.catalog.invalid_format", params: { detail: "votable_xml" } }),
     ).toBe("Format de catalogue invalide : votable_xml");

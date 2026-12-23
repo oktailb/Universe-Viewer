@@ -323,6 +323,7 @@ describe("Frontend contracts", () => {
       "ui.locale.en",
       "ui.locale.es",
       "ui.locale.de",
+      "ui.export.group",
       "ui.export_png",
       "ui.share.link",
       "ui.share.copied",

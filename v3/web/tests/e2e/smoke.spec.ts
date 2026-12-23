@@ -26,6 +26,14 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     const status = page.getByTestId("wasm-status");
     await expect(status).toHaveAttribute("data-state", "ready");
 
+    // Barre du haut compacte sur une ligne en desktop (sélecteur de langue non étiré).
+    const headerBox = await page.locator("header").boundingBox();
+    const localeBox = await page.getByTestId("locale-select").boundingBox();
+    expect(headerBox).not.toBeNull();
+    expect(localeBox).not.toBeNull();
+    expect(headerBox!.height).toBeLessThan(60);
+    expect(localeBox!.width).toBeLessThan(100);
+
     // Chargement en 1 clic du catalogue d'exemple intégré (7 236 quasars).
     await page.getByTestId("catalog-sample-btn").click();
     await expect(page.getByTestId("catalog-status")).toContainText("7236");

@@ -64,37 +64,83 @@ header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  padding: 0.65rem 1.15rem;
+  gap: 0.75rem;
+  padding: 0.45rem 0.9rem;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
   box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
+  min-height: 44px;
+}
+
+.header-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+  flex-shrink: 0;
 }
 
 header h1 {
   margin: 0;
-  font-size: 1.08rem;
+  font-size: 1rem;
   font-weight: 600;
   letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  justify-content: flex-end;
+  gap: 0.45rem;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.header-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--surface-deep);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.header-group-label {
+  padding: 0 0.35rem 0 0.4rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.header-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border);
 }
 
 .header-btn {
-  padding: 0.34rem 0.72rem;
-  font-size: 0.8rem;
+  padding: 0.26rem 0.56rem;
+  font-size: 0.76rem;
   font-weight: 500;
+  line-height: 1.25;
   color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.header-seg-compact {
+  padding: 0.26rem 0.42rem;
 }
 
 .header-btn:hover {
@@ -117,29 +163,71 @@ textarea:focus-visible {
   outline-offset: 1px;
 }
 
-.locale-select {
-  background: var(--surface);
+select.locale-select {
+  width: auto;
+  min-width: 0;
+  background: var(--surface-hover);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 0.3rem 0.5rem;
-  font-size: 0.78rem;
+  border-radius: 5px;
+  padding: 0.22rem 0.38rem;
+  font-size: 0.74rem;
+  font-weight: 600;
   cursor: pointer;
   transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 
-.locale-select:hover,
-.locale-select:focus {
-  background: var(--surface-hover);
+select.locale-select:hover,
+select.locale-select:focus {
+  background: var(--surface);
   border-color: var(--accent);
   outline: none;
 }
 
 #wasm-status {
   margin: 0;
-  font-size: 0.8rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-deep);
+  font-size: 0.72rem;
   color: var(--muted);
-  padding-left: 0.25rem;
+  max-width: 14rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#wasm-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+#wasm-status[data-state="ready"]::before {
+  background: #4ade80;
+}
+
+#wasm-status[data-state="busy"]::before {
+  background: #fbbf24;
+}
+
+#wasm-status[data-state="error"],
+#wasm-status[data-state="missing-wasm"] {
+  max-width: 24rem;
+  color: var(--error);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+#wasm-status[data-state="error"]::before,
+#wasm-status[data-state="missing-wasm"]::before {
+  background: var(--error);
 }
 
 #controls {
@@ -632,7 +720,7 @@ input[type="file"]::file-selector-button:hover {
 
 .colors-window {
   width: 280px;
-  top: 3.6rem;
+  top: 3.35rem;
   right: 1rem;
   bottom: auto;
 }
@@ -753,7 +841,7 @@ input[type="file"]::file-selector-button:hover {
 .sandbox-window {
   width: 520px;
   max-height: calc(100vh - 5rem);
-  top: 3.6rem;
+  top: 3.35rem;
   left: 22.5rem;
   right: auto;
   bottom: auto;
@@ -1588,7 +1676,7 @@ input[type="file"]::file-selector-button:hover {
 
 .about-window {
   width: 440px;
-  top: 3.6rem;
+  top: 3.35rem;
   right: 1rem;
   bottom: auto;
   min-height: 220px;

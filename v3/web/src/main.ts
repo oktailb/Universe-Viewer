@@ -190,6 +190,7 @@ export async function bootstrap(): Promise<void> {
   const localeSelect = document.querySelector<HTMLSelectElement>(
     "[data-testid='locale-select']",
   );
+  const exportGroupLabel = document.getElementById("export-group-label");
   const exportPngBtn = document.querySelector<HTMLButtonElement>(
     "[data-testid='export-png-btn']",
   );
@@ -216,6 +217,7 @@ export async function bootstrap(): Promise<void> {
   }
 
   statusEl.textContent = t("ui.wasm.status.loading");
+  statusEl.title = statusEl.textContent;
   const renderer = new WebGl2CosmographyRenderer();
   const sixViews = new SixViewsGridRenderer();
   const diagnosticsWindow = new DiagnosticsWindow();
@@ -228,12 +230,16 @@ export async function bootstrap(): Promise<void> {
   const setStatusBusy = (): void => {
     if (!wasmVersion) return;
     statusEl.dataset.state = "busy";
-    statusEl.textContent = t("ui.wasm.status.busy", { version: wasmVersion });
+    const msg = t("ui.wasm.status.busy", { version: wasmVersion });
+    statusEl.textContent = msg;
+    statusEl.title = msg;
   };
   const setStatusReady = (): void => {
     if (!wasmVersion) return;
     statusEl.dataset.state = "ready";
-    statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
+    const msg = t("ui.wasm.status.ready", { version: wasmVersion });
+    statusEl.textContent = msg;
+    statusEl.title = msg;
   };
   let ui: DomUniverseUiController | null = null;
   let colorsController: ColorsWindowController | null = null;
@@ -1845,7 +1851,8 @@ export async function bootstrap(): Promise<void> {
     for (const code of SUPPORTED_LOCALES) {
       const opt = document.createElement("option");
       opt.value = code;
-      opt.textContent = t(`ui.locale.${code}`);
+      opt.textContent = code.toUpperCase();
+      opt.title = t(`ui.locale.${code}`);
       localeSelect.append(opt);
     }
     localeSelect.value = activeLocale();
@@ -2134,16 +2141,29 @@ export async function bootstrap(): Promise<void> {
       localeSelect.title = t("ui.locale.label");
       localeSelect.setAttribute("aria-label", t("ui.locale.label"));
       for (const opt of Array.from(localeSelect.options)) {
-        opt.textContent = t(`ui.locale.${opt.value}`);
+        opt.textContent = opt.value.toUpperCase();
+        opt.title = t(`ui.locale.${opt.value}`);
       }
     }
     if (omegaToggle) omegaToggle.textContent = t("ui.omega_plane.toggle");
     if (colorsToggle) colorsToggle.textContent = t("ui.colors.toggle");
     if (sandboxToggle) sandboxToggle.textContent = t("ui.sandbox.toggle");
     if (diagnosticsToggle) diagnosticsToggle.textContent = t("ui.diagnostics.toggle");
-    if (exportPngBtn) exportPngBtn.textContent = t("ui.export_png");
-    if (exportSvgBtn) exportSvgBtn.textContent = t("ui.export_svg");
-    if (exportPdfBtn) exportPdfBtn.textContent = t("ui.export_pdf");
+    if (exportGroupLabel) exportGroupLabel.textContent = t("ui.export.group");
+    if (exportPngBtn) {
+      exportPngBtn.textContent = "PNG";
+      exportPngBtn.title = t("ui.export_png");
+      exportPngBtn.setAttribute("aria-label", t("ui.export_png"));
+    }
+    if (exportSvgBtn) {
+      exportSvgBtn.textContent = "SVG";
+      exportSvgBtn.title = t("ui.export_svg");
+      exportSvgBtn.setAttribute("aria-label", t("ui.export_svg"));
+    }
+    if (exportPdfBtn) {
+      exportPdfBtn.textContent = t("ui.export_pdf");
+      exportPdfBtn.title = t("ui.export_pdf");
+    }
     if (shareLinkBtn) shareLinkBtn.textContent = t("ui.share.link");
     if (aboutToggle) aboutToggle.textContent = t("ui.about.toggle");
     if (statusEl.dataset.state === "ready" && wasmVersion) {
@@ -2153,6 +2173,7 @@ export async function bootstrap(): Promise<void> {
     } else if (!statusEl.dataset.state) {
       statusEl.textContent = t("ui.wasm.status.loading");
     }
+    statusEl.title = statusEl.textContent ?? "";
   };
   syncHeaderLocale();
 

@@ -9,20 +9,30 @@
   <body>
     <main id="app" data-testid="uv-app">
       <header>
-        <h1 id="app-title">Universe Viewer V3</h1>
-        <div class="header-actions">
-          <button id="sandbox-toggle" type="button" class="header-btn" data-testid="sandbox-toggle"></button>
-          <button id="diagnostics-toggle" type="button" class="header-btn" data-testid="diagnostics-toggle"></button>
-          <button id="colors-toggle" type="button" class="header-btn" data-testid="colors-toggle"></button>
-          <button id="omega-toggle" type="button" class="header-btn" data-testid="omega-plane-toggle"></button>
-          <button id="export-png-btn" type="button" class="header-btn" data-testid="export-png-btn"></button>
-          <button id="export-svg-btn" type="button" class="header-btn" data-testid="export-svg-btn"></button>
-          <button id="export-pdf-btn" type="button" class="header-btn" data-testid="export-pdf-btn"></button>
-          <button id="share-link-btn" type="button" class="header-btn" data-testid="share-link-btn"></button>
-          <button id="about-toggle" type="button" class="header-btn" data-testid="about-toggle"></button>
-          <select id="locale-select" class="locale-select" data-testid="locale-select"></select>
-          <p id="wasm-status" data-testid="wasm-status"></p>
+        <div class="header-brand">
+          <h1 id="app-title">Universe Viewer V3</h1>
+          <p id="wasm-status" class="header-status" data-testid="wasm-status"></p>
         </div>
+        <nav class="header-actions" aria-label="Toolbar">
+          <div class="header-group">
+            <button id="sandbox-toggle" type="button" class="header-btn header-seg-btn" data-testid="sandbox-toggle"></button>
+            <button id="diagnostics-toggle" type="button" class="header-btn header-seg-btn" data-testid="diagnostics-toggle"></button>
+            <button id="colors-toggle" type="button" class="header-btn header-seg-btn" data-testid="colors-toggle"></button>
+            <button id="omega-toggle" type="button" class="header-btn header-seg-btn" data-testid="omega-plane-toggle"></button>
+          </div>
+          <div class="header-group">
+            <span id="export-group-label" class="header-group-label"></span>
+            <button id="export-png-btn" type="button" class="header-btn header-seg-btn header-seg-compact" data-testid="export-png-btn"></button>
+            <button id="export-svg-btn" type="button" class="header-btn header-seg-btn header-seg-compact" data-testid="export-svg-btn"></button>
+            <button id="export-pdf-btn" type="button" class="header-btn header-seg-btn header-seg-compact" data-testid="export-pdf-btn"></button>
+            <span class="header-sep" aria-hidden="true"></span>
+            <button id="share-link-btn" type="button" class="header-btn header-seg-btn" data-testid="share-link-btn"></button>
+          </div>
+          <div class="header-group">
+            <button id="about-toggle" type="button" class="header-btn header-seg-btn" data-testid="about-toggle"></button>
+            <select id="locale-select" class="locale-select" data-testid="locale-select"></select>
+          </div>
+        </nav>
       </header>
       <aside id="controls" data-testid="uv-controls"></aside>
       <div class="viewport-wrap">

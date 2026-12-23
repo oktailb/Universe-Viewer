@@ -309,6 +309,7 @@ fn diagnostics_i18n_keys_exist_in_fr_catalog() {
         "diagnostic.plane.iso_age",
         "diagnostic.plane.iso_causal_cells",
         "error.diagnostics.invalid_samples",
+        "error.diagnostics.invalid_external_randoms",
         "error.diagnostics.missing_distance",
         "error.diagnostics.missing_lookback_time",
         "error.diagnostics.missing_expansion",
@@ -1758,4 +1759,151 @@ fn empirical_smoothed_nz_cancels_selection_shell_bias_in_1d_and_2d() {
         "expected near-zero 2D mean xi under EmpiricalSmoothedNz, got {mean_2d}"
     );
     assert!(nz_2d.cells.iter().any(|c| c.xi_b.is_some()));
+}
+
+#[test]
+fn external_random_catalog_removes_angular_mask_bias_and_validates_inputs() {
+    use uv_core::diagnostics::{
+        CorrelationOptions, RadialSelectionMode, compute_correlation_2d_with_options,
+        compute_correlation_xi_with_options,
+    };
+    use uv_core::numerics::SeededRng;
+
+    let flrw = FlrwModel::new_planck18();
+    let numerics = NumericsConfig::default_preset().unwrap();
+
+    // Synthesize an unclustered catalog on two separated declination stripes (mask with wide empty gap):
+    // Dec ∈ [-0.32, -0.22] ∪ [0.22, 0.32], RA ∈ [-0.35, 0.35].
+    let sample_stripe_mask = |n: usize, seed: u64| -> Vec<CatalogObject> {
+        let mut rng = SeededRng::new(seed);
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let stripe_min = if i % 2 == 0 { -0.32_f64 } else { 0.22_f64 };
+            let stripe_max = stripe_min + 0.10;
+            let s_min = stripe_min.sin();
+            let s_max = stripe_max.sin();
+            let dec_rad = (s_min + rng.next_unit_f64() * (s_max - s_min)).asin();
+            let ra_rad = -0.35 + rng.next_unit_f64() * 0.70;
+            // Uniform in V_C ∝ D_C^3 over z ∈ [0.1, 0.45] (approximately z^3 volume weighting).
+            let u = rng.next_unit_f64();
+            let z = (0.1_f64.powi(3) + u * (0.45_f64.powi(3) - 0.1_f64.powi(3))).cbrt();
+            out.push(CatalogObject {
+                id: None,
+                ra_rad,
+                dec_rad,
+                redshift: z,
+                magnitude: None,
+            });
+        }
+        out
+    };
+
+    let data = sample_stripe_mask(420, 1001);
+    let ext_randoms = sample_stripe_mask(720, 2002);
+    let data_refs: Vec<&CatalogObject> = data.iter().collect();
+
+    let cone_only = compute_correlation_xi_with_options(
+        &flrw,
+        None,
+        &data_refs,
+        8,
+        Some(400.0),
+        Some(55),
+        &numerics,
+        CorrelationOptions::default(),
+    )
+    .unwrap();
+
+    let with_mask = compute_correlation_xi_with_options(
+        &flrw,
+        None,
+        &data_refs,
+        8,
+        Some(400.0),
+        Some(55),
+        &numerics,
+        CorrelationOptions {
+            external_randoms: Some(&ext_randoms),
+            ..CorrelationOptions::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        with_mask.radial_selection,
+        RadialSelectionMode::ExternalCatalog
+    );
+    assert_eq!(with_mask.random_count, ext_randoms.len());
+
+    let bias_cone = cone_only.mean_xi_a.unwrap().abs();
+    let bias_mask = with_mask.mean_xi_a.unwrap().abs();
+    assert!(
+        bias_cone > 0.45,
+        "expected strong spurious excess on unmasked bounding cone over stripe mask, got {bias_cone}"
+    );
+    assert!(
+        bias_mask < 0.08 && bias_mask < bias_cone * 0.25,
+        "expected external masked R to cancel stripe mask bias: cone={bias_cone}, ext={bias_mask}"
+    );
+
+    let with_mask_2d = compute_correlation_2d_with_options(
+        &flrw,
+        None,
+        &data_refs,
+        6,
+        6,
+        Some(400.0),
+        Some(55),
+        &numerics,
+        CorrelationOptions {
+            external_randoms: Some(&ext_randoms),
+            ..CorrelationOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        with_mask_2d.radial_selection,
+        RadialSelectionMode::ExternalCatalog
+    );
+    assert_eq!(with_mask_2d.random_count, ext_randoms.len());
+
+    // Invalid or too-small external random catalogs return a clear i18n error key.
+    let err_empty = compute_correlation_xi_with_options(
+        &flrw,
+        None,
+        &data_refs,
+        6,
+        Some(400.0),
+        None,
+        &numerics,
+        CorrelationOptions {
+            external_randoms: Some(&data[..1]),
+            ..CorrelationOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        err_empty.i18n_key(),
+        "error.diagnostics.invalid_external_randoms"
+    );
+
+    let err_missing = compute_correlation_2d_with_options(
+        &flrw,
+        None,
+        &data_refs,
+        4,
+        4,
+        Some(400.0),
+        None,
+        &numerics,
+        CorrelationOptions {
+            radial_selection: RadialSelectionMode::ExternalCatalog,
+            ..CorrelationOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        err_missing.i18n_key(),
+        "error.diagnostics.invalid_external_randoms"
+    );
 }

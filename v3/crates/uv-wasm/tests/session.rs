@@ -1323,7 +1323,7 @@ fn session_correlation_opts_sets_empirical_smoothed_nz_mode() {
     session.load_catalog_key(csv, "csv").unwrap();
 
     let rep_1d = session
-        .compute_correlation_xi_opts_key(&[], 4, 400.0, false, true)
+        .compute_correlation_xi_opts_key(&[], 4, 400.0, false, true, false)
         .unwrap();
     assert_eq!(
         rep_1d.radial_selection,
@@ -1332,11 +1332,53 @@ fn session_correlation_opts_sets_empirical_smoothed_nz_mode() {
     assert_eq!(rep_1d.bins.len(), 4);
 
     let rep_2d = session
-        .compute_correlation_xi_2d_opts_key(&[], 4, 4, 400.0, false, true)
+        .compute_correlation_xi_2d_opts_key(&[], 4, 4, 400.0, false, true, false)
         .unwrap();
     assert_eq!(
         rep_2d.radial_selection,
         RadialSelectionMode::EmpiricalSmoothedNz
     );
     assert_eq!(rep_2d.cells.len(), 16);
+}
+
+#[test]
+fn session_loads_clears_and_uses_external_random_catalog() {
+    use uv_core::diagnostics::RadialSelectionMode;
+
+    let mut session = UniverseSession::new();
+    session.set_slot_model_key("A", "flrw_lcdm").unwrap();
+    let csv = "ra,dec,z\n0.0,0.0,0.20\n2.0,1.0,0.32\n4.0,-1.0,0.34\n1.0,2.0,0.45\n";
+    session.load_catalog_key(csv, "csv").unwrap();
+    assert_eq!(session.random_catalog_count(), 0);
+
+    let ext_csv =
+        "ra,dec,z\n0.5,0.2,0.21\n1.5,-0.5,0.30\n3.5,0.8,0.35\n2.2,-1.1,0.42\n0.9,1.2,0.27\n";
+    let r_count = session.load_random_catalog_key(ext_csv, "csv").unwrap();
+    assert_eq!(r_count, 5);
+    assert_eq!(session.random_catalog_count(), 5);
+
+    let rep_1d = session
+        .compute_correlation_xi_opts_key(&[], 4, 400.0, false, false, true)
+        .unwrap();
+    assert_eq!(
+        rep_1d.radial_selection,
+        RadialSelectionMode::ExternalCatalog
+    );
+    assert_eq!(rep_1d.random_count, 5);
+
+    let rep_2d = session
+        .compute_correlation_xi_2d_opts_key(&[], 4, 4, 400.0, false, false, true)
+        .unwrap();
+    assert_eq!(
+        rep_2d.radial_selection,
+        RadialSelectionMode::ExternalCatalog
+    );
+    assert_eq!(rep_2d.random_count, 5);
+
+    session.clear_random_catalog_key();
+    assert_eq!(session.random_catalog_count(), 0);
+    let err = session
+        .compute_correlation_xi_opts_key(&[], 4, 400.0, false, false, true)
+        .unwrap_err();
+    assert_eq!(err, "error.diagnostics.invalid_external_randoms");
 }

@@ -18,7 +18,7 @@ Ce document recense uniquement les **points de vigilance scientifiques et travau
 ## 2. Vigilance estimateurs : $\xi(r)$, $\xi(r_\perp, r_\parallel)$ et incertitudes
 
 ### 2.1 Masque angulaire, montée en charge $O(N^2)$ et erreurs (`uv-core::diagnostics`)
-- [ ] **Catalogue aléatoire / masque externe** : autoriser la fourniture d'un catalogue aléatoire $R$ externe (ou d'un masque angulaire) pour éviter les effets de bord du cône englobant unique (`bounding_cone_config`) sur des relevés découpés comme SDSS.
+- [x] **Catalogue aléatoire / masque externe** : support d'un catalogue aléatoire externe $R$ (`CorrelationOptions::external_randoms` / `RadialSelectionMode::ExternalCatalog` dans `uv-core`, import multi-format `load_random_catalog*` dans `uv-wasm` et sélecteur/effacement de fichier dans `DiagnosticsWindow`) éliminant les biais de bord et de masques complexes (type SDSS).
 - [x] **Accélération spatiale du comptage de paires** : élagage exact par fenêtre radiale $|D_C(a) - D_C(b)| \le r_{\max}$ (inégalité triangulaire valide sur $\mathbb{R}^3, S^3, H^3$), relevant le plafond d'échantillonnage de `600`/`800` à `1000`/`1200` hors topologies compactes.
 - [x] **Barres d'erreur réalistes** : compléter l'estimation poissonienne `sigma_a` ($\approx (1+\xi)/\sqrt{DD}$) dans `CorrelationBin` par un estimateur *jackknife* par sous-régions angulaires (`jackknife_sigma_a` sur 8 secteurs azimutaux) rendant compte de la variance cosmique et de la corrélation entre paires.
 

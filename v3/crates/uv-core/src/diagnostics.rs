@@ -1117,8 +1117,8 @@ pub fn compute_redshift_histogram(
     })
 }
 
-/// Radial selection prescription $S(z)$ used when synthesizing the Landy-Szalay random
-/// baseline catalog $R$.
+/// Radial selection prescription $S(z)$ used when synthesizing or supplying the Landy-Szalay
+/// random baseline catalog $R$.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RadialSelectionMode {
@@ -1128,17 +1128,22 @@ pub enum RadialSelectionMode {
     /// Empirical smoothed survey selection $S(z) \propto n_{\mathrm{obs}}(z)$ estimated via
     /// Gaussian-kernel smoothing with reflecting redshift boundaries.
     EmpiricalSmoothedNz,
+    /// User-supplied external random catalog $R$ capturing arbitrary sky masks and $n(z)$.
+    ExternalCatalog,
 }
 
-/// Optional topology and baseline configuration for two-point correlation diagnostics.
+/// Optional topology, radial selection, and external random catalog configuration for two-point
+/// correlation diagnostics.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct CorrelationOptions {
+pub struct CorrelationOptions<'a> {
     /// Compact quotient topology for model A.
     pub topology_a: CompactTopologyConfig,
     /// Compact quotient topology for model B.
     pub topology_b: CompactTopologyConfig,
-    /// Radial selection prescription for the synthetic random catalog $R$.
+    /// Radial selection prescription when synthesizing random catalog $R$.
     pub radial_selection: RadialSelectionMode,
+    /// Optional external random catalog $R$ overriding synthetic cone/selection generation.
+    pub external_randoms: Option<&'a [CatalogObject]>,
 }
 
 /// Single comoving-separation bin of the Landy-Szalay two-point correlation function $\xi(r)$.
@@ -2036,6 +2041,82 @@ fn generate_empirical_nz_baseline(
         .collect()
 }
 
+enum PreparedRandomBaselines {
+    Shared(Vec<CatalogObject>),
+    PerSlot {
+        a: Vec<CatalogObject>,
+        b: Option<Vec<CatalogObject>>,
+    },
+}
+
+fn prepare_correlation_randoms(
+    model_a: &dyn CosmologyModel,
+    model_b: Option<&dyn CosmologyModel>,
+    sampled: &[&CatalogObject],
+    cone: IsotropicConeConfig,
+    max_rand: usize,
+    numerics: &NumericsConfig,
+    options: &CorrelationOptions<'_>,
+) -> Result<(RadialSelectionMode, PreparedRandomBaselines), ModelError> {
+    if let Some(ext) = options.external_randoms {
+        let valid_ext: Vec<&CatalogObject> = ext
+            .iter()
+            .filter(|o| {
+                o.ra_rad.is_finite()
+                    && o.dec_rad.is_finite()
+                    && o.redshift.is_finite()
+                    && o.redshift >= 0.0
+            })
+            .collect();
+        if valid_ext.len() < 2 {
+            return Err(ModelError::numerical(
+                "error.diagnostics.invalid_external_randoms",
+            ));
+        }
+        let randoms: Vec<CatalogObject> = sample_uniform_strided(&valid_ext, max_rand)
+            .into_iter()
+            .cloned()
+            .collect();
+        return Ok((
+            RadialSelectionMode::ExternalCatalog,
+            PreparedRandomBaselines::Shared(randoms),
+        ));
+    }
+
+    match options.radial_selection {
+        RadialSelectionMode::ExternalCatalog => Err(ModelError::numerical(
+            "error.diagnostics.invalid_external_randoms",
+        )),
+        RadialSelectionMode::EmpiricalSmoothedNz => Ok((
+            RadialSelectionMode::EmpiricalSmoothedNz,
+            PreparedRandomBaselines::Shared(generate_empirical_nz_baseline(sampled, cone)),
+        )),
+        RadialSelectionMode::IsotropicVolume => {
+            let a = generate_random_baseline(
+                model_a,
+                sampled,
+                cone,
+                numerics,
+                RadialSelectionMode::IsotropicVolume,
+            )?;
+            let b = match model_b {
+                Some(mb) => Some(generate_random_baseline(
+                    mb,
+                    sampled,
+                    cone,
+                    numerics,
+                    RadialSelectionMode::IsotropicVolume,
+                )?),
+                None => None,
+            };
+            Ok((
+                RadialSelectionMode::IsotropicVolume,
+                PreparedRandomBaselines::PerSlot { a, b },
+            ))
+        }
+    }
+}
+
 fn generate_random_baseline(
     model: &dyn CosmologyModel,
     objects: &[&CatalogObject],
@@ -2610,12 +2691,13 @@ pub fn compute_correlation_xi_with_topology(
             topology_a,
             topology_b,
             radial_selection: RadialSelectionMode::IsotropicVolume,
+            external_randoms: None,
         },
     )
 }
 
 /// Computes the Landy-Szalay two-point spatial correlation function $\xi(r)$ with full
-/// topology and radial selection configuration [`CorrelationOptions`].
+/// topology, radial selection, and external random catalog configuration [`CorrelationOptions`].
 #[allow(clippy::too_many_arguments)]
 pub fn compute_correlation_xi_with_options(
     model_a: &dyn CosmologyModel,
@@ -2625,11 +2707,10 @@ pub fn compute_correlation_xi_with_options(
     r_max_mpc: Option<f64>,
     seed: Option<u64>,
     numerics: &NumericsConfig,
-    options: CorrelationOptions,
+    options: CorrelationOptions<'_>,
 ) -> Result<CorrelationReport, ModelError> {
     let topology_a = options.topology_a;
     let topology_b = options.topology_b;
-    let radial_selection = options.radial_selection;
     if !(MIN_CORR_BINS..=MAX_CORR_BINS).contains(&bins) {
         return Err(ModelError::numerical("error.diagnostics.invalid_samples"));
     }
@@ -2652,9 +2733,14 @@ pub fn compute_correlation_xi_with_options(
         .filter(|o| o.redshift.is_finite() && o.redshift >= 0.0)
         .collect();
     if valid.len() < 2 {
+        let reported_mode = if options.external_randoms.is_some() {
+            RadialSelectionMode::ExternalCatalog
+        } else {
+            options.radial_selection
+        };
         return Ok(CorrelationReport {
             total_count: valid.len(),
-            radial_selection,
+            radial_selection: reported_mode,
             ..CorrelationReport::default()
         });
     }
@@ -2688,11 +2774,19 @@ pub fn compute_correlation_xi_with_options(
         r_edges.push(edge);
     }
 
-    let randoms_a = generate_random_baseline(model_a, &sampled, cone, numerics, radial_selection)?;
+    let (radial_selection, prepared_randoms) = prepare_correlation_randoms(
+        model_a, model_b, &sampled, cone, max_rand, numerics, &options,
+    )?;
+    let (randoms_a_ref, randoms_b_opt_ref): (&[CatalogObject], Option<&[CatalogObject]>) =
+        match &prepared_randoms {
+            PreparedRandomBaselines::Shared(shared) => (shared.as_slice(), Some(shared.as_slice())),
+            PreparedRandomBaselines::PerSlot { a, b } => (a.as_slice(), b.as_deref()),
+        };
+
     let counts_a = count_slot_correlation(
         model_a,
         &sampled,
-        &randoms_a,
+        randoms_a_ref,
         &r_edges,
         &cone_basis,
         numerics,
@@ -2703,15 +2797,7 @@ pub fn compute_correlation_xi_with_options(
 
     let counts_b = match model_b {
         Some(mb) => {
-            let owned_b;
-            let randoms_b_ref: &[CatalogObject] = if radial_selection
-                == RadialSelectionMode::EmpiricalSmoothedNz
-            {
-                &randoms_a
-            } else {
-                owned_b = generate_random_baseline(mb, &sampled, cone, numerics, radial_selection)?;
-                &owned_b
-            };
+            let randoms_b_ref = randoms_b_opt_ref.unwrap_or(randoms_a_ref);
             Some(count_slot_correlation(
                 mb,
                 &sampled,
@@ -2760,7 +2846,7 @@ pub fn compute_correlation_xi_with_options(
     Ok(CorrelationReport {
         total_count: valid.len(),
         sampled_count: sampled.len(),
-        random_count: randoms_a.len(),
+        random_count: randoms_a_ref.len(),
         r_max_mpc: r_max,
         bins: out_bins,
         mean_xi_a: (xi_count > 0).then(|| xi_sum / xi_count as f64),
@@ -3060,12 +3146,13 @@ pub fn compute_correlation_2d_with_topology(
             topology_a,
             topology_b,
             radial_selection: RadialSelectionMode::IsotropicVolume,
+            external_randoms: None,
         },
     )
 }
 
 /// Computes the 2D anisotropic Landy-Szalay correlation $\xi(r_\perp, r_\parallel)$ with full
-/// topology and radial selection configuration [`CorrelationOptions`].
+/// topology, radial selection, and external random catalog configuration [`CorrelationOptions`].
 #[allow(clippy::too_many_arguments)]
 pub fn compute_correlation_2d_with_options(
     model_a: &dyn CosmologyModel,
@@ -3076,11 +3163,10 @@ pub fn compute_correlation_2d_with_options(
     r_max_mpc: Option<f64>,
     seed: Option<u64>,
     numerics: &NumericsConfig,
-    options: CorrelationOptions,
+    options: CorrelationOptions<'_>,
 ) -> Result<Correlation2DReport, ModelError> {
     let topology_a = options.topology_a;
     let topology_b = options.topology_b;
-    let radial_selection = options.radial_selection;
     if !(MIN_CORR2D_BINS..=MAX_CORR2D_BINS).contains(&bins_perp)
         || !(MIN_CORR2D_BINS..=MAX_CORR2D_BINS).contains(&bins_para)
     {
@@ -3105,9 +3191,14 @@ pub fn compute_correlation_2d_with_options(
         .filter(|o| o.redshift.is_finite() && o.redshift >= 0.0)
         .collect();
     if valid.len() < 2 {
+        let reported_mode = if options.external_randoms.is_some() {
+            RadialSelectionMode::ExternalCatalog
+        } else {
+            options.radial_selection
+        };
         return Ok(Correlation2DReport {
             total_count: valid.len(),
-            radial_selection,
+            radial_selection: reported_mode,
             ..Correlation2DReport::default()
         });
     }
@@ -3131,11 +3222,19 @@ pub fn compute_correlation_2d_with_options(
         )?,
     };
 
-    let randoms_a = generate_random_baseline(model_a, &sampled, cone, numerics, radial_selection)?;
+    let (radial_selection, prepared_randoms) = prepare_correlation_randoms(
+        model_a, model_b, &sampled, cone, max_rand, numerics, &options,
+    )?;
+    let (randoms_a_ref, randoms_b_opt_ref): (&[CatalogObject], Option<&[CatalogObject]>) =
+        match &prepared_randoms {
+            PreparedRandomBaselines::Shared(shared) => (shared.as_slice(), Some(shared.as_slice())),
+            PreparedRandomBaselines::PerSlot { a, b } => (a.as_slice(), b.as_deref()),
+        };
+
     let counts_a = count_slot_correlation_2d(
         model_a,
         &sampled,
-        &randoms_a,
+        randoms_a_ref,
         bins_perp,
         bins_para,
         r_max,
@@ -3148,15 +3247,7 @@ pub fn compute_correlation_2d_with_options(
 
     let counts_b = match model_b {
         Some(mb) => {
-            let owned_b;
-            let randoms_b_ref: &[CatalogObject] = if radial_selection
-                == RadialSelectionMode::EmpiricalSmoothedNz
-            {
-                &randoms_a
-            } else {
-                owned_b = generate_random_baseline(mb, &sampled, cone, numerics, radial_selection)?;
-                &owned_b
-            };
+            let randoms_b_ref = randoms_b_opt_ref.unwrap_or(randoms_a_ref);
             Some(count_slot_correlation_2d(
                 mb,
                 &sampled,
@@ -3198,7 +3289,7 @@ pub fn compute_correlation_2d_with_options(
     Ok(Correlation2DReport {
         total_count: valid.len(),
         sampled_count: sampled.len(),
-        random_count: randoms_a.len(),
+        random_count: randoms_a_ref.len(),
         r_perp_max_mpc: r_max,
         r_para_max_mpc: r_max,
         bins_perp,

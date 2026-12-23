@@ -512,6 +512,7 @@ pub struct UniverseSession {
     radial_mode: String,
     topology: CompactTopologyConfig,
     catalog: Option<Catalog>,
+    random_catalog: Option<Catalog>,
     last_sandbox_config: Option<CustomModelConfig>,
     last_sandbox_config_b: Option<CustomModelConfig>,
     cache_a: RefCell<SlotCache>,
@@ -1428,6 +1429,15 @@ impl UniverseSession {
         Ok(self.merge_catalog_dedup(catalog))
     }
 
+    fn parse_catalog_bytes_shared(bytes: &[u8], format: &str) -> Result<Catalog, &'static str> {
+        if format.trim().eq_ignore_ascii_case(FORMAT_FITS) {
+            return parse_fits_bytes(bytes).map_err(|err| err.i18n_key());
+        }
+        let fmt = parse_format_key(format)?;
+        let raw = String::from_utf8_lossy(bytes);
+        parse_catalog(&raw, fmt).map_err(|err| err.i18n_key())
+    }
+
     /// Parses and stores a binary or text catalog buffer in session memory (native-testable core).
     ///
     /// Non-FITS text inputs use lossy UTF-8 decoding so legacy ISO-8859-1 astronomical tables
@@ -1437,12 +1447,39 @@ impl UniverseSession {
         bytes: &[u8],
         format: &str,
     ) -> Result<usize, &'static str> {
-        if format.trim().eq_ignore_ascii_case(FORMAT_FITS) {
-            let catalog = parse_fits_bytes(bytes).map_err(|err| err.i18n_key())?;
-            return Ok(self.store_catalog(catalog));
-        }
-        let raw = String::from_utf8_lossy(bytes);
-        self.load_catalog_key(&raw, format)
+        let catalog = Self::parse_catalog_bytes_shared(bytes, format)?;
+        Ok(self.store_catalog(catalog))
+    }
+
+    /// Parses and stores an external random baseline catalog $R$ for masked two-point
+    /// correlation diagnostics (native-testable core).
+    pub fn load_random_catalog_key(
+        &mut self,
+        raw: &str,
+        format: &str,
+    ) -> Result<usize, &'static str> {
+        let fmt = parse_format_key(format)?;
+        let catalog = parse_catalog(raw, fmt).map_err(|err| err.i18n_key())?;
+        let count = catalog.objects.len();
+        self.random_catalog = Some(catalog);
+        Ok(count)
+    }
+
+    /// Parses and stores an external random baseline catalog $R$ from raw bytes or FITS.
+    pub fn load_random_catalog_bytes_key(
+        &mut self,
+        bytes: &[u8],
+        format: &str,
+    ) -> Result<usize, &'static str> {
+        let catalog = Self::parse_catalog_bytes_shared(bytes, format)?;
+        let count = catalog.objects.len();
+        self.random_catalog = Some(catalog);
+        Ok(count)
+    }
+
+    /// Clears any loaded external random catalog $R$.
+    pub fn clear_random_catalog_key(&mut self) {
+        self.random_catalog = None;
     }
 
     /// Computes flat `[x, y, z, ...]` positions (Mpc, `f32`) for GPU upload (native-testable core).
@@ -2468,11 +2505,11 @@ impl UniverseSession {
         r_max_mpc: f64,
         include_b: bool,
     ) -> Result<CorrelationReport, &'static str> {
-        self.compute_correlation_xi_opts_key(mask, bins, r_max_mpc, include_b, false)
+        self.compute_correlation_xi_opts_key(mask, bins, r_max_mpc, include_b, false, false)
     }
 
-    /// Computes $\xi(r)$ with configurable radial baseline mode (`empirical_nz = true` uses
-    /// Gaussian-kernel smoothed empirical $n(z)$ selection $S(z)$).
+    /// Computes $\xi(r)$ with configurable radial baseline mode (`empirical_nz`) and optional
+    /// user-supplied external random catalog $R$ (`use_external_randoms`).
     pub fn compute_correlation_xi_opts_key(
         &self,
         mask: &[u8],
@@ -2480,6 +2517,7 @@ impl UniverseSession {
         r_max_mpc: f64,
         include_b: bool,
         empirical_nz: bool,
+        use_external_randoms: bool,
     ) -> Result<CorrelationReport, &'static str> {
         let selected = self.selected_objects(mask)?;
         let model_a = self.slot_model(SLOT_A)?;
@@ -2499,7 +2537,20 @@ impl UniverseSession {
         let topo_b = model_b
             .and_then(|mb| self.effective_topology_for(mb.metric_signature()))
             .unwrap_or(CompactTopologyConfig::None);
-        let radial_selection = if empirical_nz {
+        let external_randoms = if use_external_randoms {
+            Some(
+                self.random_catalog
+                    .as_ref()
+                    .ok_or("error.diagnostics.invalid_external_randoms")?
+                    .objects
+                    .as_slice(),
+            )
+        } else {
+            None
+        };
+        let radial_selection = if use_external_randoms {
+            RadialSelectionMode::ExternalCatalog
+        } else if empirical_nz {
             RadialSelectionMode::EmpiricalSmoothedNz
         } else {
             RadialSelectionMode::IsotropicVolume
@@ -2516,6 +2567,7 @@ impl UniverseSession {
                 topology_a: topo_a,
                 topology_b: topo_b,
                 radial_selection,
+                external_randoms,
             },
         )
         .map_err(|err| err.i18n_key())
@@ -2532,12 +2584,13 @@ impl UniverseSession {
         include_b: bool,
     ) -> Result<Correlation2DReport, &'static str> {
         self.compute_correlation_xi_2d_opts_key(
-            mask, bins_perp, bins_para, r_max_mpc, include_b, false,
+            mask, bins_perp, bins_para, r_max_mpc, include_b, false, false,
         )
     }
 
-    /// Computes $\xi(r_\perp, r_\parallel)$ with configurable radial baseline mode
-    /// (`empirical_nz = true` uses Gaussian-kernel smoothed empirical $n(z)$ selection $S(z)$).
+    /// Computes $\xi(r_\perp, r_\parallel)$ with configurable radial baseline mode (`empirical_nz`)
+    /// and optional user-supplied external random catalog $R$ (`use_external_randoms`).
+    #[allow(clippy::too_many_arguments)]
     pub fn compute_correlation_xi_2d_opts_key(
         &self,
         mask: &[u8],
@@ -2546,6 +2599,7 @@ impl UniverseSession {
         r_max_mpc: f64,
         include_b: bool,
         empirical_nz: bool,
+        use_external_randoms: bool,
     ) -> Result<Correlation2DReport, &'static str> {
         let selected = self.selected_objects(mask)?;
         let model_a = self.slot_model(SLOT_A)?;
@@ -2565,7 +2619,20 @@ impl UniverseSession {
         let topo_b = model_b
             .and_then(|mb| self.effective_topology_for(mb.metric_signature()))
             .unwrap_or(CompactTopologyConfig::None);
-        let radial_selection = if empirical_nz {
+        let external_randoms = if use_external_randoms {
+            Some(
+                self.random_catalog
+                    .as_ref()
+                    .ok_or("error.diagnostics.invalid_external_randoms")?
+                    .objects
+                    .as_slice(),
+            )
+        } else {
+            None
+        };
+        let radial_selection = if use_external_randoms {
+            RadialSelectionMode::ExternalCatalog
+        } else if empirical_nz {
             RadialSelectionMode::EmpiricalSmoothedNz
         } else {
             RadialSelectionMode::IsotropicVolume
@@ -2583,6 +2650,7 @@ impl UniverseSession {
                 topology_a: topo_a,
                 topology_b: topo_b,
                 radial_selection,
+                external_randoms,
             },
         )
         .map_err(|err| err.i18n_key())
@@ -2749,6 +2817,7 @@ impl UniverseSession {
             radial_mode: RADIAL_COMOVING.to_string(),
             topology: CompactTopologyConfig::None,
             catalog: None,
+            random_catalog: None,
             last_sandbox_config: None,
             last_sandbox_config_b: None,
             cache_a: RefCell::new(SlotCache::default()),
@@ -3354,10 +3423,11 @@ impl UniverseSession {
         r_max_mpc: f64,
         include_b: bool,
     ) -> Result<JsValue, JsValue> {
-        self.compute_correlation_xi_with_options(mask, bins, r_max_mpc, include_b, false)
+        self.compute_correlation_xi_with_options(mask, bins, r_max_mpc, include_b, false, false)
     }
 
-    /// Computes $\xi(r)$ with configurable smoothed empirical $n(z)$ baseline (`empirical_nz`).
+    /// Computes $\xi(r)$ with configurable smoothed empirical $n(z)$ baseline (`empirical_nz`)
+    /// and optional external random catalog $R$ (`use_external_randoms`).
     pub fn compute_correlation_xi_with_options(
         &self,
         mask: &[u8],
@@ -3365,9 +3435,17 @@ impl UniverseSession {
         r_max_mpc: f64,
         include_b: bool,
         empirical_nz: bool,
+        use_external_randoms: bool,
     ) -> Result<JsValue, JsValue> {
         let report = self
-            .compute_correlation_xi_opts_key(mask, bins, r_max_mpc, include_b, empirical_nz)
+            .compute_correlation_xi_opts_key(
+                mask,
+                bins,
+                r_max_mpc,
+                include_b,
+                empirical_nz,
+                use_external_randoms,
+            )
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
@@ -3382,11 +3460,13 @@ impl UniverseSession {
         include_b: bool,
     ) -> Result<JsValue, JsValue> {
         self.compute_correlation_xi_2d_with_options(
-            mask, bins_perp, bins_para, r_max_mpc, include_b, false,
+            mask, bins_perp, bins_para, r_max_mpc, include_b, false, false,
         )
     }
 
-    /// Computes 2D $\xi(r_\perp, r_\parallel)$ with configurable smoothed empirical $n(z)$ baseline (`empirical_nz`).
+    /// Computes 2D $\xi(r_\perp, r_\parallel)$ with configurable smoothed empirical $n(z)$ baseline
+    /// (`empirical_nz`) and optional external random catalog $R$ (`use_external_randoms`).
+    #[allow(clippy::too_many_arguments)]
     pub fn compute_correlation_xi_2d_with_options(
         &self,
         mask: &[u8],
@@ -3395,6 +3475,7 @@ impl UniverseSession {
         r_max_mpc: f64,
         include_b: bool,
         empirical_nz: bool,
+        use_external_randoms: bool,
     ) -> Result<JsValue, JsValue> {
         let report = self
             .compute_correlation_xi_2d_opts_key(
@@ -3404,9 +3485,38 @@ impl UniverseSession {
                 r_max_mpc,
                 include_b,
                 empirical_nz,
+                use_external_randoms,
             )
             .map_err(JsValue::from_str)?;
         serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Loads an external random baseline catalog $R$ from raw text (`csv`, `tsv`, `ascii`, `votable`, `json`).
+    pub fn load_random_catalog(&mut self, raw: &str, format: &str) -> Result<usize, JsValue> {
+        self.load_random_catalog_key(raw, format)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Loads an external random baseline catalog $R$ from raw bytes (`fits` or UTF-8 text).
+    pub fn load_random_catalog_bytes(
+        &mut self,
+        bytes: &[u8],
+        format: &str,
+    ) -> Result<usize, JsValue> {
+        self.load_random_catalog_bytes_key(bytes, format)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Clears the loaded external random catalog $R$.
+    pub fn clear_random_catalog(&mut self) {
+        self.clear_random_catalog_key();
+    }
+
+    /// Returns the number of objects currently stored in the external random catalog $R$.
+    pub fn random_catalog_count(&self) -> usize {
+        self.random_catalog
+            .as_ref()
+            .map_or(0, |catalog| catalog.objects.len())
     }
 
     /// Exports the active catalog (or masked selection when `mask` is non-empty) as RFC-4180 CSV.

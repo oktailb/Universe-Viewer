@@ -184,6 +184,7 @@ export interface WasmSessionHandle {
     rMaxMpc: number,
     includeB: boolean,
     empiricalNz: boolean,
+    useExternalRandoms: boolean,
   ): CorrelationReportDto;
   compute_correlation_xi_2d(
     mask: Uint8Array,
@@ -199,7 +200,12 @@ export interface WasmSessionHandle {
     rMaxMpc: number,
     includeB: boolean,
     empiricalNz: boolean,
+    useExternalRandoms: boolean,
   ): Correlation2DReportDto;
+  load_random_catalog(raw: string, format: string): number;
+  load_random_catalog_bytes(bytes: Uint8Array, format: string): number;
+  clear_random_catalog(): void;
+  random_catalog_count(): number;
   select_hypercube(
     slot: string,
     raRad: number,
@@ -813,20 +819,42 @@ export class WasmSessionClient {
     ]);
   }
 
+  async loadRandomCatalogBytes(
+    bytes: Uint8Array,
+    format: string,
+    transferBuffer = true,
+  ): Promise<number> {
+    const transfer =
+      transferBuffer && bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0
+        ? [bytes.buffer]
+        : [];
+    return this.rpc<number>("load_random_catalog_bytes", [bytes, format], transfer);
+  }
+
+  clearRandomCatalog(): Promise<void> {
+    return this.rpc<void>("clear_random_catalog", []);
+  }
+
+  randomCatalogCount(): Promise<number> {
+    return this.rpc<number>("random_catalog_count", []);
+  }
+
   computeCorrelationXi(
     mask: Uint8Array,
     bins: number,
     rMaxMpc: number,
     includeB: boolean,
     empiricalNz = false,
+    useExternalRandoms = false,
   ): Promise<CorrelationReportDto> {
-    if (empiricalNz) {
+    if (empiricalNz || useExternalRandoms) {
       return this.rpc("compute_correlation_xi_with_options", [
         mask,
         bins,
         rMaxMpc,
         includeB,
-        true,
+        empiricalNz,
+        useExternalRandoms,
       ]);
     }
     return this.rpc("compute_correlation_xi", [mask, bins, rMaxMpc, includeB]);
@@ -839,15 +867,17 @@ export class WasmSessionClient {
     rMaxMpc: number,
     includeB: boolean,
     empiricalNz = false,
+    useExternalRandoms = false,
   ): Promise<Correlation2DReportDto> {
-    if (empiricalNz) {
+    if (empiricalNz || useExternalRandoms) {
       return this.rpc("compute_correlation_xi_2d_with_options", [
         mask,
         binsPerp,
         binsPara,
         rMaxMpc,
         includeB,
-        true,
+        empiricalNz,
+        useExternalRandoms,
       ]);
     }
     return this.rpc("compute_correlation_xi_2d", [mask, binsPerp, binsPara, rMaxMpc, includeB]);

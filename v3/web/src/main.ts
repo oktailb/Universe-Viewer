@@ -1753,7 +1753,7 @@ export async function bootstrap(): Promise<void> {
           bins: number,
           rMaxMpc: number,
           selectionOnly: boolean,
-          opts?: { empiricalNz?: boolean },
+          opts?: { empiricalNz?: boolean; useExternalRandoms?: boolean },
         ): Promise<CorrelationReportDto | null> => {
           if (!session || session.objectCount() < 2) return null;
           const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
@@ -1764,6 +1764,7 @@ export async function bootstrap(): Promise<void> {
               rMaxMpc,
               abEnabled,
               opts?.empiricalNz ?? false,
+              opts?.useExternalRandoms ?? false,
             );
           } catch {
             return null;
@@ -1773,7 +1774,7 @@ export async function bootstrap(): Promise<void> {
           bins: number,
           rMaxMpc: number,
           selectionOnly: boolean,
-          opts?: { empiricalNz?: boolean },
+          opts?: { empiricalNz?: boolean; useExternalRandoms?: boolean },
         ): Promise<Correlation2DReportDto | null> => {
           if (!session || session.objectCount() < 2) return null;
           const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
@@ -1785,10 +1786,21 @@ export async function bootstrap(): Promise<void> {
               rMaxMpc,
               abEnabled,
               opts?.empiricalNz ?? false,
+              opts?.useExternalRandoms ?? false,
             );
           } catch {
             return null;
           }
+        },
+        loadRandomCatalogFile: async (file: File): Promise<number> => {
+          if (!session) return 0;
+          const bytes = await readCatalogFileBytes(file);
+          const format = inferCatalogFormat(file.name);
+          return session.loadRandomCatalogBytes(bytes, format, true);
+        },
+        clearRandomCatalog: async (): Promise<void> => {
+          if (!session) return;
+          await session.clearRandomCatalog();
         },
         getExportMetadata: () => buildExportMetadataHeader(),
       },

@@ -65,7 +65,7 @@ export interface CorrelationReportDto {
   bins: CorrelationBinDto[];
   mean_xi_a: number | null;
   peak_significance: number | null;
-  radial_selection?: "isotropic_volume" | "empirical_smoothed_nz";
+  radial_selection?: "isotropic_volume" | "empirical_smoothed_nz" | "external_catalog";
 }
 
 export interface Correlation2DCellDto {
@@ -88,7 +88,7 @@ export interface Correlation2DReportDto {
   bins_para: number;
   cells: Correlation2DCellDto[];
   max_abs_xi_a: number | null;
-  radial_selection?: "isotropic_volume" | "empirical_smoothed_nz";
+  radial_selection?: "isotropic_volume" | "empirical_smoothed_nz" | "external_catalog";
 }
 
 export interface RadialHomogeneityBinDto {
@@ -141,14 +141,16 @@ export interface DiagnosticsCallbacks {
     bins: number,
     rMaxMpc: number,
     selectionOnly: boolean,
-    opts?: { empiricalNz?: boolean },
+    opts?: { empiricalNz?: boolean; useExternalRandoms?: boolean },
   ): CorrelationReportDto | null | Promise<CorrelationReportDto | null>;
   fetchCorrelationXi2d(
     bins: number,
     rMaxMpc: number,
     selectionOnly: boolean,
-    opts?: { empiricalNz?: boolean },
+    opts?: { empiricalNz?: boolean; useExternalRandoms?: boolean },
   ): Correlation2DReportDto | null | Promise<Correlation2DReportDto | null>;
+  loadRandomCatalogFile?(file: File): Promise<number>;
+  clearRandomCatalog?(): Promise<void>;
   getExportMetadata?: () => ExportMetadataHeader;
 }
 
@@ -260,6 +262,9 @@ export class DiagnosticsWindow {
   private kAlphaInput: HTMLInputElement | null = null;
   private corrOptionsRow: HTMLElement | null = null;
   private empiricalNzBox: HTMLInputElement | null = null;
+  private externalRandomCount = 0;
+  private externalRandomBadge: HTMLElement | null = null;
+  private externalRandomClearBtn: HTMLButtonElement | null = null;
   private statusEl: HTMLElement | null = null;
   private rootEl: HTMLElement | null = null;
   private readonly i18nUpdaters: (() => void)[] = [];
@@ -498,9 +503,81 @@ export class DiagnosticsWindow {
     const empNzSpan = document.createElement("span");
     bindText(empNzSpan, "ui.diagnostics.empirical_nz");
     empNzLabel.append(empNzBox, empNzSpan);
-    corrOptionsRow.append(empNzLabel);
+
+    const randomFileInput = document.createElement("input");
+    randomFileInput.type = "file";
+    randomFileInput.hidden = true;
+    randomFileInput.accept =
+      ".csv,.tsv,.txt,.ascii,.dat,.xml,.vot,.json,.fits,.fit,.gz";
+    randomFileInput.dataset.testid = "diagnostics-random-file";
+
+    const loadRandomBtn = document.createElement("button");
+    loadRandomBtn.type = "button";
+    loadRandomBtn.className = "header-btn";
+    loadRandomBtn.dataset.testid = "diagnostics-load-random-btn";
+    bindText(loadRandomBtn, "ui.diagnostics.load_random_r");
+    loadRandomBtn.addEventListener("click", () => randomFileInput.click());
+
+    const randomBadge = document.createElement("span");
+    randomBadge.className = "diagnostics-zmax";
+    randomBadge.hidden = true;
+    randomBadge.dataset.testid = "diagnostics-random-badge";
+
+    const clearRandomBtn = document.createElement("button");
+    clearRandomBtn.type = "button";
+    clearRandomBtn.className = "header-btn";
+    clearRandomBtn.hidden = true;
+    clearRandomBtn.dataset.testid = "diagnostics-clear-random-btn";
+    bindText(clearRandomBtn, "ui.diagnostics.clear_random_r");
+
+    const syncRandomUi = (count: number): void => {
+      this.externalRandomCount = count;
+      const hasExt = count > 0;
+      empNzBox.disabled = hasExt;
+      randomBadge.hidden = !hasExt;
+      clearRandomBtn.hidden = !hasExt;
+      randomBadge.textContent = hasExt
+        ? t("ui.diagnostics.random_r_loaded", { count })
+        : "";
+    };
+    this.i18nUpdaters.push(() => syncRandomUi(this.externalRandomCount));
+
+    randomFileInput.addEventListener("change", () => {
+      const file = randomFileInput.files?.[0];
+      randomFileInput.value = "";
+      if (!file || !this.callbacks?.loadRandomCatalogFile) return;
+      void this.callbacks
+        .loadRandomCatalogFile(file)
+        .then((count) => {
+          syncRandomUi(count);
+          this.refresh();
+        })
+        .catch(() => {
+          syncRandomUi(0);
+        });
+    });
+
+    clearRandomBtn.addEventListener("click", () => {
+      const clearPromise = this.callbacks?.clearRandomCatalog
+        ? this.callbacks.clearRandomCatalog()
+        : Promise.resolve();
+      void clearPromise.then(() => {
+        syncRandomUi(0);
+        this.refresh();
+      });
+    });
+
+    corrOptionsRow.append(
+      empNzLabel,
+      randomFileInput,
+      loadRandomBtn,
+      randomBadge,
+      clearRandomBtn,
+    );
     this.corrOptionsRow = corrOptionsRow;
     this.empiricalNzBox = empNzBox;
+    this.externalRandomBadge = randomBadge;
+    this.externalRandomClearBtn = clearRandomBtn;
 
     const canvasWrap = document.createElement("div");
     canvasWrap.className = "diagnostics-canvas-wrap";
@@ -758,17 +835,21 @@ export class DiagnosticsWindow {
       };
     }
     if (kind === "correlation_xi") {
-      const empiricalNz = Boolean(this.empiricalNzBox?.checked);
+      const useExternalRandoms = this.externalRandomCount > 0;
+      const empiricalNz = !useExternalRandoms && Boolean(this.empiricalNzBox?.checked);
       return {
         kind,
         labelKey,
         correlation:
-          (await this.callbacks?.fetchCorrelationXi(bins, rMax, selOnly, { empiricalNz })) ??
-          null,
+          (await this.callbacks?.fetchCorrelationXi(bins, rMax, selOnly, {
+            empiricalNz,
+            useExternalRandoms,
+          })) ?? null,
       };
     }
     if (kind === "correlation_xi_2d") {
-      const empiricalNz = Boolean(this.empiricalNzBox?.checked);
+      const useExternalRandoms = this.externalRandomCount > 0;
+      const empiricalNz = !useExternalRandoms && Boolean(this.empiricalNzBox?.checked);
       const gridBins = Math.max(
         MIN_CORR2D_GRID_BINS,
         Math.min(
@@ -780,8 +861,10 @@ export class DiagnosticsWindow {
         kind,
         labelKey,
         correlation2d:
-          (await this.callbacks?.fetchCorrelationXi2d(gridBins, rMax, selOnly, { empiricalNz })) ??
-          null,
+          (await this.callbacks?.fetchCorrelationXi2d(gridBins, rMax, selOnly, {
+            empiricalNz,
+            useExternalRandoms,
+          })) ?? null,
       };
     }
     const [curveA, curveB] = await Promise.all([
@@ -1277,6 +1360,9 @@ export class DiagnosticsWindow {
         peakSig:
           report.peak_significance !== null ? report.peak_significance.toFixed(1) : t("ui.ab.na"),
       });
+      if (report.radial_selection === "external_catalog") {
+        return `${base} · ${t("ui.diagnostics.corr_external_tag")}`;
+      }
       return report.radial_selection === "empirical_smoothed_nz"
         ? `${base} · ${t("ui.diagnostics.corr_nz_tag")}`
         : base;
@@ -1351,6 +1437,9 @@ export class DiagnosticsWindow {
         rMax: Math.round(rep2d.r_perp_max_mpc),
         maxXi: vMax.toFixed(2),
       });
+      if (rep2d.radial_selection === "external_catalog") {
+        return `${base2d} · ${t("ui.diagnostics.corr_external_tag")}`;
+      }
       return rep2d.radial_selection === "empirical_smoothed_nz"
         ? `${base2d} · ${t("ui.diagnostics.corr_nz_tag")}`
         : base2d;

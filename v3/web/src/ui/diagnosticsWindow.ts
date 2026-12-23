@@ -54,6 +54,7 @@ export interface CorrelationBinDto {
   xi_a: number | null;
   xi_b: number | null;
   sigma_a: number | null;
+  jackknife_sigma_a?: number | null;
 }
 
 export interface CorrelationReportDto {
@@ -198,6 +199,12 @@ const HIST_BAR_STROKE = "rgba(147, 197, 253, 0.85)";
 const DEFAULT_CORR2D_GRID_BINS = 12;
 const MIN_CORR2D_GRID_BINS = 4;
 const MAX_CORR2D_GRID_BINS = 20;
+
+function corrBinError(bin: CorrelationBinDto): number | null {
+  const jk = bin.jackknife_sigma_a ?? null;
+  if (jk !== null && bin.sigma_a !== null) return Math.max(jk, bin.sigma_a);
+  return jk ?? bin.sigma_a;
+}
 
 function divergingHeatmapColor(val: number, maxAbs: number, lightBg: boolean): string {
   const t = Math.max(-1, Math.min(1, val / Math.max(1e-6, maxAbs)));
@@ -1066,7 +1073,7 @@ export class DiagnosticsWindow {
       let yMax = 0.25;
       for (const bin of report.bins) {
         if (bin.xi_a !== null) {
-          const sig = bin.sigma_a ?? 0;
+          const sig = corrBinError(bin) ?? 0;
           yMin = Math.min(yMin, bin.xi_a - sig);
           yMax = Math.max(yMax, bin.xi_a + sig);
         }
@@ -1107,9 +1114,10 @@ export class DiagnosticsWindow {
       ctx.lineWidth = 1.25;
       ctx.beginPath();
       for (const bin of report.bins) {
-        if (bin.xi_a === null || bin.sigma_a === null) continue;
-        const [px, yLo] = toCanvas(bin.r_mid_mpc, bin.xi_a - bin.sigma_a);
-        const [, yHi] = toCanvas(bin.r_mid_mpc, bin.xi_a + bin.sigma_a);
+        const sig = corrBinError(bin);
+        if (bin.xi_a === null || sig === null) continue;
+        const [px, yLo] = toCanvas(bin.r_mid_mpc, bin.xi_a - sig);
+        const [, yHi] = toCanvas(bin.r_mid_mpc, bin.xi_a + sig);
         ctx.moveTo(px, yLo);
         ctx.lineTo(px, yHi);
       }
@@ -1423,7 +1431,7 @@ export class DiagnosticsWindow {
       let yMax = 0.25;
       for (const bin of report.bins) {
         if (bin.xi_a !== null) {
-          const sig = bin.sigma_a ?? 0;
+          const sig = corrBinError(bin) ?? 0;
           yMin = Math.min(yMin, bin.xi_a - sig);
           yMax = Math.max(yMax, bin.xi_a + sig);
         }
@@ -1440,9 +1448,10 @@ export class DiagnosticsWindow {
         `<line x1="${xz0.toFixed(1)}" y1="${yz.toFixed(1)}" x2="${xz1.toFixed(1)}" y2="${yz.toFixed(1)}" stroke="${pal.grid}" stroke-opacity="0.55" stroke-dasharray="4 4"/>`,
       );
       for (const bin of report.bins) {
-        if (bin.xi_a !== null && bin.sigma_a !== null) {
-          const [px, yLo] = toPt(bin.r_mid_mpc, bin.xi_a - bin.sigma_a);
-          const [, yHi] = toPt(bin.r_mid_mpc, bin.xi_a + bin.sigma_a);
+        const sig = corrBinError(bin);
+        if (bin.xi_a !== null && sig !== null) {
+          const [px, yLo] = toPt(bin.r_mid_mpc, bin.xi_a - sig);
+          const [, yHi] = toPt(bin.r_mid_mpc, bin.xi_a + sig);
           out.push(
             `<line x1="${px.toFixed(1)}" y1="${yLo.toFixed(1)}" x2="${px.toFixed(1)}" y2="${yHi.toFixed(1)}" stroke="${colA}" stroke-opacity="0.45" stroke-width="1.25"/>`,
           );

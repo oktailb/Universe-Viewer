@@ -470,6 +470,17 @@ fn correlation_xi_distinguishes_clustered_group_from_isotropic_cone() {
         "expected > 3 sigma detection, got {:?}",
         clust_corr.peak_significance
     );
+    // Localized single-wedge clump exhibits much larger Jackknife sample variance than Poisson error.
+    let jk_clump = clust_corr.bins[0].jackknife_sigma_a.unwrap();
+    let pois_clump = clust_corr.bins[0].sigma_a.unwrap();
+    assert!(
+        jk_clump.is_finite() && jk_clump > pois_clump,
+        "expected jackknife_sigma_a ({jk_clump}) > poisson sigma_a ({pois_clump}) for localized clump"
+    );
+    assert!(iso_corr.bins.iter().filter(|b| b.xi_a.is_some()).all(|b| {
+        b.jackknife_sigma_a
+            .is_some_and(|s| s.is_finite() && s >= 0.0)
+    }));
 
     // 3) Curved geometry support (closed S^3 and open H^3) and degenerate / error inputs.
     let mut closed = FlrwModel::new_planck18();
@@ -1440,4 +1451,92 @@ fn correlation_respects_compact_torus_and_poincare_quotient_geodesics() {
         1,
         "I* holonomy ghost image must fold within [0, 100] Mpc in S^3/I*"
     );
+}
+
+#[test]
+fn correlation_radial_pruning_scales_beyond_600_and_matches_unpruned_exact_counts() {
+    use uv_core::diagnostics::compute_correlation_2d;
+
+    let numerics = NumericsConfig::default_preset().unwrap();
+    let flrw = FlrwModel::new_planck18();
+    let large_iso = generate_isotropic_catalog(
+        &flrw,
+        IsotropicConeConfig {
+            count: 1000,
+            z_min: 0.1,
+            z_max: 2.5,
+            center_ra_rad: 0.3,
+            center_dec_rad: -0.2,
+            half_angle_rad: 0.5,
+            seed: 99,
+        },
+    )
+    .unwrap();
+    let refs: Vec<&CatalogObject> = large_iso.iter().collect();
+
+    let rep_1d = compute_correlation_xi(&flrw, None, &refs, 10, None, Some(99), &numerics).unwrap();
+    assert_eq!(rep_1d.total_count, 1000);
+    assert_eq!(rep_1d.sampled_count, 1000);
+    assert_eq!(rep_1d.random_count, 1800);
+    let mean_xi = rep_1d.mean_xi_a.unwrap();
+    assert!(
+        mean_xi.abs() < 0.1,
+        "expected isotropic 1000-obj cone mean xi near 0, got {mean_xi}"
+    );
+
+    let rep_2d =
+        compute_correlation_2d(&flrw, None, &refs, 6, 6, Some(2500.0), Some(99), &numerics)
+            .unwrap();
+    assert_eq!(rep_2d.sampled_count, 1000);
+    assert!(
+        rep_2d
+            .cells
+            .iter()
+            .any(|c| c.dd_count > 0 && c.xi_a.is_some())
+    );
+
+    // Exact parity between radial-shell pruning and brute-force geodesic pair counting in R^3, S^3, H^3.
+    let sub_refs = &refs[..220];
+    let mut closed = FlrwModel::new_planck18();
+    closed.set_parameter("Ok0", -0.35).unwrap();
+    let mut open = FlrwModel::new_planck18();
+    open.set_parameter("Ok0", 0.35).unwrap();
+    let models: [&dyn CosmologyModel; 3] = [&flrw, &closed, &open];
+    let r_max_check = 2200.0_f64;
+    let bins_check = 8usize;
+    for model in models {
+        let rep = compute_correlation_xi(
+            model,
+            None,
+            sub_refs,
+            bins_check,
+            Some(r_max_check),
+            Some(7),
+            &numerics,
+        )
+        .unwrap();
+        let pts: Vec<Vec4> = sub_refs
+            .iter()
+            .map(|o| model.embed_object(o).unwrap())
+            .collect();
+        let mut expected_dd = vec![0usize; bins_check];
+        for i in 0..pts.len() {
+            for j in (i + 1)..pts.len() {
+                let d = model.geodesic_distance(pts[i], pts[j]).unwrap();
+                if d <= r_max_check {
+                    let idx = ((d / r_max_check) * bins_check as f64)
+                        .floor()
+                        .clamp(0.0, (bins_check - 1) as f64) as usize;
+                    expected_dd[idx] += 1;
+                }
+            }
+        }
+        let actual_dd: Vec<usize> = rep.bins.iter().map(|b| b.dd_count).collect();
+        assert_eq!(
+            actual_dd,
+            expected_dd,
+            "pruned DD must match brute-force for {}",
+            model.id()
+        );
+    }
 }

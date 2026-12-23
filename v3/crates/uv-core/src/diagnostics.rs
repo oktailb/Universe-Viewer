@@ -29,10 +29,14 @@ const MIN_CORR_BINS: usize = 2;
 const MAX_CORR_BINS: usize = 80;
 const MIN_CORR2D_BINS: usize = 2;
 const MAX_CORR2D_BINS: usize = 32;
-const MAX_CORR_DATA_SAMPLES: usize = 600;
+const MAX_CORR_DATA_SAMPLES: usize = 1800;
+const MAX_CORR_TOPO_DATA_SAMPLES: usize = 600;
 const MIN_CORR_RANDOM_SAMPLES: usize = 200;
-const MAX_CORR_RANDOM_SAMPLES: usize = 800;
+const MAX_CORR_RANDOM_SAMPLES: usize = 1800;
+const MAX_CORR_TOPO_RANDOM_SAMPLES: usize = 800;
 const CORR_RANDOM_MULTIPLIER: usize = 2;
+const JACKKNIFE_SECTORS: usize = 8;
+const RADIAL_PRUNE_EPS_MPC: f64 = 1e-6;
 const AUTO_RMAX_PROBE_POINTS: usize = 48;
 const AUTO_RMAX_FRACTION: f64 = 0.75;
 const MIN_AUTO_RMAX_MPC: f64 = 10.0;
@@ -1134,6 +1138,8 @@ pub struct CorrelationBin {
     pub xi_b: Option<f64>,
     /// Poisson pair uncertainty estimate $\sigma_\xi \approx (1 + \xi_A) / \sqrt{\max(DD, 1)}$.
     pub sigma_a: Option<f64>,
+    /// Spatial azimuthal-wedge Jackknife uncertainty estimate $\sigma_{\mathrm{JK}}(r)$ across up to 8 sky sectors.
+    pub jackknife_sigma_a: Option<f64>,
 }
 
 /// Pair distance statistics and Landy-Szalay two-point correlation function $\xi(r)$.
@@ -1620,14 +1626,52 @@ fn generate_random_baseline(
     }
 }
 
-fn embed_for_correlation(
+#[derive(Debug, Clone, Copy)]
+struct CorrPoint {
+    pt: Vec4,
+    dc: f64,
+    sector: usize,
+}
+
+fn cone_basis_from_config(cone: &IsotropicConeConfig) -> ProjectionBasis {
+    ProjectionBasis::from_observer(
+        ObserverFrame {
+            ra_rad: cone.center_ra_rad,
+            dec_rad: cone.center_dec_rad,
+            beta_rad: 0.0,
+        },
+        MetricSignature::Flat3D,
+    )
+}
+
+fn sky_sector(basis: &ProjectionBasis, obj: &CatalogObject) -> usize {
+    let (sin_dec, cos_dec) = obj.dec_rad.sin_cos();
+    let (sin_ra, cos_ra) = obj.ra_rad.sin_cos();
+    let ux = cos_dec * cos_ra;
+    let uy = cos_dec * sin_ra;
+    let uz = sin_dec;
+    let proj_q = ux * basis.q.x + uy * basis.q.y + uz * basis.q.z;
+    let proj_r = ux * basis.r.x + uy * basis.r.y + uz * basis.r.z;
+    if proj_q == 0.0 && proj_r == 0.0 {
+        return 0;
+    }
+    let phi = proj_r.atan2(proj_q) + std::f64::consts::PI;
+    let wedge_width = std::f64::consts::TAU / JACKKNIFE_SECTORS as f64;
+    ((phi / wedge_width).floor() as isize).clamp(0, (JACKKNIFE_SECTORS - 1) as isize) as usize
+}
+
+fn prepare_corr_points(
     model: &dyn CosmologyModel,
     objects: &[&CatalogObject],
+    cone_basis: &ProjectionBasis,
+    topology: CompactTopologyConfig,
     numerics: &NumericsConfig,
-) -> Result<Vec<Vec4>, ModelError> {
+) -> Result<Vec<CorrPoint>, ModelError> {
     if objects.is_empty() {
         return Ok(Vec::new());
     }
+    let sig = model.metric_signature();
+    let r0 = model.curvature_radius();
     let z_min = objects
         .iter()
         .map(|o| o.redshift)
@@ -1637,36 +1681,86 @@ fn embed_for_correlation(
         .map(|o| o.redshift)
         .fold(f64::NEG_INFINITY, f64::max);
 
-    let mut embedded = Vec::with_capacity(objects.len());
+    let mut out = Vec::with_capacity(objects.len());
+    let mut push_point = |obj: &CatalogObject, dc: f64| -> Result<(), ModelError> {
+        let embedded = model.embed_with_distance(obj, dc)?;
+        let pt = if matches!(topology, CompactTopologyConfig::None) {
+            embedded
+        } else {
+            topology.fold_point(embedded, sig, r0)?
+        };
+        out.push(CorrPoint {
+            pt,
+            dc,
+            sector: sky_sector(cone_basis, obj),
+        });
+        Ok(())
+    };
+
     if objects.len() > 64
         && let Ok(table) = DistanceTable::build_with_config(model, z_min, z_max, numerics)
     {
         for obj in objects {
             let dc = table.eval(obj.redshift)?;
-            embedded.push(model.embed_with_distance(obj, dc)?);
+            push_point(obj, dc)?;
         }
-        return Ok(embedded);
-    }
-    for obj in objects {
-        match model.comoving_distance_at(obj.redshift) {
-            Ok(Some(dc)) if dc.is_finite() => {
-                embedded.push(model.embed_with_distance(obj, dc)?);
+    } else {
+        for obj in objects {
+            match model.comoving_distance_at(obj.redshift) {
+                Ok(Some(dc)) if dc.is_finite() => push_point(obj, dc)?,
+                Ok(Some(_)) | Err(ModelError::InvalidDomain) => continue,
+                Ok(None) => {
+                    return Err(ModelError::numerical_with(
+                        "error.diagnostics.missing_distance",
+                        vec![("model_id", model.id().to_string())],
+                    ));
+                }
+                Err(err) => return Err(err),
             }
-            Ok(Some(_)) | Err(ModelError::InvalidDomain) => continue,
-            Ok(None) => {
-                return Err(ModelError::numerical_with(
-                    "error.diagnostics.missing_distance",
-                    vec![("model_id", model.id().to_string())],
-                ));
-            }
-            Err(err) => return Err(err),
         }
     }
-    Ok(embedded)
+
+    if matches!(topology, CompactTopologyConfig::None) {
+        out.sort_by(|a, b| a.dc.total_cmp(&b.dc));
+    }
+    Ok(out)
+}
+
+fn can_prune_radially(
+    data_pts: &[CorrPoint],
+    rand_pts: &[CorrPoint],
+    sig: MetricSignature,
+    r0: Option<f64>,
+    topology: CompactTopologyConfig,
+) -> bool {
+    if !matches!(topology, CompactTopologyConfig::None) {
+        return false;
+    }
+    if sig != MetricSignature::Euclidean4D {
+        return true;
+    }
+    let max_dc = data_pts
+        .last()
+        .map_or(0.0, |p| p.dc)
+        .max(rand_pts.last().map_or(0.0, |p| p.dc));
+    r0.is_some_and(|r| max_dc <= std::f64::consts::PI * r)
+}
+
+fn corr_sample_caps(
+    topology_a: CompactTopologyConfig,
+    topology_b: Option<CompactTopologyConfig>,
+) -> (usize, usize) {
+    let uses_compact = !matches!(topology_a, CompactTopologyConfig::None)
+        || topology_b.is_some_and(|t| !matches!(t, CompactTopologyConfig::None));
+    if uses_compact {
+        (MAX_CORR_TOPO_DATA_SAMPLES, MAX_CORR_TOPO_RANDOM_SAMPLES)
+    } else {
+        (MAX_CORR_DATA_SAMPLES, MAX_CORR_RANDOM_SAMPLES)
+    }
 }
 
 fn estimate_auto_r_max(
-    embedded: &[Vec4],
+    embedded: &[CorrPoint],
     signature: MetricSignature,
     curvature_radius: Option<f64>,
     topology: CompactTopologyConfig,
@@ -1676,7 +1770,7 @@ fn estimate_auto_r_max(
     let step = (n / AUTO_RMAX_PROBE_POINTS).max(1);
     let mut probe = Vec::new();
     for i in (0..n).step_by(step) {
-        probe.push(embedded[i]);
+        probe.push(embedded[i].pt);
     }
     let mut max_d = 0.0f64;
     for i in 0..probe.len() {
@@ -1718,20 +1812,6 @@ fn prepare_topology_group(
         matches!(topology, CompactTopologyConfig::PoincareDodecahedron)
             .then(binary_icosahedral_group),
     )
-}
-
-fn fold_points_for_topology(
-    pts: Vec<Vec4>,
-    topology: CompactTopologyConfig,
-    signature: MetricSignature,
-    curvature_radius: Option<f64>,
-) -> Result<Vec<Vec4>, ModelError> {
-    if matches!(topology, CompactTopologyConfig::None) {
-        return Ok(pts);
-    }
-    pts.into_iter()
-        .map(|p| topology.fold_point(p, signature, curvature_radius))
-        .collect()
 }
 
 fn separation_to_chord_sq(
@@ -1799,15 +1879,18 @@ struct SlotPairCounts {
     rr: Vec<usize>,
     xi: Vec<Option<f64>>,
     sigma: Vec<Option<f64>>,
+    jackknife_sigma: Vec<Option<f64>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn count_slot_correlation(
     model: &dyn CosmologyModel,
     sampled: &[&CatalogObject],
     randoms: &[CatalogObject],
     r_edges: &[f64],
+    cone_basis: &ProjectionBasis,
     numerics: &NumericsConfig,
-    pre_embedded_data: Option<Vec<Vec4>>,
+    pre_embedded_data: Option<Vec<CorrPoint>>,
     topology: CompactTopologyConfig,
 ) -> Result<SlotPairCounts, ModelError> {
     let bins = r_edges.len() - 1;
@@ -1815,18 +1898,40 @@ fn count_slot_correlation(
     let r0 = model.curvature_radius();
     let poincare_group = prepare_topology_group(topology, sig)?;
 
-    let raw_data_pts = match pre_embedded_data {
+    let data_pts = match pre_embedded_data {
         Some(v) => v,
-        None => embed_for_correlation(model, sampled, numerics)?,
+        None => prepare_corr_points(model, sampled, cone_basis, topology, numerics)?,
     };
     let rand_refs: Vec<&CatalogObject> = randoms.iter().collect();
-    let raw_rand_pts = embed_for_correlation(model, &rand_refs, numerics)?;
-    let data_pts = fold_points_for_topology(raw_data_pts, topology, sig, r0)?;
-    let rand_pts = fold_points_for_topology(raw_rand_pts, topology, sig, r0)?;
+    let rand_pts = prepare_corr_points(model, &rand_refs, cone_basis, topology, numerics)?;
+
+    let mut sector_d_counts = [0usize; JACKKNIFE_SECTORS];
+    for p in &data_pts {
+        sector_d_counts[p.sector] += 1;
+    }
+    let mut sector_r_counts = [0usize; JACKKNIFE_SECTORS];
+    for p in &rand_pts {
+        sector_r_counts[p.sector] += 1;
+    }
 
     let mut dd = vec![0usize; bins];
     let mut dr = vec![0usize; bins];
     let mut rr = vec![0usize; bins];
+    let mut dd_drop = vec![0usize; JACKKNIFE_SECTORS * bins];
+    let mut dr_drop = vec![0usize; JACKKNIFE_SECTORS * bins];
+    let mut rr_drop = vec![0usize; JACKKNIFE_SECTORS * bins];
+
+    let record_pair =
+        |counts: &mut [usize], drop: &mut [usize], s1: usize, s2: usize, bin: usize| {
+            counts[bin] += 1;
+            drop[s1 * bins + bin] += 1;
+            if s2 != s1 {
+                drop[s2 * bins + bin] += 1;
+            }
+        };
+
+    let max_dist_guard = r_edges[bins] + RADIAL_PRUNE_EPS_MPC;
+    let prune_radial = can_prune_radially(&data_pts, &rand_pts, sig, r0, topology);
 
     if matches!(topology, CompactTopologyConfig::None) {
         let inner_edges: Vec<f64> = r_edges[1..bins]
@@ -1846,23 +1951,37 @@ fn count_slot_correlation(
         for i in 0..data_pts.len() {
             let pi = data_pts[i];
             for &pj in &data_pts[(i + 1)..] {
-                if let Some(idx) = bin_pair(pi, pj) {
-                    dd[idx] += 1;
+                if prune_radial && pj.dc - pi.dc > max_dist_guard {
+                    break;
+                }
+                if let Some(idx) = bin_pair(pi.pt, pj.pt) {
+                    record_pair(&mut dd, &mut dd_drop, pi.sector, pj.sector, idx);
                 }
             }
         }
         for &pi in &data_pts {
-            for &rj in &rand_pts {
-                if let Some(idx) = bin_pair(pi, rj) {
-                    dr[idx] += 1;
+            let start = if prune_radial {
+                rand_pts.partition_point(|r| r.dc < pi.dc - max_dist_guard)
+            } else {
+                0
+            };
+            for &rj in &rand_pts[start..] {
+                if prune_radial && rj.dc - pi.dc > max_dist_guard {
+                    break;
+                }
+                if let Some(idx) = bin_pair(pi.pt, rj.pt) {
+                    record_pair(&mut dr, &mut dr_drop, pi.sector, rj.sector, idx);
                 }
             }
         }
         for i in 0..rand_pts.len() {
             let ri = rand_pts[i];
             for &rj in &rand_pts[(i + 1)..] {
-                if let Some(idx) = bin_pair(ri, rj) {
-                    rr[idx] += 1;
+                if prune_radial && rj.dc - ri.dc > max_dist_guard {
+                    break;
+                }
+                if let Some(idx) = bin_pair(ri.pt, rj.pt) {
+                    record_pair(&mut rr, &mut rr_drop, ri.sector, rj.sector, idx);
                 }
             }
         }
@@ -1881,23 +2000,23 @@ fn count_slot_correlation(
         for i in 0..data_pts.len() {
             let pi = data_pts[i];
             for &pj in &data_pts[(i + 1)..] {
-                if let Some(idx) = bin_pair_topo(pi, pj)? {
-                    dd[idx] += 1;
+                if let Some(idx) = bin_pair_topo(pi.pt, pj.pt)? {
+                    record_pair(&mut dd, &mut dd_drop, pi.sector, pj.sector, idx);
                 }
             }
         }
         for &pi in &data_pts {
             for &rj in &rand_pts {
-                if let Some(idx) = bin_pair_topo(pi, rj)? {
-                    dr[idx] += 1;
+                if let Some(idx) = bin_pair_topo(pi.pt, rj.pt)? {
+                    record_pair(&mut dr, &mut dr_drop, pi.sector, rj.sector, idx);
                 }
             }
         }
         for i in 0..rand_pts.len() {
             let ri = rand_pts[i];
             for &rj in &rand_pts[(i + 1)..] {
-                if let Some(idx) = bin_pair_topo(ri, rj)? {
-                    rr[idx] += 1;
+                if let Some(idx) = bin_pair_topo(ri.pt, rj.pt)? {
+                    record_pair(&mut rr, &mut rr_drop, ri.sector, rj.sector, idx);
                 }
             }
         }
@@ -1911,15 +2030,54 @@ fn count_slot_correlation(
 
     let mut xi = Vec::with_capacity(bins);
     let mut sigma = Vec::with_capacity(bins);
+    let mut jackknife_sigma = Vec::with_capacity(bins);
+    let mut jk_vals = Vec::with_capacity(JACKKNIFE_SECTORS);
+
     for b in 0..bins {
         let Some(val) = landy_szalay_xi(dd[b], dr[b], rr[b], norm_dd, norm_dr, norm_rr) else {
             xi.push(None);
             sigma.push(None);
+            jackknife_sigma.push(None);
             continue;
         };
         let sig_est = (1.0 + val.max(-0.99)) / (dd[b].max(1) as f64).sqrt();
         xi.push(Some(val));
         sigma.push(Some(sig_est));
+
+        jk_vals.clear();
+        for s in 0..JACKKNIFE_SECTORS {
+            if sector_d_counts[s] == 0 && sector_r_counts[s] == 0 {
+                continue;
+            }
+            let nd_s = (data_pts.len() - sector_d_counts[s]) as f64;
+            let nr_s = (rand_pts.len() - sector_r_counts[s]) as f64;
+            let norm_dd_s = 0.5 * nd_s * (nd_s - 1.0);
+            let norm_dr_s = nd_s * nr_s;
+            let norm_rr_s = 0.5 * nr_s * (nr_s - 1.0);
+            if let Some(jk_xi) = landy_szalay_xi(
+                dd[b] - dd_drop[s * bins + b],
+                dr[b] - dr_drop[s * bins + b],
+                rr[b] - rr_drop[s * bins + b],
+                norm_dd_s,
+                norm_dr_s,
+                norm_rr_s,
+            ) {
+                jk_vals.push(jk_xi);
+            }
+        }
+        let jk_sig = if jk_vals.len() >= 2 {
+            let k = jk_vals.len() as f64;
+            let mean_jk = jk_vals.iter().sum::<f64>() / k;
+            let var = ((k - 1.0) / k)
+                * jk_vals
+                    .iter()
+                    .map(|v| (v - mean_jk) * (v - mean_jk))
+                    .sum::<f64>();
+            Some(var.sqrt())
+        } else {
+            None
+        };
+        jackknife_sigma.push(jk_sig);
     }
 
     Ok(SlotPairCounts {
@@ -1928,6 +2086,7 @@ fn count_slot_correlation(
         rr,
         xi,
         sigma,
+        jackknife_sigma,
     })
 }
 
@@ -1935,7 +2094,8 @@ fn count_slot_correlation(
 /// catalog objects (full catalog or active selection) compared to an isotropic random catalog.
 ///
 /// - When `r_max_mpc` is `None`, automatically chooses an informative scale from the sample diameter.
-/// - Samples above `MAX_CORR_DATA_SAMPLES` are uniformly strided to bound runtime in WASM.
+/// - Samples above the configured correlation cap (`1800` in standard geometry, `600` in compact
+///   topologies) are uniformly strided to bound runtime in WASM.
 pub fn compute_correlation_xi(
     model_a: &dyn CosmologyModel,
     model_b: Option<&dyn CosmologyModel>,
@@ -2000,12 +2160,14 @@ pub fn compute_correlation_xi_with_topology(
         });
     }
 
-    let sampled = sample_uniform_strided(&valid, MAX_CORR_DATA_SAMPLES);
-    let random_count = (sampled.len() * CORR_RANDOM_MULTIPLIER)
-        .clamp(MIN_CORR_RANDOM_SAMPLES, MAX_CORR_RANDOM_SAMPLES);
+    let (max_data, max_rand) = corr_sample_caps(topology_a, model_b.map(|_| topology_b));
+    let sampled = sample_uniform_strided(&valid, max_data);
+    let random_count =
+        (sampled.len() * CORR_RANDOM_MULTIPLIER).clamp(MIN_CORR_RANDOM_SAMPLES, max_rand);
     let cone = bounding_cone_config(&sampled, random_count, seed.unwrap_or(DEFAULT_RANDOM_SEED));
+    let cone_basis = cone_basis_from_config(&cone);
 
-    let embedded_a = embed_for_correlation(model_a, &sampled, numerics)?;
+    let embedded_a = prepare_corr_points(model_a, &sampled, &cone_basis, topology_a, numerics)?;
     let r_max = match r_max_mpc {
         Some(v) => v,
         None => estimate_auto_r_max(
@@ -2033,6 +2195,7 @@ pub fn compute_correlation_xi_with_topology(
         &sampled,
         &randoms_a,
         &r_edges,
+        &cone_basis,
         numerics,
         Some(embedded_a),
         topology_a,
@@ -2042,7 +2205,14 @@ pub fn compute_correlation_xi_with_topology(
         Some(mb) => {
             let randoms_b = generate_random_baseline(mb, &sampled, cone, numerics)?;
             Some(count_slot_correlation(
-                mb, &sampled, &randoms_b, &r_edges, numerics, None, topology_b,
+                mb,
+                &sampled,
+                &randoms_b,
+                &r_edges,
+                &cone_basis,
+                numerics,
+                None,
+                topology_b,
             )?)
         }
         None => None,
@@ -2074,6 +2244,7 @@ pub fn compute_correlation_xi_with_topology(
             xi_a,
             xi_b: counts_b.as_ref().and_then(|cb| cb.xi[b]),
             sigma_a,
+            jackknife_sigma_a: counts_a.jackknife_sigma[b],
         });
     }
 
@@ -2218,8 +2389,9 @@ fn count_slot_correlation_2d(
     bins_para: usize,
     r_perp_max: f64,
     r_para_max: f64,
+    cone_basis: &ProjectionBasis,
     numerics: &NumericsConfig,
-    pre_embedded_data: Option<Vec<Vec4>>,
+    pre_embedded_data: Option<Vec<CorrPoint>>,
     topology: CompactTopologyConfig,
 ) -> Result<SlotPairCounts2D, ModelError> {
     let total_cells = bins_perp * bins_para;
@@ -2227,14 +2399,12 @@ fn count_slot_correlation_2d(
     let r0 = model.curvature_radius();
     let poincare_group = prepare_topology_group(topology, sig)?;
 
-    let raw_data_pts = match pre_embedded_data {
+    let data_pts = match pre_embedded_data {
         Some(v) => v,
-        None => embed_for_correlation(model, sampled, numerics)?,
+        None => prepare_corr_points(model, sampled, cone_basis, topology, numerics)?,
     };
     let rand_refs: Vec<&CatalogObject> = randoms.iter().collect();
-    let raw_rand_pts = embed_for_correlation(model, &rand_refs, numerics)?;
-    let data_pts = fold_points_for_topology(raw_data_pts, topology, sig, r0)?;
-    let rand_pts = fold_points_for_topology(raw_rand_pts, topology, sig, r0)?;
+    let rand_pts = prepare_corr_points(model, &rand_refs, cone_basis, topology, numerics)?;
 
     let pair_sig = match topology {
         CompactTopologyConfig::FlatTorus3 { .. } => MetricSignature::Flat3D,
@@ -2266,11 +2436,17 @@ fn count_slot_correlation_2d(
         Ok(Some(pi_idx * bins_perp + rp_idx))
     };
 
+    let max_dist_guard = r_perp_max.hypot(r_para_max) + RADIAL_PRUNE_EPS_MPC;
+    let prune_radial = can_prune_radially(&data_pts, &rand_pts, sig, r0, topology);
+
     let mut dd = vec![0usize; total_cells];
     for i in 0..data_pts.len() {
         let pi = data_pts[i];
         for &pj in &data_pts[(i + 1)..] {
-            if let Some(idx) = bin_pair(pi, pj)? {
+            if prune_radial && pj.dc - pi.dc > max_dist_guard {
+                break;
+            }
+            if let Some(idx) = bin_pair(pi.pt, pj.pt)? {
                 dd[idx] += 1;
             }
         }
@@ -2278,8 +2454,16 @@ fn count_slot_correlation_2d(
 
     let mut dr = vec![0usize; total_cells];
     for &pi in &data_pts {
-        for &rj in &rand_pts {
-            if let Some(idx) = bin_pair(pi, rj)? {
+        let start = if prune_radial {
+            rand_pts.partition_point(|r| r.dc < pi.dc - max_dist_guard)
+        } else {
+            0
+        };
+        for &rj in &rand_pts[start..] {
+            if prune_radial && rj.dc - pi.dc > max_dist_guard {
+                break;
+            }
+            if let Some(idx) = bin_pair(pi.pt, rj.pt)? {
                 dr[idx] += 1;
             }
         }
@@ -2289,7 +2473,10 @@ fn count_slot_correlation_2d(
     for i in 0..rand_pts.len() {
         let ri = rand_pts[i];
         for &rj in &rand_pts[(i + 1)..] {
-            if let Some(idx) = bin_pair(ri, rj)? {
+            if prune_radial && rj.dc - ri.dc > max_dist_guard {
+                break;
+            }
+            if let Some(idx) = bin_pair(ri.pt, rj.pt)? {
                 rr[idx] += 1;
             }
         }
@@ -2380,12 +2567,14 @@ pub fn compute_correlation_2d_with_topology(
         });
     }
 
-    let sampled = sample_uniform_strided(&valid, MAX_CORR_DATA_SAMPLES);
-    let random_count = (sampled.len() * CORR_RANDOM_MULTIPLIER)
-        .clamp(MIN_CORR_RANDOM_SAMPLES, MAX_CORR_RANDOM_SAMPLES);
+    let (max_data, max_rand) = corr_sample_caps(topology_a, model_b.map(|_| topology_b));
+    let sampled = sample_uniform_strided(&valid, max_data);
+    let random_count =
+        (sampled.len() * CORR_RANDOM_MULTIPLIER).clamp(MIN_CORR_RANDOM_SAMPLES, max_rand);
     let cone = bounding_cone_config(&sampled, random_count, seed.unwrap_or(DEFAULT_RANDOM_SEED));
+    let cone_basis = cone_basis_from_config(&cone);
 
-    let embedded_a = embed_for_correlation(model_a, &sampled, numerics)?;
+    let embedded_a = prepare_corr_points(model_a, &sampled, &cone_basis, topology_a, numerics)?;
     let r_max = match r_max_mpc {
         Some(v) => v,
         None => estimate_auto_r_max(
@@ -2406,6 +2595,7 @@ pub fn compute_correlation_2d_with_topology(
         bins_para,
         r_max,
         r_max,
+        &cone_basis,
         numerics,
         Some(embedded_a),
         topology_a,
@@ -2415,7 +2605,16 @@ pub fn compute_correlation_2d_with_topology(
         Some(mb) => {
             let randoms_b = generate_random_baseline(mb, &sampled, cone, numerics)?;
             Some(count_slot_correlation_2d(
-                mb, &sampled, &randoms_b, bins_perp, bins_para, r_max, r_max, numerics, None,
+                mb,
+                &sampled,
+                &randoms_b,
+                bins_perp,
+                bins_para,
+                r_max,
+                r_max,
+                &cone_basis,
+                numerics,
+                None,
                 topology_b,
             )?)
         }

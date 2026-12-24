@@ -17,8 +17,16 @@ La base scientifique, WASM, WebGL2 et de streaming out-of-core de **Universe Vie
 
 ---
 
-## 2. Horizons V4 — Passage à l'échelle milliard d'objets & écosystème Python
+## 2. Optimisations V4 livrées — Flux colonnaires, GPU instancié & Python
 
-- **Flux binaires colonnaires (Apache Arrow IPC / GeoParquet HEALPix)** : lecture directe par plages HTTP *Byte-Range* sur catalogues statiques pré-tuilés sans surcoût CSV/SQL.
-- **Passerelle Python (`PyO3` / `maturin`)** : exposer `uv-core` directement aux notebooks Jupyter / Astropy tout en gardant la parité mathématique exacte avec l'interface web.
-- **Rendu haute densité WebGPU / WebGL2 instancié** : calcul de niveau de détail (*Point-Cloud LOD*) côté GPU et rendu progressif à plusieurs dizaines de millions de sommets.
+- **Flux binaires colonnaires & *Byte-Range* (`v3/crates/uv-core/src/columnar.rs`, `v3/web/src/onlineCatalogs.ts`)** : encodeur/décodeur Rust pur **`UVC1`** (en-tête 32 octets compatible `Range: bytes=0-31`) et **Apache Arrow IPC (`ARROW1`)** sans dépendance externe, auto-détection magique côté WASM et ingestion de tuiles pré-découpées sans parsing CSV/SQL.
+- **Cache VBO multi-tuiles, *frustum culling* & LOD GPU WebGL2 (`v3/crates/uv-wasm`, `v3/web/src/renderer/index.ts`, `main.ts`)** : descripteurs de révision par tuile, payloads transférables zéro-copie via Web Worker, éviction/mise à jour différentielle des VBO par tuile, tests de sphère englobante sur les 6 plans du frustum et sous-échantillonnage dynamique par pas (*stride* matériel instancié `gl.drawArraysInstanced`).
+- **Passerelle FFI & écosystème Python (`v3/crates/uv-ffi`, `v3/crates/uv-py`, `v3/python/universe_viewer`)** : bibliothèque partagée C-ABI `uv-ffi`, extension native `PyO3` / `maturin` (`uv-py`), et package `universe_viewer` exposant modèles cosmologiques, lots $D_C(z)$, HEALPix RING et conversion binaire `UVC1` ↔ Arrow IPC avec parité numérique exacte.
+
+---
+
+## 3. Horizons V4+
+
+- **Lecture GeoParquet / Parquet Zstd par *Byte-Range*** : support direct des archives tabulaires *cloud-native* à grande échelle.
+- **Pipeline WebGPU compute shaders** : filtrage d'époque, coloration et *LOD culling* entièrement exécutés sur GPU.
+- **Distribution PyPI / wheels `maturin` précompilées** pour installation directe `pip install universe-viewer-core`.

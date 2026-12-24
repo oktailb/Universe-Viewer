@@ -40,8 +40,16 @@ Tout le chantier **Streaming tuilé & LOD caméra (HEALPix × Δz, LRU à hysté
 
 ---
 
-## Pistes futures (V4)
+## 6. Optimisations V4 — Flux colonnaires, GPU instancié & Python — Terminé
 
-- [ ] **Connecteur binaire Apache Arrow / GeoParquet** pour streaming colonnaire ultra-rapide sur archives $10^8$–$10^9$ objets.
-- [ ] **Bindings Python (`PyO3`)** autour de `uv-core` pour scripts d'analyse notebook et reproductibilité directe depuis Python/Astropy.
-- [ ] **Instancing WebGL2 / WebGPU & LOD GPU** pour porter le plafond d'affichage interactif au-delà de $10^7$ points simultanés.
+- [x] **Codecs binaires colonnaires & Byte-Range HTTP** (`UVC1` SoA en-tête 32 o + Apache Arrow IPC `ARROW1` en Rust pur dans [`uv_core::columnar`](v3/crates/uv-core/src/columnar.rs), auto-détection magique `uv-wasm`, connecteur `Range: bytes=...` dans `onlineCatalogs.ts` / `tileScheduler.ts`).
+- [x] **Cache VBO GPU multi-tuiles, *frustum culling* & LOD WebGL2 instancié** (`TileGpuPayloadHandle` zéro-copie dans `uv-wasm`, transfert delta par tuile dans `main.ts` / `wasmClient.ts`, `extractFrustumPlanes` + `sphereIntersectsFrustum` + `computeTileLodStride` + `gl.drawArraysInstanced` dans [`renderer/index.ts`](v3/web/src/renderer/index.ts)).
+- [x] **Bindings Python & passerelle FFI C-ABI** ([`uv-ffi`](v3/crates/uv-ffi/src/lib.rs), crate [`uv-py`](v3/crates/uv-py/src/lib.rs) PyO3/`maturin`, package Python [`universe_viewer`](v3/python/universe_viewer/__init__.py) avec fallback `ctypes` zéro-dépendance + suite [`unittest`](v3/python/tests/test_python_bindings.py)).
+
+---
+
+## Pistes futures (V4+)
+
+- [ ] **Connecteur GeoParquet natif** (compression Snappy/Zstd + lecture des groupes de lignes *Row Groups* par plages HTTP).
+- [ ] **Backend WebGPU compute & tri hiérarchique GPU** (*prefix-sum* / *screen-space splatting* sur GPU).
+- [ ] **Publication automatisée PyPI** de wheels précompilées `maturin` multi-plateformes (`uv-py`).

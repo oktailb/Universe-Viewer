@@ -3,6 +3,10 @@ resolver = "2"
 members = [
     "crates/uv-core",
     "crates/uv-wasm",
+    "crates/uv-ffi",
+]
+exclude = [
+    "crates/uv-py",
 ]
 
 [workspace.package]

@@ -1,0 +1,15 @@
+[package]
+name = "uv-ffi"
+description = "C-ABI shared library bridge exposing uv-core to Python (ctypes/cffi) and native FFI consumers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+uv-core = { path = "../uv-core" }
+serde.workspace = true
+serde_json.workspace = true

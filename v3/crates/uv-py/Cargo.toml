@@ -1,0 +1,15 @@
+[package]
+name = "uv-py"
+description = "PyO3 native Python extension module exposing uv-core cosmography, HEALPix tiling, and binary columnar codecs"
+version = "1.1.2"
+edition = "2024"
+license = "MIT"
+
+[lib]
+name = "_uv_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module"] }
+uv-core = { path = "../uv-core" }
+serde_json = "1"

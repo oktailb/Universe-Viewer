@@ -1,0 +1,10 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "universe-viewer"
+version = "1.1.2"
+description = "Python interface to Universe Viewer V3 cosmography, HEALPix tiling, and binary columnar codecs"
+requires-python = ">=3.9"
+dependencies = []

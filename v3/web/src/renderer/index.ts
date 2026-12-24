@@ -250,6 +250,14 @@ export type FrameDragCallback = (
   rawDyDeg: number,
 ) => void;
 
+export interface CameraFrustumSnapshot {
+  target: [number, number, number];
+  eye: [number, number, number];
+  distance: number;
+  fovYRad: number;
+  aspect: number;
+}
+
 export interface CosmographyRenderer {
   attach(canvas: HTMLCanvasElement): void;
   setPositionsA(positions: Float32Array): void;
@@ -279,6 +287,8 @@ export interface CosmographyRenderer {
   setEarthMarkerVisible?(visible: boolean): void;
   setEarthPositions?(a: readonly [number, number, number], b: readonly [number, number, number]): void;
   focusTarget?(target: readonly [number, number, number] | null): void;
+  getCameraFrustumState?(): CameraFrustumSnapshot;
+  setOnCameraChange?(cb: (() => void) | null): void;
   setObserverFrame(raRad: number, decRad: number, betaRad: number): void;
   setOnFrameDrag?(cb: FrameDragCallback | null): void;
   setViewMode(mode: ViewMode): void;
@@ -632,6 +642,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private targetY = 0;
   private targetZ = 0;
   private onFrameDrag: FrameDragCallback | null = null;
+  private onCameraChange: (() => void) | null = null;
   private distance = DEFAULT_CAMERA_DISTANCE_MPC;
   private dragging = false;
   private panDragging = false;
@@ -695,6 +706,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.targetY = clampTarget(ny);
       this.targetZ = clampTarget(nz);
       this.render();
+      this.onCameraChange?.();
       return;
     }
     const dYawRad = -dx * ORBIT_SENSITIVITY_RAD_PER_PX;
@@ -707,6 +719,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       } else {
         this.onFrameDrag(rawDxDeg, rawDyDeg, 0, rawDxDeg, rawDyDeg);
       }
+      this.onCameraChange?.();
       return;
     }
     if (e.shiftKey) {
@@ -716,6 +729,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.pitch = Math.max(-MAX_PITCH_RAD, Math.min(MAX_PITCH_RAD, this.pitch + dPitchRad));
     }
     this.render();
+    this.onCameraChange?.();
   };
 
   private readonly onPointerUp = (e: PointerEvent): void => {
@@ -747,6 +761,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       Math.min(MAX_CAMERA_DISTANCE_MPC, this.distance * factor),
     );
     this.render();
+    this.onCameraChange?.();
   };
 
   private readonly onContextMenu = (e: MouseEvent): void => {
@@ -766,6 +781,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.targetZ = 0;
     this.distance = DEFAULT_CAMERA_DISTANCE_MPC;
     this.render();
+    this.onCameraChange?.();
   }
 
   focusTarget(target: readonly [number, number, number] | null): void {
@@ -779,6 +795,24 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.targetY = clampTarget(target[1]);
     this.targetZ = clampTarget(target[2]);
     this.render();
+    this.onCameraChange?.();
+  }
+
+  setOnCameraChange(cb: (() => void) | null): void {
+    this.onCameraChange = cb;
+  }
+
+  getCameraFrustumState(): CameraFrustumSnapshot {
+    const { ex, ey, ez } = computeCameraBasis(this.yaw, this.pitch, this.roll, this.distance);
+    const w = this.canvas?.width ?? 1280;
+    const h = Math.max(1, this.canvas?.height ?? 720);
+    return {
+      target: [this.targetX, this.targetY, this.targetZ],
+      eye: [this.targetX + ex, this.targetY + ey, this.targetZ + ez],
+      distance: this.distance,
+      fovYRad: FOV_Y_RAD,
+      aspect: w / h,
+    };
   }
 
   getCameraViewState(): { distance: number; target: [number, number, number] } {

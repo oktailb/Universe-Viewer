@@ -16,6 +16,7 @@ import {
   type OnlineSyncState,
   type SliceStrategy,
 } from "../onlineCatalogs.js";
+import type { TileSchedulerStatus } from "../tileScheduler.js";
 import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
 
 export interface OnlineCatalogCallbacks {
@@ -23,10 +24,13 @@ export interface OnlineCatalogCallbacks {
   onLoadCsvSlice: (csv: string, isFirstSlice: boolean, dedup?: boolean) => number | Promise<number>;
   onPersistCache?: (syncState: OnlineSyncState) => Promise<void>;
   onResetSyncAndCache?: () => Promise<void> | void;
+  onStartCameraStream?: (params: OnlineQueryParams) => void;
+  onStopCameraStream?: () => void;
 }
 
 export interface OnlineCatalogController {
   setSyncState: (state: OnlineSyncState | null) => void;
+  setTileStreamStatus?: (status: TileSchedulerStatus | null) => void;
   refreshLocale: () => void;
 }
 
@@ -181,6 +185,18 @@ export function mountOnlineCatalogWindow(
   sliceModeSelect.value = DEFAULT_ONLINE_QUERY_PARAMS.sliceMode;
   modeWrap.append(modeCap, sliceModeSelect);
   settingsGrid.append(modeWrap);
+
+  const hipsWrap = document.createElement("label");
+  hipsWrap.className = "online-field";
+  const hipsCap = document.createElement("span");
+  bindText(hipsCap, "ui.online.hips_base_url");
+  const hipsInput = document.createElement("input");
+  hipsInput.type = "url";
+  hipsInput.placeholder = "https://.../hips-tiles";
+  hipsInput.dataset.testid = "online-hips-input";
+  hipsWrap.append(hipsCap, hipsInput);
+  settingsGrid.append(hipsWrap);
+
   settingsDetails.append(settingsSummary, settingsGrid);
 
   const mergeRow = document.createElement("label");
@@ -199,6 +215,12 @@ export function mountOnlineCatalogWindow(
   fetchBtn.className = "header-btn";
   fetchBtn.dataset.testid = "online-fetch-btn";
   bindText(fetchBtn, "ui.online.fetch");
+
+  const streamBtn = document.createElement("button");
+  streamBtn.type = "button";
+  streamBtn.className = "header-btn";
+  streamBtn.dataset.testid = "online-stream-btn";
+  streamBtn.textContent = t("ui.online.stream_start");
 
   const resumeBtn = document.createElement("button");
   resumeBtn.type = "button";
@@ -219,7 +241,7 @@ export function mountOnlineCatalogWindow(
   resetBtn.dataset.testid = "online-reset-btn";
   bindText(resetBtn, "ui.online.reset_sync");
 
-  actionsRow.append(fetchBtn, cancelBtn, resetBtn);
+  actionsRow.append(fetchBtn, streamBtn, cancelBtn, resetBtn);
 
   const progressEl = document.createElement("progress");
   progressEl.className = "online-progress";
@@ -228,12 +250,69 @@ export function mountOnlineCatalogWindow(
   progressEl.hidden = true;
   progressEl.dataset.testid = "online-progress";
 
+  const tileStatsEl = document.createElement("p");
+  tileStatsEl.className = "drop-hint";
+  tileStatsEl.dataset.testid = "online-tile-stats";
+  tileStatsEl.hidden = true;
+
   const status = document.createElement("p");
   status.className = "online-status";
   status.dataset.testid = "online-status";
 
   let pendingSync: OnlineSyncState | null = null;
   let activeAbort: AbortController | null = null;
+  let streamingActive = false;
+  let lastStreamStatus: TileSchedulerStatus | null = null;
+
+  const readFormParams = (): OnlineQueryParams => ({
+    source: sourceSelect.value as OnlineSourceId,
+    raDeg: Number(raInput.value),
+    decDeg: Number(decInput.value),
+    radiusDeg: Number(radiusInput.value),
+    zMin: Number(zMinInput.value),
+    zMax: Number(zMaxInput.value),
+    limit: Number(limitInput.value),
+    sliceSize: Number(sliceSizeInput.value),
+    delayMs: Number(delayInput.value),
+    timeoutSec: Number(timeoutInput.value),
+    sliceMode: sliceModeSelect.value as SliceStrategy,
+    hipsBaseUrl: hipsInput.value.trim(),
+  });
+
+  const applyTileStreamStatus = (tileStatus: TileSchedulerStatus | null): void => {
+    lastStreamStatus = tileStatus;
+    streamingActive = Boolean(tileStatus?.running);
+    streamBtn.textContent = streamingActive
+      ? t("ui.online.stream_stop")
+      : t("ui.online.stream_start");
+    if (!tileStatus || (!tileStatus.running && !tileStatus.stats.tiled_mode)) {
+      tileStatsEl.hidden = true;
+      return;
+    }
+    const mb = (tileStatus.stats.estimated_bytes / (1024 * 1024)).toFixed(1);
+    tileStatsEl.hidden = false;
+    tileStatsEl.textContent = t("ui.online.tile_stats", {
+      tiles: tileStatus.stats.tile_count,
+      objects: tileStatus.stats.resident_objects,
+      mb,
+      hits: tileStatus.cacheHits,
+      evictions: tileStatus.stats.evictions_total,
+    });
+    if (tileStatus.running) {
+      status.dataset.state = "loading";
+      status.textContent = t("ui.online.stream_running", {
+        order: tileStatus.activeOrder,
+        inflight: tileStatus.inflight,
+        queued: tileStatus.queued,
+      });
+    } else if (tileStatus.stats.tiled_mode && !activeAbort) {
+      status.dataset.state = "ready";
+      status.textContent = t("ui.online.stream_stopped", {
+        objects: tileStatus.stats.resident_objects,
+      });
+    }
+  };
+  i18nUpdaters.push(() => applyTileStreamStatus(lastStreamStatus));
 
   const applySyncState = (state: OnlineSyncState | null): void => {
     pendingSync = state;
@@ -278,14 +357,25 @@ export function mountOnlineCatalogWindow(
 
   resetBtn.addEventListener("click", () => {
     activeAbort?.abort();
+    callbacks.onStopCameraStream?.();
     pendingSync = null;
     resumeBtn.hidden = true;
     progressEl.value = 0;
     progressEl.hidden = true;
+    tileStatsEl.hidden = true;
     void Promise.resolve(callbacks.onResetSyncAndCache?.()).finally(() => {
       status.dataset.state = "ready";
       status.textContent = t("ui.online.reset_done");
     });
+  });
+
+  streamBtn.addEventListener("click", () => {
+    if (streamingActive) {
+      callbacks.onStopCameraStream?.();
+      return;
+    }
+    activeAbort?.abort();
+    callbacks.onStartCameraStream?.(readFormParams());
   });
 
   const startChunkedRun = (resumeFrom: OnlineSyncState | null): void => {
@@ -303,6 +393,7 @@ export function mountOnlineCatalogWindow(
           delayMs: Number(delayInput.value),
           timeoutSec: Number(timeoutInput.value),
           sliceMode: sliceModeSelect.value as SliceStrategy,
+          hipsBaseUrl: hipsInput.value.trim(),
         };
 
     const existingCount = callbacks.getLoadedCount();
@@ -443,12 +534,14 @@ export function mountOnlineCatalogWindow(
     actionsRow,
     resumeBtn,
     progressEl,
+    tileStatsEl,
     status,
   );
   container.append(titleBar, body);
 
   return {
     setSyncState: applySyncState,
+    setTileStreamStatus: applyTileStreamStatus,
     refreshLocale: () => {
       for (const fn of i18nUpdaters) {
         fn();

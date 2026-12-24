@@ -11,11 +11,14 @@ import { formatErrorMessage, inferCatalogFormat } from "../../src/main.js";
 import {
   buildOnlineQueryPlan,
   buildOnlineQuerySpec,
+  buildTileQuerySpec,
+  computeOnlineFiltersHash,
   DEFAULT_ONLINE_QUERY_PARAMS,
   extractSyncStateFromText,
   fetchOnlineCatalogChunked,
   serializeSyncHeader,
 } from "../../src/onlineCatalogs.js";
+import { CameraTileScheduler, tileKeyCanonicalId } from "../../src/tileScheduler.js";
 import { compressCatalogCsv, compressCatalogCsvStream } from "../../src/catalogStorage.js";
 import { getSourceFreshnessPolicy, PersistentTileCache } from "../../src/tileCache.js";
 import {
@@ -736,6 +739,118 @@ describe("Frontend contracts", () => {
       expect(check2?.changed).toBe(true);
       expect(check2?.invalidatedTiles).toBeGreaterThanOrEqual(1);
       expect(await cache.getFreshTile("sdss_galaxy:f1:o1_p0:z0:l0", "sdss_galaxy", later)).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("plans, fetches, caches, and aborts camera tiles cleanly via CameraTileScheduler", async () => {
+    const hashA = computeOnlineFiltersHash({ ...DEFAULT_ONLINE_QUERY_PARAMS, zMax: 2.0 });
+    const hashB = computeOnlineFiltersHash({ ...DEFAULT_ONLINE_QUERY_PARAMS, zMax: 4.0 });
+    expect(hashA).not.toBe(hashB);
+
+    const tileSpec = buildTileQuerySpec(DEFAULT_ONLINE_QUERY_PARAMS, {
+      ra_deg: 45,
+      dec_deg: -15,
+      cone_radius_deg: 8,
+      z_lo: 0.25,
+      z_hi: 0.5,
+    });
+    expect(tileSpec.sql).toContain("fDistanceArcMinEq(45.00000, -15.00000, ra, dec) <= 480.000");
+    expect(tileSpec.sql).toContain("z >= 0.25000 AND z < 0.50000");
+
+    const tileCache = new PersistentTileCache();
+    await tileCache.clearAll();
+    const resident = new Map<string, string>();
+    const mockKey = {
+      source_id: "sdss_qso",
+      filters_hash: hashA,
+      healpix_order: 1,
+      pix_id: 2,
+      z_shell_idx: 1,
+      lod_tier: 0,
+    };
+    const cid = tileKeyCanonicalId(mockKey);
+
+    let tilesUpdatedCount = 0;
+    const fakeSession = {
+      getCachedTileStats: () => ({
+        tiled_mode: resident.size > 0,
+        tile_count: resident.size,
+        resident_objects: resident.size * 2,
+        estimated_bytes: resident.size * 256,
+        max_resident_objects: 2_000_000,
+        max_gpu_points: 2_000_000,
+        evictions_total: 0,
+        tile_ids: Array.from(resident.keys()),
+      }),
+      planCameraTiles: async () => ({
+        active_order: 1,
+        load_center_ra_deg: 45,
+        load_center_dec_deg: -15,
+        load_radius_deg: 20,
+        keep_radius_deg: 30,
+        load_z_min: 0.2,
+        load_z_max: 0.5,
+        keep_z_min: 0.1,
+        keep_z_max: 0.7,
+        load_tiles: [
+          {
+            key: mockKey,
+            query_cone: { ra_deg: 45, dec_deg: -15, cone_radius_deg: 10, z_lo: 0.25, z_hi: 0.5 },
+            angular_offset_deg: 0,
+            priority_score: 0,
+          },
+        ],
+        keep_tile_ids: [cid],
+      }),
+      touchTiles: async () => fakeSession.getCachedTileStats(),
+      evictTilesLru: async () => fakeSession.getCachedTileStats(),
+      hasTile: async (id: string) => resident.has(id),
+      upsertCatalogTile: async (key: typeof mockKey, raw: string) => {
+        resident.set(tileKeyCanonicalId(key), raw);
+        return fakeSession.getCachedTileStats();
+      },
+    };
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response("objid,ra,dec,z\nQ1,45,-15,0.3\nQ2,45.1,-14.9,0.4\n", {
+        status: 200,
+      })) as unknown as typeof fetch;
+    try {
+      const scheduler = new CameraTileScheduler(
+        {
+          session: fakeSession as unknown as import("../../src/wasmClient.js").WasmSessionClient,
+          tileCache,
+          getCameraFrustum: () => ({
+            target: [0, 0, 0],
+            eye: [0, 0, 1000],
+            distance: 1000,
+            fovYRad: Math.PI / 3,
+            aspect: 1.5,
+          }),
+          isSixViews: () => false,
+          getActiveSlot: () => "A",
+          onTilesUpdated: () => {
+            tilesUpdatedCount += 1;
+          },
+          onStatusChange: () => {},
+        },
+        { debounceMs: 5, maxConcurrent: 2 },
+      );
+
+      scheduler.start({ ...DEFAULT_ONLINE_QUERY_PARAMS, delayMs: 0, zMax: 2.0 });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(tilesUpdatedCount).toBeGreaterThanOrEqual(1);
+      expect(resident.has(cid)).toBe(true);
+
+      // Dropping WASM residency without clearing tileCache must serve the second start from cache.
+      resident.clear();
+      scheduler.start({ ...DEFAULT_ONLINE_QUERY_PARAMS, delayMs: 0, zMax: 2.0 });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(scheduler.getStatus().cacheHits).toBeGreaterThanOrEqual(1);
+      scheduler.stop();
     } finally {
       globalThis.fetch = origFetch;
     }

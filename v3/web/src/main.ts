@@ -97,6 +97,8 @@ import {
   triggerBlobDownload,
   triggerDataUrlDownload,
 } from "./catalogStorage.js";
+import { PersistentTileCache } from "./tileCache.js";
+import { CameraTileScheduler } from "./tileScheduler.js";
 import { WasmSessionClient } from "./wasmClient.js";
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -271,6 +273,8 @@ export async function bootstrap(): Promise<void> {
   let colorsController: ColorsWindowController | null = null;
   let sandboxController: SandboxWindowController | null = null;
   let onlineController: OnlineCatalogController | null = null;
+  const tileCache = new PersistentTileCache();
+  let tileScheduler: CameraTileScheduler | null = null;
   let aboutController: AboutWindowController | null = null;
   let activeSyncState: OnlineSyncState | null = null;
   const updateSyncState = (syncState: OnlineSyncState | null): void => {
@@ -711,7 +715,9 @@ export async function bootstrap(): Promise<void> {
     setStatusBusy();
     syncCurvatureBadge();
     void updateIsoAgeCurves();
-    const count = session.objectCount();
+    const tileStats = session.getCachedTileStats();
+    const tiledMode = tileStats.tiled_mode;
+    const count = tiledMode ? tileStats.resident_objects : session.objectCount();
     ui.setCatalogCount(count);
 
     try {
@@ -780,6 +786,88 @@ export async function bootstrap(): Promise<void> {
         dirtySixB = false;
         dirtyScalarsA = false;
         dirtyScalarsB = false;
+      } else if (tiledMode) {
+        domainStatusA = null;
+        domainStatusB = null;
+        cachedOobMaskA = null;
+        cachedOobMaskB = null;
+        renderer.setOutOfDomainMasks(null, null, 0, 0);
+        sixViews.setOutOfDomainMasks(null, null, 0, 0);
+        updateDomainBanner();
+
+        if (appearance.colorBy === "solid") {
+          cachedScalarsA = new Float32Array(0);
+          cachedScalarsB = new Float32Array(0);
+          renderer.setScalarsA(cachedScalarsA);
+          renderer.setScalarsB(cachedScalarsB);
+          sixViews.setScalars(cachedScalarsA, cachedScalarsB);
+          colorsController?.updateLegend(null, appearance);
+          dirtyScalarsA = false;
+          dirtyScalarsB = false;
+        } else {
+          const metric = appearance.colorBy;
+          const catalogOnlyMetric = metric === "redshift" || metric === "magnitude";
+          if (dirtyScalarsA) {
+            cachedScalarsA = await session.computeTiledScalars("A", metric);
+            renderer.setScalarsA(cachedScalarsA);
+            dirtyScalarsA = false;
+          }
+          if (abEnabled && dirtyScalarsB) {
+            cachedScalarsB =
+              catalogOnlyMetric || metric === "ab_diff"
+                ? cachedScalarsA
+                : await session.computeTiledScalars("B", metric);
+            renderer.setScalarsB(cachedScalarsB);
+            dirtyScalarsB = false;
+          }
+          sixViews.setScalars(cachedScalarsA, abEnabled ? cachedScalarsB : cachedScalarsA);
+          colorsController?.updateLegend(
+            computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy),
+            appearance,
+          );
+        }
+
+        if (activeViewMode === "six") {
+          const dataChanged = dirtySixA || (abEnabled && dirtySixB);
+          if (dataChanged) {
+            if (dirtySixA) {
+              cached4dA = await session.computeTiledPositions4d("A");
+              dirtySixA = false;
+            }
+            if (abEnabled && dirtySixB) {
+              cached4dB = await session.computeTiledPositions4d("B");
+              dirtySixB = false;
+            }
+            dirtySixBasis = true;
+          }
+          if (dirtySixBasis) {
+            cachedBasisA = await session.computeObserverBasisF32("A", ra, dec, beta);
+            cachedBasisB = abEnabled
+              ? await session.computeObserverBasisF32("B", ra, dec, beta)
+              : cachedBasisA;
+            dirtySixBasis = false;
+            if (dataChanged) {
+              sixViews.setEmbedded4d(
+                cached4dA,
+                abEnabled ? cached4dB : cached4dA,
+                cachedBasisA,
+                cachedBasisB,
+              );
+            } else {
+              sixViews.setObserverBasis(cachedBasisA, cachedBasisB);
+            }
+          }
+        } else {
+          if (dirtyA) {
+            renderer.setPositionsA(await session.computeTiledPositionsProjected("A", projection3dMode));
+            dirtyA = false;
+          }
+          if (abEnabled && dirtyB) {
+            renderer.setPositionsB(await session.computeTiledPositionsProjected("B", projection3dMode));
+            dirtyB = false;
+          }
+        }
+        await updateEarthMarkers(ra, dec, beta);
       } else {
         const refreshSlotDomain = dirtyA || dirtySixA || dirtyB || dirtySixB;
         if (refreshSlotDomain) {
@@ -1037,10 +1125,25 @@ export async function bootstrap(): Promise<void> {
     scheduleRefresh();
   };
 
+  const markTilesLoaded = (): void => {
+    clearSelectionState();
+    clearRulerState();
+    dirtyA = true;
+    dirtyB = true;
+    dirtySixA = true;
+    dirtySixB = true;
+    if (appearance.colorBy !== "solid") {
+      dirtyScalarsA = true;
+      dirtyScalarsB = true;
+    }
+    scheduleRefresh();
+  };
+
   const loadCatalogFile = (file: File): void => {
     if (!session) {
       return;
     }
+    tileScheduler?.stop();
     setStatusBusy();
     void readCatalogFileBytes(file)
       .then(async (bytes) => {
@@ -1852,12 +1955,21 @@ export async function bootstrap(): Promise<void> {
             return 0;
           }
           const count = isFirstSlice
-            ? await session.loadCatalog(csv, FORMAT_CSV)
+            ? (tileScheduler?.stop(), await session.loadCatalog(csv, FORMAT_CSV))
             : dedup
               ? await session.appendCatalogDedup(csv, FORMAT_CSV)
               : await session.appendCatalog(csv, FORMAT_CSV);
           markCatalogLoaded();
           return count;
+        },
+        onStartCameraStream: (streamParams) => {
+          if (!tileScheduler) {
+            return;
+          }
+          tileScheduler.start(streamParams);
+        },
+        onStopCameraStream: () => {
+          tileScheduler?.stop();
         },
         onPersistCache: async (syncState) => {
           updateSyncState(syncState);
@@ -1888,13 +2000,20 @@ export async function bootstrap(): Promise<void> {
           }
         },
         onResetSyncAndCache: async () => {
+          tileScheduler?.stop();
           updateSyncState(null);
           try {
+            await session?.clearTileRegistry();
             await clearCachedCatalog();
+            await tileCache.clearAll();
           } catch {
-            // Non-fatal if IndexedDB is blocked in private browsing.
+            // Non-fatal if IndexedDB/OPFS is blocked in private browsing.
           }
+          markTilesLoaded();
           ui?.setCachedCatalogInfo(null);
+          if (tileScheduler) {
+            onlineController?.setTileStreamStatus?.(tileScheduler.getStatus());
+          }
         },
       },
     );
@@ -2272,6 +2391,33 @@ export async function bootstrap(): Promise<void> {
     session = client;
     wasmVersion = initRes.version;
     statusEl.dataset.worker = initRes.usingWorker ? "1" : "0";
+    tileScheduler = new CameraTileScheduler({
+      session: client,
+      tileCache,
+      getCameraFrustum: () =>
+        renderer.getCameraFrustumState?.() ?? {
+          target: [0, 0, 0],
+          eye: [0, 0, 12000],
+          distance: 12000,
+          fovYRad: Math.PI / 3,
+          aspect: 16 / 9,
+        },
+      isSixViews: () => activeViewMode === "six",
+      getActiveSlot: () => "A",
+      onTilesUpdated: () => {
+        markTilesLoaded();
+      },
+      onStatusChange: (tileStatus) => {
+        onlineController?.setTileStreamStatus?.(tileStatus);
+      },
+      onError: (err) => {
+        statusEl.dataset.state = "error";
+        statusEl.textContent = formatErrorMessage(err);
+      },
+    });
+    renderer.setOnCameraChange?.(() => {
+      tileScheduler?.notifyCameraMoved();
+    });
     aboutController?.refresh();
     setStatusReady();
 

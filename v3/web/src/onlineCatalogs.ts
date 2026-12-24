@@ -110,6 +110,7 @@ export interface OnlineQueryParams {
   delayMs?: number;
   timeoutSec?: number;
   sliceMode?: SliceStrategy;
+  hipsBaseUrl?: string;
 }
 
 export const DEFAULT_SLICE_SIZE = 5000;
@@ -130,6 +131,7 @@ export const DEFAULT_ONLINE_QUERY_PARAMS: Required<OnlineQueryParams> = {
   delayMs: DEFAULT_SLICE_DELAY_MS,
   timeoutSec: DEFAULT_SLICE_TIMEOUT_SEC,
   sliceMode: "auto",
+  hipsBaseUrl: "",
 };
 
 export interface OnlineQuerySpec {
@@ -364,6 +366,7 @@ function normalizeParams(raw: OnlineQueryParams): Required<OnlineQueryParams> {
     delayMs: raw.delayMs ?? DEFAULT_SLICE_DELAY_MS,
     timeoutSec: raw.timeoutSec ?? DEFAULT_SLICE_TIMEOUT_SEC,
     sliceMode: raw.sliceMode ?? "auto",
+    hipsBaseUrl: (raw.hipsBaseUrl ?? "").trim(),
   };
   if (
     !Number.isFinite(normalized.raDeg) ||
@@ -614,6 +617,85 @@ function buildRangeSliceSpec(
     sliceIndex,
     totalSlices,
   };
+}
+
+/** Computes a deterministic filter fingerprint so tile caches separate distinct filter domains. */
+export function computeOnlineFiltersHash(raw: OnlineQueryParams): string {
+  const params = normalizeParams(raw);
+  const token = `${params.source}|${params.zMin.toFixed(4)}|${params.zMax.toFixed(4)}|${params.sliceSize}`;
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < token.length; i += 1) {
+    h ^= token.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return `f${h.toString(16)}`;
+}
+
+/** Builds a sky-cone + redshift-shell SQL/ADQL query specification for a single HEALPix tile. */
+export function buildTileQuerySpec(
+  raw: OnlineQueryParams,
+  cone: { ra_deg: number; dec_deg: number; cone_radius_deg: number; z_lo: number; z_hi: number },
+  topLimit?: number,
+): OnlineQuerySpec {
+  const params = normalizeParams(raw);
+  const clampedLimit = Math.max(
+    MIN_SLICE_SIZE,
+    Math.min(params.sliceSize, topLimit ?? params.sliceSize),
+  );
+  return buildRangeSliceSpec(
+    {
+      ...params,
+      raDeg: cone.ra_deg,
+      decDeg: Math.max(-90, Math.min(90, cone.dec_deg)),
+      radiusDeg: Math.max(0.1, Math.min(180, cone.cone_radius_deg)),
+    },
+    {
+      kind: "z",
+      lo: Math.max(params.zMin, cone.z_lo),
+      hi: Math.min(params.zMax, cone.z_hi),
+      inclusiveEnd: false,
+    },
+    0,
+    1,
+    clampedLimit,
+  );
+}
+
+/** Fetches a single SQL/ADQL query CSV (or optional pre-tiled static HiPS tile URL) with retries. */
+export async function fetchTileCsvWithRetry(
+  rawParams: OnlineQueryParams,
+  tileKey: { healpix_order: number; pix_id: number; z_shell_idx: number },
+  cone: { ra_deg: number; dec_deg: number; cone_radius_deg: number; z_lo: number; z_hi: number },
+  signal?: AbortSignal,
+): Promise<string> {
+  const params = normalizeParams(rawParams);
+  const timeoutMs = params.timeoutSec * MS_PER_SEC;
+  if (params.hipsBaseUrl) {
+    const base = params.hipsBaseUrl.replace(/\/+$/, "");
+    const dir = Math.floor(tileKey.pix_id / 10000) * 10000;
+    const hipsUrl = `${base}/Norder${tileKey.healpix_order}/Dir${dir}/Npix${tileKey.pix_id}_z${tileKey.z_shell_idx}.csv`;
+    try {
+      return await fetchSliceCsv(
+        {
+          url: hipsUrl,
+          sql: "",
+          format: "csv",
+          requiresDevProxy: false,
+          sliceIndex: 0,
+          totalSlices: 1,
+        },
+        timeoutMs,
+        signal,
+      );
+    } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        throw err;
+      }
+      // Fall back transparently to TAP/SQL if static pre-tiled mirror lacks this tile.
+    }
+  }
+  const spec = buildTileQuerySpec(params, cone);
+  return fetchSliceCsvWithRetry(spec, timeoutMs, params.delayMs, signal);
 }
 
 /** Validates parameters and builds a single representative SQL/ADQL query specification. */

@@ -258,12 +258,34 @@ export interface CameraFrustumSnapshot {
   aspect: number;
 }
 
+export interface GpuRenderStats {
+  residentTiles: number;
+  drawnTiles: number;
+  culledTiles: number;
+  drawnPoints: number;
+  totalTilePoints: number;
+  instancedLodActive: boolean;
+}
+
 export interface CosmographyRenderer {
   attach(canvas: HTMLCanvasElement): void;
   setPositionsA(positions: Float32Array): void;
   setPositionsB(positions: Float32Array): void;
   setScalarsA(scalars: Float32Array): void;
   setScalarsB(scalars: Float32Array): void;
+  upsertGpuTile?(
+    slot: "A" | "B",
+    tileId: string,
+    positions: Float32Array,
+    scalars: Float32Array,
+    boundingSphere: readonly [number, number, number, number],
+    revision: number,
+    lodTier: number,
+  ): void;
+  syncGpuTiles?(slot: "A" | "B", keepTileIds: readonly string[]): void;
+  clearGpuTiles?(slot?: "A" | "B"): void;
+  getGpuRenderStats?(): GpuRenderStats;
+  getGpuScalarBounds?(slot: "A" | "B"): ScalarBounds | null;
   setIsotropicPositions(positions: Float32Array): void;
   setIsotropicVisible(visible: boolean): void;
   setSelectionMask(mask: Uint8Array | null): void;
@@ -383,6 +405,158 @@ void main() {
   outColor = vec4(rgb, u_alpha);
 }
 `;
+
+const INSTANCED_VERTEX_SHADER_SRC = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 a_quad;
+layout(location = 1) in vec3 a_pos;
+layout(location = 2) in float a_scalar;
+
+uniform mat4 u_mvp;
+uniform float u_pointSize;
+uniform vec2 u_viewportSize;
+out vec2 v_quad;
+out float v_scalar;
+
+void main() {
+  vec4 clip = u_mvp * vec4(a_pos, 1.0);
+  vec2 offsetNdc = (a_quad * u_pointSize * 2.0) / max(u_viewportSize, vec2(1.0));
+  gl_Position = vec4(clip.xy + offsetNdc * clip.w, clip.z, clip.w);
+  v_quad = a_quad;
+  v_scalar = a_scalar;
+}
+`;
+
+const INSTANCED_FRAGMENT_SHADER_SRC = `#version 300 es
+precision mediump float;
+
+uniform vec4 u_color;
+uniform int u_useScalarMap;
+uniform sampler2D u_lut;
+uniform float u_minVal;
+uniform float u_maxVal;
+uniform int u_useLog;
+uniform int u_invertScale;
+uniform float u_alpha;
+uniform vec3 u_missingColor;
+
+in vec2 v_quad;
+in float v_scalar;
+out vec4 outColor;
+
+void main() {
+  float r = length(v_quad);
+  if (r > 0.5) {
+    discard;
+  }
+  float edgeAlpha = 1.0 - smoothstep(0.28, 0.5, r);
+  if (u_useScalarMap == 0) {
+    outColor = vec4(u_color.rgb, u_color.a * edgeAlpha);
+    return;
+  }
+  if (isnan(v_scalar) || isinf(v_scalar)) {
+    outColor = vec4(u_missingColor, u_alpha * 0.45 * edgeAlpha);
+    return;
+  }
+  float t;
+  if (u_useLog == 1 && u_minVal > 0.0) {
+    if (v_scalar <= 0.0) {
+      t = 0.0;
+    } else {
+      float lmin = log(u_minVal);
+      float lmax = log(u_maxVal);
+      t = clamp((log(v_scalar) - lmin) / max(lmax - lmin, 1e-6), 0.0, 1.0);
+    }
+  } else {
+    float denom = max(u_maxVal - u_minVal, 1e-6);
+    t = clamp((v_scalar - u_minVal) / denom, 0.0, 1.0);
+  }
+  if (u_invertScale == 1) {
+    t = 1.0 - t;
+  }
+  vec3 rgb = texture(u_lut, vec2(t, 0.5)).rgb;
+  outColor = vec4(rgb, u_alpha * edgeAlpha);
+}
+`;
+
+const QUAD_STRIP_VERTICES = new Float32Array([-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]);
+
+/** Extracts 6 normalized frustum planes (`[a, b, c, d]`, ax + by + cz + d >= 0 inside) from column-major `mvp`. */
+export function extractFrustumPlanes(mvp: Float32Array): Float32Array {
+  const planes = new Float32Array(24);
+  const setPlane = (idx: number, a: number, b: number, c: number, d: number): void => {
+    const len = Math.hypot(a, b, c) || 1;
+    const base = idx * 4;
+    planes[base] = a / len;
+    planes[base + 1] = b / len;
+    planes[base + 2] = c / len;
+    planes[base + 3] = d / len;
+  };
+  // Left, Right, Bottom, Top, Near, Far (Gribb & Hartmann 2001).
+  setPlane(0, mvp[3] + mvp[0], mvp[7] + mvp[4], mvp[11] + mvp[8], mvp[15] + mvp[12]);
+  setPlane(1, mvp[3] - mvp[0], mvp[7] - mvp[4], mvp[11] - mvp[8], mvp[15] - mvp[12]);
+  setPlane(2, mvp[3] + mvp[1], mvp[7] + mvp[5], mvp[11] + mvp[9], mvp[15] + mvp[13]);
+  setPlane(3, mvp[3] - mvp[1], mvp[7] - mvp[5], mvp[11] - mvp[9], mvp[15] - mvp[13]);
+  setPlane(4, mvp[3] + mvp[2], mvp[7] + mvp[6], mvp[11] + mvp[10], mvp[15] + mvp[14]);
+  setPlane(5, mvp[3] - mvp[2], mvp[7] - mvp[6], mvp[11] - mvp[10], mvp[15] - mvp[14]);
+  return planes;
+}
+
+/** Tests whether a bounding sphere intersects or lies inside the 6 normalized frustum planes. */
+export function sphereIntersectsFrustum(
+  planes: Float32Array,
+  cx: number,
+  cy: number,
+  cz: number,
+  radius: number,
+): boolean {
+  const r = Math.max(0, radius);
+  for (let p = 0; p < 6; p += 1) {
+    const base = p * 4;
+    const dist = planes[base] * cx + planes[base + 1] * cy + planes[base + 2] * cz + planes[base + 3];
+    if (dist < -r) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Selects hardware WebGL2 instancing stride (`1, 2, 4, 8, 16`) by camera distance and total GPU budget. */
+export function computeTileLodStride(
+  pointCount: number,
+  camDistToSphere: number,
+  sceneCamDist: number,
+  totalTilePoints: number,
+  maxGpuBudget = 2_500_000,
+): number {
+  if (pointCount <= 0) return 1;
+  let stride = 1;
+  if (totalTilePoints > maxGpuBudget) {
+    stride = Math.max(stride, Math.ceil(totalTilePoints / maxGpuBudget));
+  }
+  if (camDistToSphere > sceneCamDist * 2.5) {
+    stride = Math.max(stride, 2);
+  }
+  if (camDistToSphere > sceneCamDist * 5.0) {
+    stride = Math.max(stride, 4);
+  }
+  return Math.min(16, Math.max(1, stride));
+}
+
+interface GpuTileEntry {
+  tileId: string;
+  revision: number;
+  lodTier: number;
+  pointCount: number;
+  boundingSphere: [number, number, number, number];
+  positions: Float32Array;
+  scalars: Float32Array;
+  posBuf: WebGLBuffer | null;
+  scalarBuf: WebGLBuffer | null;
+  instVao: WebGLVertexArrayObject | null;
+  boundStride: number;
+}
 
 function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const shader = gl.createShader(type);
@@ -580,6 +754,31 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private uInvertScale: WebGLUniformLocation | null = null;
   private uAlpha: WebGLUniformLocation | null = null;
   private uMissingColor: WebGLUniformLocation | null = null;
+
+  private instProgram: WebGLProgram | null = null;
+  private quadBuf: WebGLBuffer | null = null;
+  private iuMvp: WebGLUniformLocation | null = null;
+  private iuPointSize: WebGLUniformLocation | null = null;
+  private iuViewportSize: WebGLUniformLocation | null = null;
+  private iuColor: WebGLUniformLocation | null = null;
+  private iuUseScalarMap: WebGLUniformLocation | null = null;
+  private iuLut: WebGLUniformLocation | null = null;
+  private iuMinVal: WebGLUniformLocation | null = null;
+  private iuMaxVal: WebGLUniformLocation | null = null;
+  private iuUseLog: WebGLUniformLocation | null = null;
+  private iuInvertScale: WebGLUniformLocation | null = null;
+  private iuAlpha: WebGLUniformLocation | null = null;
+  private iuMissingColor: WebGLUniformLocation | null = null;
+  private readonly gpuTilesA = new Map<string, GpuTileEntry>();
+  private readonly gpuTilesB = new Map<string, GpuTileEntry>();
+  private lastGpuStats: GpuRenderStats = {
+    residentTiles: 0,
+    drawnTiles: 0,
+    culledTiles: 0,
+    drawnPoints: 0,
+    totalTilePoints: 0,
+    instancedLodActive: false,
+  };
 
   private posA: Float32Array = new Float32Array(0);
   private posB: Float32Array = new Float32Array(0);
@@ -871,6 +1070,43 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.uInvertScale = gl.getUniformLocation(program, "u_invertScale");
     this.uAlpha = gl.getUniformLocation(program, "u_alpha");
     this.uMissingColor = gl.getUniformLocation(program, "u_missingColor");
+
+    const ivs = compileShader(gl, gl.VERTEX_SHADER, INSTANCED_VERTEX_SHADER_SRC);
+    const ifs = compileShader(gl, gl.FRAGMENT_SHADER, INSTANCED_FRAGMENT_SHADER_SRC);
+    const instProg = gl.createProgram();
+    if (!instProg) {
+      throw new Error("error.renderer.program_create");
+    }
+    gl.attachShader(instProg, ivs);
+    gl.attachShader(instProg, ifs);
+    gl.linkProgram(instProg);
+    gl.deleteShader(ivs);
+    gl.deleteShader(ifs);
+    this.instProgram = instProg;
+    this.iuMvp = gl.getUniformLocation(instProg, "u_mvp");
+    this.iuPointSize = gl.getUniformLocation(instProg, "u_pointSize");
+    this.iuViewportSize = gl.getUniformLocation(instProg, "u_viewportSize");
+    this.iuColor = gl.getUniformLocation(instProg, "u_color");
+    this.iuUseScalarMap = gl.getUniformLocation(instProg, "u_useScalarMap");
+    this.iuLut = gl.getUniformLocation(instProg, "u_lut");
+    this.iuMinVal = gl.getUniformLocation(instProg, "u_minVal");
+    this.iuMaxVal = gl.getUniformLocation(instProg, "u_maxVal");
+    this.iuUseLog = gl.getUniformLocation(instProg, "u_useLog");
+    this.iuInvertScale = gl.getUniformLocation(instProg, "u_invertScale");
+    this.iuAlpha = gl.getUniformLocation(instProg, "u_alpha");
+    this.iuMissingColor = gl.getUniformLocation(instProg, "u_missingColor");
+
+    const quadBuf = gl.createBuffer();
+    if (quadBuf) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, QUAD_STRIP_VERTICES, gl.STATIC_DRAW);
+      this.quadBuf = quadBuf;
+    }
+    for (const tileMap of [this.gpuTilesA, this.gpuTilesB]) {
+      for (const entry of tileMap.values()) {
+        this.initGpuTileBuffers(gl, entry);
+      }
+    }
 
     const createPointVao = (
       withScalar: boolean,
@@ -1167,6 +1403,168 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     }
   }
 
+  private initGpuTileBuffers(gl: WebGL2RenderingContext, entry: GpuTileEntry): void {
+    entry.posBuf = gl.createBuffer();
+    if (entry.posBuf) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, entry.posBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, entry.positions, gl.STATIC_DRAW);
+    }
+    entry.scalarBuf = gl.createBuffer();
+    if (entry.scalarBuf) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, entry.scalarBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, entry.scalars, gl.STATIC_DRAW);
+    }
+    entry.instVao = gl.createVertexArray();
+    entry.boundStride = 0;
+  }
+
+  private disposeGpuTileEntry(gl: WebGL2RenderingContext | null, entry: GpuTileEntry): void {
+    if (!gl) return;
+    if (entry.posBuf) gl.deleteBuffer(entry.posBuf);
+    if (entry.scalarBuf) gl.deleteBuffer(entry.scalarBuf);
+    if (entry.instVao) gl.deleteVertexArray(entry.instVao);
+    entry.posBuf = null;
+    entry.scalarBuf = null;
+    entry.instVao = null;
+  }
+
+  private recomputeGpuTileBounds(slot: "A" | "B"): void {
+    const map = slot === "A" ? this.gpuTilesA : this.gpuTilesB;
+    const invert =
+      this.appearance.colorBy === "magnitude" || this.appearance.colorBy === "abs_magnitude";
+    const emptyBounds: ScalarBounds = {
+      min: 0,
+      max: 1,
+      validCount: 0,
+      totalCount: 0,
+      useLog: this.appearance.scale === "log",
+      invert,
+    };
+    if (map.size === 0 || this.appearance.colorBy === "solid") {
+      if (slot === "A") this.boundsA = emptyBounds;
+      else this.boundsB = emptyBounds;
+      return;
+    }
+    let min = Infinity;
+    let max = -Infinity;
+    let validCount = 0;
+    let totalCount = 0;
+    for (const tile of map.values()) {
+      totalCount += tile.pointCount;
+      for (let i = 0; i < tile.scalars.length; i += 1) {
+        const v = tile.scalars[i];
+        if (!Number.isFinite(v)) continue;
+        if (this.appearance.scale === "log" && v <= 0) continue;
+        validCount += 1;
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+    }
+    if (Number.isFinite(min) && Number.isFinite(max)) {
+      const bounds: ScalarBounds = {
+        min,
+        max: max <= min ? min + 1e-3 : max,
+        validCount,
+        totalCount,
+        useLog: this.appearance.scale === "log",
+        invert,
+      };
+      if (slot === "A") this.boundsA = bounds;
+      else this.boundsB = bounds;
+    } else {
+      if (slot === "A") this.boundsA = { ...emptyBounds, totalCount };
+      else this.boundsB = { ...emptyBounds, totalCount };
+    }
+  }
+
+  upsertGpuTile(
+    slot: "A" | "B",
+    tileId: string,
+    positions: Float32Array,
+    scalars: Float32Array,
+    boundingSphere: readonly [number, number, number, number],
+    revision: number,
+    lodTier: number,
+  ): void {
+    const map = slot === "A" ? this.gpuTilesA : this.gpuTilesB;
+    const prev = map.get(tileId);
+    const pointCount = Math.floor(positions.length / POSITION_STRIDE);
+    if (prev) {
+      prev.positions = positions;
+      prev.scalars = scalars;
+      prev.pointCount = pointCount;
+      prev.boundingSphere = [boundingSphere[0], boundingSphere[1], boundingSphere[2], boundingSphere[3]];
+      prev.revision = revision;
+      prev.lodTier = lodTier;
+      prev.boundStride = 0;
+      if (this.gl) {
+        this.uploadBuffer(prev.posBuf, positions);
+        this.uploadBuffer(prev.scalarBuf, scalars);
+      }
+    } else {
+      const entry: GpuTileEntry = {
+        tileId,
+        revision,
+        lodTier,
+        pointCount,
+        boundingSphere: [boundingSphere[0], boundingSphere[1], boundingSphere[2], boundingSphere[3]],
+        positions,
+        scalars,
+        posBuf: null,
+        scalarBuf: null,
+        instVao: null,
+        boundStride: 0,
+      };
+      if (this.gl) {
+        this.initGpuTileBuffers(this.gl, entry);
+      }
+      map.set(tileId, entry);
+    }
+    this.recomputeGpuTileBounds(slot);
+    this.render();
+  }
+
+  syncGpuTiles(slot: "A" | "B", keepTileIds: readonly string[]): void {
+    const map = slot === "A" ? this.gpuTilesA : this.gpuTilesB;
+    const keep = new Set(keepTileIds);
+    let removed = false;
+    for (const [id, entry] of map.entries()) {
+      if (!keep.has(id)) {
+        this.disposeGpuTileEntry(this.gl, entry);
+        map.delete(id);
+        removed = true;
+      }
+    }
+    if (removed) {
+      this.recomputeGpuTileBounds(slot);
+      this.render();
+    }
+  }
+
+  clearGpuTiles(slot?: "A" | "B"): void {
+    const targets = slot ? [slot] : (["A", "B"] as const);
+    for (const s of targets) {
+      const map = s === "A" ? this.gpuTilesA : this.gpuTilesB;
+      for (const entry of map.values()) {
+        this.disposeGpuTileEntry(this.gl, entry);
+      }
+      map.clear();
+    }
+    this.render();
+  }
+
+  getGpuRenderStats(): GpuRenderStats {
+    return { ...this.lastGpuStats };
+  }
+
+  getGpuScalarBounds(slot: "A" | "B"): ScalarBounds | null {
+    const map = slot === "A" ? this.gpuTilesA : this.gpuTilesB;
+    if (map.size === 0 || this.appearance.colorBy === "solid") {
+      return null;
+    }
+    return slot === "A" ? this.boundsA : this.boundsB;
+  }
+
   setZoomStep(step: number): void {
     if (Number.isFinite(step) && step > 1.005) {
       this.zoomStep = Math.min(3.0, step);
@@ -1211,6 +1609,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     }
     this.boundsA = computeScalarBounds(this.scalarsA, appearance.scale, appearance.colorBy);
     this.boundsB = computeScalarBounds(this.scalarsB, appearance.scale, appearance.colorBy);
+    this.recomputeGpuTileBounds("A");
+    this.recomputeGpuTileBounds("B");
     this.render();
   }
 
@@ -1600,6 +2000,117 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         bindCloudAttribs(this.vaoB, canScalarB, this.boundsB, this.colorB, baseAlpha * alphaB);
         gl.drawArrays(gl.POINTS, 0, countB);
       }
+
+      // GPU Multi-Tile Instanced LOD pass with Frustum Culling (no full-cloud re-upload).
+      if ((this.gpuTilesA.size > 0 || this.gpuTilesB.size > 0) && this.instProgram && this.quadBuf) {
+        const planes = extractFrustumPlanes(mvp);
+        const camBasis = computeCameraBasis(this.yaw, this.pitch, this.roll, this.distance);
+        const camX = camBasis.ex + this.targetX;
+        const camY = camBasis.ey + this.targetY;
+        const camZ = camBasis.ez + this.targetZ;
+
+        let totalTilePoints = 0;
+        for (const t of this.gpuTilesA.values()) totalTilePoints += t.pointCount;
+        let drawnTiles = 0;
+        let culledTiles = 0;
+        let drawnPoints = 0;
+
+        gl.useProgram(this.instProgram);
+        gl.uniformMatrix4fv(this.iuMvp, false, mvp);
+        gl.uniform1f(this.iuPointSize, pointPx);
+        gl.uniform2f(this.iuViewportSize, width, height);
+        gl.uniform1i(this.iuLut, 0);
+        gl.uniform3f(
+          this.iuMissingColor,
+          MISSING_SCALAR_RGB[0] / 255,
+          MISSING_SCALAR_RGB[1] / 255,
+          MISSING_SCALAR_RGB[2] / 255,
+        );
+
+        const drawTileMap = (
+          map: Map<string, GpuTileEntry>,
+          bounds: ScalarBounds,
+          rgb: readonly [number, number, number],
+          alpha: number,
+        ): void => {
+          if (alpha <= MIN_VISIBLE_ALPHA || map.size === 0) return;
+          for (const tile of map.values()) {
+            if (tile.pointCount <= 0 || !tile.instVao || !tile.posBuf) continue;
+            const [cx, cy, cz, rad] = tile.boundingSphere;
+            if (!sphereIntersectsFrustum(planes, cx, cy, cz, rad)) {
+              culledTiles += 1;
+              continue;
+            }
+            const distCam = Math.hypot(cx - camX, cy - camY, cz - camZ);
+            const stride = computeTileLodStride(
+              tile.pointCount,
+              distCam,
+              this.distance,
+              totalTilePoints,
+            );
+            const instanceCount = Math.ceil(tile.pointCount / stride);
+            const canScalar = useScalar && tile.scalars.length >= tile.pointCount;
+
+            gl.bindVertexArray(tile.instVao);
+            if (tile.boundStride !== stride) {
+              gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
+              gl.enableVertexAttribArray(0);
+              gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+              gl.vertexAttribDivisor(0, 0);
+
+              gl.bindBuffer(gl.ARRAY_BUFFER, tile.posBuf);
+              gl.enableVertexAttribArray(1);
+              gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 12 * stride, 0);
+              gl.vertexAttribDivisor(1, 1);
+
+              if (tile.scalarBuf) {
+                gl.bindBuffer(gl.ARRAY_BUFFER, tile.scalarBuf);
+                gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 4 * stride, 0);
+                gl.vertexAttribDivisor(2, 1);
+              }
+              tile.boundStride = stride;
+            }
+            if (canScalar && tile.scalarBuf) {
+              gl.enableVertexAttribArray(2);
+              gl.uniform1i(this.iuUseScalarMap, 1);
+              gl.uniform1f(this.iuMinVal, bounds.min);
+              gl.uniform1f(this.iuMaxVal, bounds.max);
+              gl.uniform1i(this.iuUseLog, bounds.useLog ? 1 : 0);
+              gl.uniform1i(this.iuInvertScale, bounds.invert ? 1 : 0);
+              gl.uniform1f(this.iuAlpha, alpha);
+            } else {
+              gl.disableVertexAttribArray(2);
+              gl.uniform1i(this.iuUseScalarMap, 0);
+              gl.uniform4f(this.iuColor, rgb[0], rgb[1], rgb[2], alpha);
+            }
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instanceCount);
+            drawnTiles += 1;
+            drawnPoints += instanceCount;
+          }
+        };
+
+        drawTileMap(this.gpuTilesA, this.boundsA, this.colorA, baseAlpha * alphaA);
+        drawTileMap(this.gpuTilesB, this.boundsB, this.colorB, baseAlpha * alphaB);
+
+        this.lastGpuStats = {
+          residentTiles: this.gpuTilesA.size,
+          drawnTiles,
+          culledTiles,
+          drawnPoints,
+          totalTilePoints,
+          instancedLodActive: true,
+        };
+        gl.useProgram(this.program);
+      } else {
+        this.lastGpuStats = {
+          residentTiles: 0,
+          drawnTiles: 0,
+          culledTiles: 0,
+          drawnPoints: 0,
+          totalTilePoints: 0,
+          instancedLodActive: false,
+        };
+      }
     }
 
     if (!isolated) {
@@ -1861,6 +2372,16 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         this.renderScalarsB,
         this.boundsB,
       );
+      if (alphaA > MIN_VISIBLE_ALPHA) {
+        for (const tile of this.gpuTilesA.values()) {
+          plot(tile.positions, this.colorA, baseAlpha * alphaA, pointPx, tile.scalars, this.boundsA);
+        }
+      }
+      if (alphaB > MIN_VISIBLE_ALPHA) {
+        for (const tile of this.gpuTilesB.values()) {
+          plot(tile.positions, this.colorB, baseAlpha * alphaB, pointPx, tile.scalars, this.boundsB);
+        }
+      }
     } else {
       if (alphaA > MIN_VISIBLE_ALPHA) {
         plot(
@@ -2250,6 +2771,16 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         );
         plotCloud(this.renderPosA, this.colorA, baseAlpha * pAlphaA, this.renderScalarsA, this.boundsA, radius);
         plotCloud(this.renderPosB, this.colorB, baseAlpha * pAlphaB, this.renderScalarsB, this.boundsB, radius);
+        if (pAlphaA > MIN_VISIBLE_ALPHA) {
+          for (const tile of this.gpuTilesA.values()) {
+            plotCloud(tile.positions, this.colorA, baseAlpha * pAlphaA, tile.scalars, this.boundsA, radius);
+          }
+        }
+        if (pAlphaB > MIN_VISIBLE_ALPHA) {
+          for (const tile of this.gpuTilesB.values()) {
+            plotCloud(tile.positions, this.colorB, baseAlpha * pAlphaB, tile.scalars, this.boundsB, radius);
+          }
+        }
         const oobR = (Number(radius) + 0.5).toFixed(2);
         const drawSvgOob = (hor: Float32Array, pts: Float32Array, slotAlpha: number): void => {
           if (slotAlpha <= MIN_VISIBLE_ALPHA || pts.length < POSITION_STRIDE) return;
@@ -2460,6 +2991,14 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteVertexArray(this.vaoRulerB);
       this.gl.deleteVertexArray(this.vaoEarth);
       this.gl.deleteProgram(this.program);
+      if (this.quadBuf) this.gl.deleteBuffer(this.quadBuf);
+      if (this.instProgram) this.gl.deleteProgram(this.instProgram);
+      for (const tileMap of [this.gpuTilesA, this.gpuTilesB]) {
+        for (const entry of tileMap.values()) {
+          this.disposeGpuTileEntry(this.gl, entry);
+        }
+        tileMap.clear();
+      }
     }
     this.canvas = null;
     this.gl = null;

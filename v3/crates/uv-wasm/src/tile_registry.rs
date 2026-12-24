@@ -39,6 +39,8 @@ impl TileSlotCache {
 #[derive(Debug)]
 pub struct ResidentTile {
     pub canonical_id: String,
+    pub lod_tier: u8,
+    pub revision: u64,
     pub objects: Vec<CatalogObject>,
     pub last_access_tick: u64,
     pub estimated_bytes: usize,
@@ -74,6 +76,15 @@ pub struct TileRegistryStats {
     pub tile_ids: Vec<String>,
 }
 
+/// Lightweight descriptor enabling delta GPU VBO synchronization without redundant uploads.
+#[derive(Debug, Clone, Serialize)]
+pub struct TileGpuDescriptor {
+    pub canonical_id: String,
+    pub revision: u64,
+    pub lod_tier: u8,
+    pub point_count: usize,
+}
+
 /// Active out-of-core tile store enforcing bounded WASM RAM via LRU eviction outside $R_{\mathrm{keep}}$.
 #[derive(Debug, Default)]
 pub struct TileRegistry {
@@ -82,6 +93,7 @@ pub struct TileRegistry {
     pub resident_objects: usize,
     pub estimated_bytes: usize,
     pub evictions_total: usize,
+    next_revision: u64,
 }
 
 impl TileRegistry {
@@ -169,6 +181,8 @@ impl TileRegistry {
                 let prev_count = existing.objects.len();
                 let prev_bytes = existing.estimated_bytes;
                 existing.objects.extend(to_add);
+                self.next_revision = self.next_revision.wrapping_add(1);
+                existing.revision = self.next_revision;
                 existing.last_access_tick = existing.last_access_tick.max(access_tick);
                 existing.invalidate_all();
                 let new_bytes = estimate_tile_bytes(&existing.objects);
@@ -196,10 +210,15 @@ impl TileRegistry {
         self.estimated_bytes = self.estimated_bytes.saturating_add(estimated_bytes);
         self.tiled_mode = true;
 
+        self.next_revision = self.next_revision.wrapping_add(1);
+        let revision = self.next_revision;
+        let lod_tier = key.lod_tier;
         self.tiles.insert(
             canonical_id.clone(),
             ResidentTile {
                 canonical_id,
+                lod_tier,
+                revision,
                 objects,
                 last_access_tick: access_tick,
                 estimated_bytes,

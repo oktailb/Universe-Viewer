@@ -1535,6 +1535,24 @@ fn session_manages_tiled_registry_clipping_lru_and_slot_reprojection() {
     assert!(after_evict.tile_ids.contains(&key0.canonical_id()));
     assert!(after_evict.tile_ids.contains(&key2.canonical_id()));
 
+    // Track 2: per-tile GPU descriptors and single-tile payload transfer.
+    let descs = session.tile_gpu_descriptors_key();
+    assert_eq!(descs.len(), 2);
+    let desc0 = descs
+        .iter()
+        .find(|d| d.canonical_id == key0.canonical_id())
+        .expect("key0 descriptor missing");
+    assert_eq!(desc0.point_count, 3);
+    assert!(desc0.revision > 0);
+    let (meta0, pos0, scalars0) = session
+        .compute_single_tile_gpu_payload_key("A", &key0.canonical_id(), "orthogonal", "redshift")
+        .expect("single-tile payload failed");
+    assert_eq!(meta0.canonical_id, key0.canonical_id());
+    assert_eq!(meta0.point_count, 3);
+    assert_eq!(pos0.len(), 9);
+    assert_eq!(scalars0.len(), 3);
+    assert!(meta0.bounding_sphere[3] > 0.0);
+
     let cleared = session.clear_tile_registry_key();
     assert!(!cleared.tiled_mode);
     assert_eq!(cleared.resident_objects, 0);

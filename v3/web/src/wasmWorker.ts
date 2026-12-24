@@ -37,6 +37,19 @@ export interface SelectionFastWorkerResult {
   mask: Uint8Array;
 }
 
+export interface TileGpuPayloadWorkerResult {
+  meta: unknown;
+  positions: Float32Array;
+  scalars: Float32Array;
+}
+
+interface RawTileGpuPayloadHandle {
+  meta(): unknown;
+  take_positions(): Float32Array;
+  take_scalars(): Float32Array;
+  free(): void;
+}
+
 interface RawSelectionResult {
   meta(): unknown;
   take_mask(): Uint8Array;
@@ -46,6 +59,7 @@ interface RawSelectionResult {
 interface RawUniverseSession {
   [method: string]: ((...args: unknown[]) => unknown) | undefined;
   select_hypercube_fast?(...args: unknown[]): RawSelectionResult;
+  compute_single_tile_gpu_payload_fast?(...args: unknown[]): RawTileGpuPayloadHandle;
 }
 
 interface RawWasmModule {
@@ -145,6 +159,20 @@ async function handleRequest(msg: WorkerRequestMessage): Promise<unknown> {
       const meta = handle.meta();
       const mask = handle.take_mask();
       return { meta, mask } satisfies SelectionFastWorkerResult;
+    } finally {
+      handle.free();
+    }
+  }
+  if (
+    msg.method === "compute_single_tile_gpu_payload_fast" &&
+    typeof session.compute_single_tile_gpu_payload_fast === "function"
+  ) {
+    const handle = session.compute_single_tile_gpu_payload_fast(...msg.args);
+    try {
+      const meta = handle.meta();
+      const positions = handle.take_positions();
+      const scalars = handle.take_scalars();
+      return { meta, positions, scalars } satisfies TileGpuPayloadWorkerResult;
     } finally {
       handle.free();
     }

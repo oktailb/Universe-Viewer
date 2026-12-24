@@ -349,6 +349,62 @@ export async function bootstrap(): Promise<void> {
   let flushInFlight = false;
   let flushQueued = false;
   let selectionSeq = 0;
+  const uploadedGpuTileKey: Record<ModelSlot, Map<string, string>> = {
+    A: new Map(),
+    B: new Map(),
+  };
+  const modelEpoch: Record<ModelSlot, number> = { A: 0, B: 0 };
+
+  const clearGpuTileTracking = (slot?: ModelSlot): void => {
+    renderer.clearGpuTiles?.(slot);
+    if (!slot || slot === "A") uploadedGpuTileKey.A.clear();
+    if (!slot || slot === "B") uploadedGpuTileKey.B.clear();
+  };
+
+  const syncSlotGpuTiles = async (
+    slot: ModelSlot,
+    descriptors: readonly { canonical_id: string; revision: number }[],
+    metric: string,
+  ): Promise<void> => {
+    if (!session) {
+      return;
+    }
+    const keepIds = descriptors.map((d) => d.canonical_id);
+    renderer.syncGpuTiles?.(slot, keepIds);
+    const keepSet = new Set(keepIds);
+    const uploadedMap = uploadedGpuTileKey[slot];
+    for (const id of uploadedMap.keys()) {
+      if (!keepSet.has(id)) {
+        uploadedMap.delete(id);
+      }
+    }
+    const epochTag = metric === "ab_diff" ? `${modelEpoch.A}:${modelEpoch.B}` : `${modelEpoch[slot]}`;
+    const staleDescriptors = descriptors.filter((d) => {
+      const nextKey = `${d.revision}|${projection3dMode}|${metric}|${epochTag}`;
+      return uploadedMap.get(d.canonical_id) !== nextKey;
+    });
+    if (staleDescriptors.length === 0) {
+      return;
+    }
+    const payloads = await Promise.all(
+      staleDescriptors.map((d) =>
+        session!.computeSingleTileGpuPayload(slot, d.canonical_id, projection3dMode, metric),
+      ),
+    );
+    for (const payload of payloads) {
+      const nextKey = `${payload.meta.revision}|${projection3dMode}|${metric}|${epochTag}`;
+      renderer.upsertGpuTile?.(
+        slot,
+        payload.meta.canonical_id,
+        payload.positions,
+        payload.scalars,
+        payload.meta.bounding_sphere,
+        payload.meta.revision,
+        payload.meta.lod_tier,
+      );
+      uploadedMap.set(payload.meta.canonical_id, nextKey);
+    }
+  };
 
   const updateDomainBanner = (): void => {
     if (!domainWarningBannerEl) {
@@ -782,6 +838,7 @@ export async function bootstrap(): Promise<void> {
 
       if (count === 0) {
         ui.setComparisonReport(null);
+        clearGpuTileTracking();
         sixViews.setProjections(new Float32Array(0), new Float32Array(0));
         renderer.setOutOfDomainMasks(null, null, 0, 0);
         sixViews.setOutOfDomainMasks(null, null, 0, 0);
@@ -807,39 +864,40 @@ export async function bootstrap(): Promise<void> {
         sixViews.setOutOfDomainMasks(null, null, 0, 0);
         updateDomainBanner();
 
-        if (appearance.colorBy === "solid") {
-          cachedScalarsA = new Float32Array(0);
-          cachedScalarsB = new Float32Array(0);
-          renderer.setScalarsA(cachedScalarsA);
-          renderer.setScalarsB(cachedScalarsB);
-          sixViews.setScalars(cachedScalarsA, cachedScalarsB);
-          colorsController?.updateLegend(null, appearance);
-          dirtyScalarsA = false;
-          dirtyScalarsB = false;
-        } else {
-          const metric = appearance.colorBy;
-          const catalogOnlyMetric = metric === "redshift" || metric === "magnitude";
-          if (dirtyScalarsA) {
-            cachedScalarsA = await session.computeTiledScalars("A", metric);
-            renderer.setScalarsA(cachedScalarsA);
-            dirtyScalarsA = false;
-          }
-          if (abEnabled && dirtyScalarsB) {
-            cachedScalarsB =
-              catalogOnlyMetric || metric === "ab_diff"
-                ? cachedScalarsA
-                : await session.computeTiledScalars("B", metric);
-            renderer.setScalarsB(cachedScalarsB);
-            dirtyScalarsB = false;
-          }
-          sixViews.setScalars(cachedScalarsA, abEnabled ? cachedScalarsB : cachedScalarsA);
-          colorsController?.updateLegend(
-            computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy),
-            appearance,
-          );
-        }
-
         if (activeViewMode === "six") {
+          clearGpuTileTracking();
+          if (appearance.colorBy === "solid") {
+            cachedScalarsA = new Float32Array(0);
+            cachedScalarsB = new Float32Array(0);
+            renderer.setScalarsA(cachedScalarsA);
+            renderer.setScalarsB(cachedScalarsB);
+            sixViews.setScalars(cachedScalarsA, cachedScalarsB);
+            colorsController?.updateLegend(null, appearance);
+            dirtyScalarsA = false;
+            dirtyScalarsB = false;
+          } else {
+            const metric = appearance.colorBy;
+            const catalogOnlyMetric = metric === "redshift" || metric === "magnitude";
+            if (dirtyScalarsA) {
+              cachedScalarsA = await session.computeTiledScalars("A", metric);
+              renderer.setScalarsA(cachedScalarsA);
+              dirtyScalarsA = false;
+            }
+            if (abEnabled && dirtyScalarsB) {
+              cachedScalarsB =
+                catalogOnlyMetric || metric === "ab_diff"
+                  ? cachedScalarsA
+                  : await session.computeTiledScalars("B", metric);
+              renderer.setScalarsB(cachedScalarsB);
+              dirtyScalarsB = false;
+            }
+            sixViews.setScalars(cachedScalarsA, abEnabled ? cachedScalarsB : cachedScalarsA);
+            colorsController?.updateLegend(
+              computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy),
+              appearance,
+            );
+          }
+
           const dataChanged = dirtySixA || (abEnabled && dirtySixB);
           if (dataChanged) {
             if (dirtySixA) {
@@ -870,17 +928,36 @@ export async function bootstrap(): Promise<void> {
             }
           }
         } else {
-          if (dirtyA) {
-            renderer.setPositionsA(await session.computeTiledPositionsProjected("A", projection3dMode));
+          renderer.setPositionsA(new Float32Array(0));
+          renderer.setPositionsB(new Float32Array(0));
+          const metric = appearance.colorBy;
+          if (dirtyA || dirtyScalarsA || (abEnabled && (dirtyB || dirtyScalarsB))) {
+            const descriptors = await session.getTileGpuDescriptors();
+            await syncSlotGpuTiles("A", descriptors, metric);
             dirtyA = false;
+            dirtyScalarsA = false;
+            if (abEnabled) {
+              await syncSlotGpuTiles("B", descriptors, metric);
+              dirtyB = false;
+              dirtyScalarsB = false;
+            } else {
+              clearGpuTileTracking("B");
+              dirtyB = false;
+              dirtyScalarsB = false;
+            }
+          } else if (!abEnabled && uploadedGpuTileKey.B.size > 0) {
+            clearGpuTileTracking("B");
           }
-          if (abEnabled && dirtyB) {
-            renderer.setPositionsB(await session.computeTiledPositionsProjected("B", projection3dMode));
-            dirtyB = false;
-          }
+          colorsController?.updateLegend(
+            metric === "solid" ? null : (renderer.getGpuScalarBounds?.("A") ?? null),
+            appearance,
+          );
         }
         await updateEarthMarkers(ra, dec, beta);
       } else {
+        if (uploadedGpuTileKey.A.size > 0 || uploadedGpuTileKey.B.size > 0) {
+          clearGpuTileTracking();
+        }
         const refreshSlotDomain = dirtyA || dirtySixA || dirtyB || dirtySixB;
         if (refreshSlotDomain) {
           domainStatusA = await session.getSlotDomainStatus("A");
@@ -1103,6 +1180,7 @@ export async function bootstrap(): Promise<void> {
     appearance.colorBy === "ab_diff";
 
   const markSlotModelDirty = (slot: ModelSlot): void => {
+    modelEpoch[slot] += 1;
     if (slot === "A") {
       dirtyA = true;
       dirtySixA = true;
@@ -1124,6 +1202,9 @@ export async function bootstrap(): Promise<void> {
   const markCatalogLoaded = (): void => {
     clearSelectionState();
     clearRulerState();
+    clearGpuTileTracking();
+    modelEpoch.A += 1;
+    modelEpoch.B += 1;
     dirtyA = true;
     dirtyB = true;
     dirtyCompare = true;

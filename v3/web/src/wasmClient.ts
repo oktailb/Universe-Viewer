@@ -302,6 +302,18 @@ export interface WasmSessionHandle {
     maxPoints: number,
   ): Float32Array;
   compute_tiled_scalars_f32(slot: string, metric: string, maxPoints: number): Float32Array;
+  get_tile_gpu_descriptors(): TileGpuDescriptorDto[];
+  compute_single_tile_gpu_payload_fast?(
+    slot: string,
+    canonicalId: string,
+    projection: string,
+    metric: string,
+  ): {
+    meta(): TileGpuPayloadDto["meta"];
+    take_positions(): Float32Array;
+    take_scalars(): Float32Array;
+    free(): void;
+  };
 }
 
 type WasmModule = {
@@ -362,6 +374,25 @@ export interface TileRegistryStatsDto {
   max_gpu_points: number;
   evictions_total: number;
   tile_ids: string[];
+}
+
+export interface TileGpuDescriptorDto {
+  canonical_id: string;
+  revision: number;
+  lod_tier: number;
+  point_count: number;
+}
+
+export interface TileGpuPayloadDto {
+  meta: {
+    canonical_id: string;
+    revision: number;
+    lod_tier: number;
+    point_count: number;
+    bounding_sphere: [number, number, number, number];
+  };
+  positions: Float32Array;
+  scalars: Float32Array;
 }
 
 export interface CameraFrustumRequestDto {
@@ -575,6 +606,24 @@ export class WasmSessionClient {
           const meta = handle.meta();
           const mask = handle.take_mask();
           return Promise.resolve({ meta, mask } as T);
+        } finally {
+          handle.free();
+        }
+      }
+      if (
+        method === "compute_single_tile_gpu_payload_fast" &&
+        typeof this.directSession.compute_single_tile_gpu_payload_fast === "function"
+      ) {
+        const handle = this.directSession.compute_single_tile_gpu_payload_fast(
+          ...(args as Parameters<
+            NonNullable<WasmSessionHandle["compute_single_tile_gpu_payload_fast"]>
+          >),
+        );
+        try {
+          const meta = handle.meta();
+          const positions = handle.take_positions();
+          const scalars = handle.take_scalars();
+          return Promise.resolve({ meta, positions, scalars } as T);
         } finally {
           handle.free();
         }
@@ -1194,5 +1243,23 @@ export class WasmSessionClient {
 
   computeTiledScalars(slot: ModelSlot, metric: string, maxPoints = 0): Promise<Float32Array> {
     return this.rpc("compute_tiled_scalars_f32", [slot, metric, maxPoints]);
+  }
+
+  getTileGpuDescriptors(): Promise<TileGpuDescriptorDto[]> {
+    return this.rpc("get_tile_gpu_descriptors", []);
+  }
+
+  computeSingleTileGpuPayload(
+    slot: ModelSlot,
+    canonicalId: string,
+    projection: string,
+    metric: string,
+  ): Promise<TileGpuPayloadDto> {
+    return this.rpc("compute_single_tile_gpu_payload_fast", [
+      slot,
+      canonicalId,
+      projection,
+      metric,
+    ]);
   }
 }

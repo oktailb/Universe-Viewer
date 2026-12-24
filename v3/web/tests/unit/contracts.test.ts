@@ -24,9 +24,12 @@ import { compressCatalogCsv, compressCatalogCsvStream } from "../../src/catalogS
 import { getSourceFreshnessPolicy, PersistentTileCache } from "../../src/tileCache.js";
 import {
   computeCrossfadeAlphas,
+  computeTileLodStride,
+  extractFrustumPlanes,
   hexToRgb01,
   hexToRgbaCss,
   sanitizeDisplayPalette,
+  sphereIntersectsFrustum,
   type Projection3DMode,
 } from "../../src/renderer/index.js";
 import {
@@ -898,5 +901,25 @@ describe("Frontend contracts", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("extracts frustum planes, culls off-frustum tile spheres, and computes dynamic GPU LOD strides", () => {
+    // Identity MVP maps clip space [-1, 1]^3 directly around the origin.
+    const identityMvp = new Float32Array([
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1,
+    ]);
+    const planes = extractFrustumPlanes(identityMvp);
+    expect(planes).toHaveLength(24);
+    expect(sphereIntersectsFrustum(planes, 0, 0, 0, 0.25)).toBe(true);
+    expect(sphereIntersectsFrustum(planes, 5, 0, 0, 0.5)).toBe(false);
+    expect(sphereIntersectsFrustum(planes, 0, -4, 0, 0.5)).toBe(false);
+
+    // Budget under 2M points keeps full detail (stride 1) near camera, subsamples dense distant tiles.
+    expect(computeTileLodStride(50_000, 1_000, 2_000, 500_000)).toBe(1);
+    const farDenseStride = computeTileLodStride(800_000, 30_000, 2_000, 10_000_000);
+    expect(farDenseStride).toBeGreaterThan(1);
   });
 });

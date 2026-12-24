@@ -12,7 +12,9 @@ mod tile_registry;
 
 use wasm_bindgen::prelude::*;
 
-use crate::tile_registry::{TileRegistry, TileRegistryStats, ensure_tile_slot_cache};
+use crate::tile_registry::{
+    TileGpuDescriptor, TileRegistry, TileRegistryStats, ensure_tile_slot_cache,
+};
 use serde::Serialize;
 use uv_core::catalog::{
     Catalog, CatalogError, CatalogFormat, CatalogObject, parse_catalog, parse_fits_bytes,
@@ -190,6 +192,39 @@ impl SelectionResult {
     /// Takes ownership of the binary mask as a raw JS `Uint8Array`.
     pub fn take_mask(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.mask)
+    }
+}
+
+/// Lightweight metadata describing one per-tile GPU VBO upload (`TileGpuPayloadHandle`).
+#[derive(Debug, Clone, Serialize)]
+pub struct TileGpuPayloadMeta {
+    pub canonical_id: String,
+    pub revision: u64,
+    pub lod_tier: u8,
+    pub point_count: usize,
+    pub bounding_sphere: [f32; 4],
+}
+
+/// Zero-copy WebGL2 tile upload handle transferring typed `Float32Array` buffers out of WASM.
+#[wasm_bindgen]
+pub struct TileGpuPayloadHandle {
+    meta: TileGpuPayloadMeta,
+    positions: Vec<f32>,
+    scalars: Vec<f32>,
+}
+
+#[wasm_bindgen]
+impl TileGpuPayloadHandle {
+    pub fn meta(&self) -> Result<JsValue, JsValue> {
+        serde_wasm_bindgen::to_value(&self.meta).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    pub fn take_positions(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.positions)
+    }
+
+    pub fn take_scalars(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.scalars)
     }
 }
 
@@ -3886,6 +3921,30 @@ impl UniverseSession {
         self.compute_tiled_scalars_key(slot, metric, max_points)
             .map_err(JsValue::from_str)
     }
+
+    /// Returns lightweight descriptors (`canonical_id, revision, lod_tier, point_count`) for delta GPU sync.
+    pub fn get_tile_gpu_descriptors(&self) -> Result<JsValue, JsValue> {
+        let list = self.tile_gpu_descriptors_key();
+        serde_wasm_bindgen::to_value(&list).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Builds a zero-copy per-tile GPU upload handle (`positions`, `scalars`, `bounding_sphere`).
+    pub fn compute_single_tile_gpu_payload_fast(
+        &self,
+        slot: &str,
+        canonical_id: &str,
+        projection: &str,
+        metric: &str,
+    ) -> Result<TileGpuPayloadHandle, JsValue> {
+        let (meta, positions, scalars) = self
+            .compute_single_tile_gpu_payload_key(slot, canonical_id, projection, metric)
+            .map_err(JsValue::from_str)?;
+        Ok(TileGpuPayloadHandle {
+            meta,
+            positions,
+            scalars,
+        })
+    }
 }
 
 impl UniverseSession {
@@ -3976,6 +4035,164 @@ impl UniverseSession {
     pub fn clear_tile_registry_key(&mut self) -> TileRegistryStats {
         self.tile_registry.clear();
         self.tile_registry_stats_key()
+    }
+
+    /// Returns lightweight per-tile revision descriptors for GPU VBO delta synchronization.
+    pub fn tile_gpu_descriptors_key(&self) -> Vec<TileGpuDescriptor> {
+        self.tile_registry
+            .tiles
+            .values()
+            .map(|t| TileGpuDescriptor {
+                canonical_id: t.canonical_id.clone(),
+                revision: t.revision,
+                lod_tier: t.lod_tier,
+                point_count: t.objects.len(),
+            })
+            .collect()
+    }
+
+    /// Computes projected positions, scalars, and bounding sphere `[cx, cy, cz, r]` for ONE tile.
+    pub fn compute_single_tile_gpu_payload_key(
+        &self,
+        slot: &str,
+        canonical_id: &str,
+        projection: &str,
+        metric: &str,
+    ) -> Result<(TileGpuPayloadMeta, Vec<f32>, Vec<f32>), &'static str> {
+        let mode = parse_projection_3d(projection)?;
+        let slot_a = match slot {
+            SLOT_A => true,
+            SLOT_B => false,
+            _ => return Err(ERR_INVALID_SLOT),
+        };
+        let tile = self
+            .tile_registry
+            .tiles
+            .get(canonical_id)
+            .ok_or("error.tile.invalid_key")?;
+        let model = self.slot_model(slot)?;
+        let fallback_r = self.fallback_boundary_radius_mpc(model);
+        let angular_mode = self.radial_mode == RADIAL_ANGULAR;
+        ensure_tile_slot_cache(
+            tile,
+            slot_a,
+            model,
+            &self.numerics,
+            self.topology,
+            angular_mode,
+            fallback_r,
+        )?;
+
+        let signature = model.metric_signature();
+        let r0 = model.curvature_radius();
+        let cache = tile.slot_cache(slot_a).borrow();
+        let embedded = cache.embedded_4d.as_deref().unwrap_or(&[]);
+        let distances = cache.distances_mpc.as_deref().unwrap_or(&[]);
+        let point_count = embedded.len();
+        let mut positions = Vec::with_capacity(point_count * STRIDE_XYZ);
+
+        let mut min_xyz = [f64::INFINITY; 3];
+        let mut max_xyz = [f64::NEG_INFINITY; 3];
+        for (idx, &p) in embedded.iter().enumerate() {
+            let is_valid = distances.get(idx).is_none_or(|d| d.is_finite());
+            let xyz = if !angular_mode
+                && is_valid
+                && let Ok(proj) = project_4d_to_3d(p, signature, r0, mode)
+            {
+                proj
+            } else {
+                [p.x, p.y, p.z]
+            };
+            for k in 0..3 {
+                min_xyz[k] = min_xyz[k].min(xyz[k]);
+                max_xyz[k] = max_xyz[k].max(xyz[k]);
+                positions.push(xyz[k] as f32);
+            }
+        }
+
+        let bounding_sphere = if point_count > 0 && min_xyz[0].is_finite() {
+            let cx = 0.5 * (min_xyz[0] + max_xyz[0]);
+            let cy = 0.5 * (min_xyz[1] + max_xyz[1]);
+            let cz = 0.5 * (min_xyz[2] + max_xyz[2]);
+            let dx = 0.5 * (max_xyz[0] - min_xyz[0]);
+            let dy = 0.5 * (max_xyz[1] - min_xyz[1]);
+            let dz = 0.5 * (max_xyz[2] - min_xyz[2]);
+            let r = (dx * dx + dy * dy + dz * dz).sqrt();
+            [cx as f32, cy as f32, cz as f32, r as f32]
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        };
+
+        let token = metric.trim().to_ascii_lowercase();
+        let scalars = if token == "solid" || token.is_empty() {
+            Vec::new()
+        } else {
+            match token.as_str() {
+                SCALAR_METRIC_REDSHIFT => tile.objects.iter().map(|o| o.redshift as f32).collect(),
+                SCALAR_METRIC_DISTANCE => distances.iter().map(|&d| d as f32).collect(),
+                SCALAR_METRIC_MAGNITUDE => tile
+                    .objects
+                    .iter()
+                    .map(|o| o.magnitude.map_or(f32::NAN, |m| m as f32))
+                    .collect(),
+                SCALAR_METRIC_ABS_MAGNITUDE => {
+                    let tile_cat = Catalog {
+                        name: tile.canonical_id.clone(),
+                        objects: tile.objects.clone(),
+                    };
+                    self.compute_abs_magnitudes(slot, &tile_cat)?
+                }
+                SCALAR_METRIC_AB_DIFF => {
+                    let other_model = self.slot_model(SLOT_B)?;
+                    let other_fallback = self.fallback_boundary_radius_mpc(other_model);
+                    ensure_tile_slot_cache(
+                        tile,
+                        false,
+                        other_model,
+                        &self.numerics,
+                        self.topology,
+                        angular_mode,
+                        other_fallback,
+                    )?;
+                    ensure_tile_slot_cache(
+                        tile,
+                        true,
+                        self.slot_model(SLOT_A)?,
+                        &self.numerics,
+                        self.topology,
+                        angular_mode,
+                        self.fallback_boundary_radius_mpc(self.slot_model(SLOT_A)?),
+                    )?;
+                    let ca = tile.cache_a.borrow();
+                    let cb = tile.cache_b.borrow();
+                    let da = ca.distances_mpc.as_deref().unwrap_or(&[]);
+                    let db = cb.distances_mpc.as_deref().unwrap_or(&[]);
+                    da.iter()
+                        .zip(db.iter())
+                        .map(|(&va, &vb)| {
+                            if va.is_finite() && vb.is_finite() && va > 0.0 {
+                                (((vb - va).abs() / va) * PERCENT_FACTOR) as f32
+                            } else {
+                                f32::NAN
+                            }
+                        })
+                        .collect()
+                }
+                _ => return Err(ERR_INVALID_SCALAR_METRIC),
+            }
+        };
+
+        Ok((
+            TileGpuPayloadMeta {
+                canonical_id: tile.canonical_id.clone(),
+                revision: tile.revision,
+                lod_tier: tile.lod_tier,
+                point_count,
+                bounding_sphere,
+            },
+            positions,
+            scalars,
+        ))
     }
 
     /// Returns current resident tile registry statistics (native-testable core).

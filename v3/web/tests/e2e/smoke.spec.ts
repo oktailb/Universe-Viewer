@@ -680,6 +680,38 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("online-stream-btn").click();
     await expect(page.getByTestId("online-tile-stats")).toBeVisible({ timeout: 10000 });
     await expect(page.getByTestId("online-tile-stats")).toContainText("tuile(s)");
+    await page.getByTestId("online-catalog-toggle").click();
+
+    // Enable scalar colormap in 3D tiled mode, then switch to 6 views: colors and hypercube selection must keep working.
+    await page.getByTestId("colors-toggle").click();
+    await page.getByTestId("color-by-select").selectOption("redshift");
+    await expect(page.getByTestId("color-legend")).toBeVisible();
+
+    await page.getByTestId("tab-view").click();
+    await page.getByTestId("view-mode-select").selectOption("six");
+    await expect(page.getByTestId("six-views")).toBeVisible();
+    await expect(page.getByTestId("color-legend")).toBeVisible();
+    await expect(page.getByTestId("color-legend")).toContainText("z");
+
+    await page.getByTestId("colors-toggle").click();
+
+    await page.getByTestId("tab-analysis").click();
+    await page.getByTestId("selection-mode-toggle").check();
+    const sixCanvas = page.getByTestId("six-views").locator("canvas").first();
+    const box = await sixCanvas.boundingBox();
+    expect(box).not.toBeNull();
+    if (box) {
+      await page.mouse.move(box.x + box.width * 0.05, box.y + box.height * 0.05);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.95, box.y + box.height * 0.95);
+      await page.mouse.up();
+    }
+    await expect(page.getByTestId("selection-count")).toContainText("/");
+    await expect(page.getByTestId("selection-isolate-toggle")).toBeEnabled();
+    await page.getByTestId("selection-clear-btn").click();
+    await page.getByTestId("selection-mode-toggle").uncheck();
+    await page.getByTestId("tab-view").click();
+    await page.getByTestId("view-mode-select").selectOption("morph");
 
     // Open diagnostics on N(z): global statistics must be guarded until a stratified sample is loaded.
     await page.getByTestId("diagnostics-toggle").click();
@@ -694,6 +726,7 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("diagnostics-status")).not.toContainText("Chargez un catalogue");
 
     await page.getByTestId("diagnostics-toggle").click();
+    await page.getByTestId("online-catalog-toggle").click();
     await page.getByTestId("online-reset-btn").click();
     await expect(page.getByTestId("online-tile-stats")).toBeHidden();
     expect(pageErrors).toEqual([]);

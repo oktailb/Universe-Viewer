@@ -1269,14 +1269,74 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   }
 
   private rebuildSelectionBuffers(): void {
-    this.posSelA = extractMaskedPositions(this.posA, this.selectionMask);
-    this.posSelB = extractMaskedPositions(this.posB, this.selectionMask);
-    this.scalarSelA = extractSelectedScalars(this.scalarsA, this.selectionMask);
-    this.scalarSelB = extractSelectedScalars(this.scalarsB, this.selectionMask);
+    const useTiledA = this.posA.length === 0 && this.gpuTilesA.size > 0;
+    const useTiledB = this.posB.length === 0 && this.gpuTilesB.size > 0;
+    if (useTiledA) {
+      const { posSel, scalarSel } = this.extractTiledSelection(this.gpuTilesA);
+      this.posSelA = posSel;
+      this.scalarSelA = scalarSel;
+    } else {
+      this.posSelA = extractMaskedPositions(this.posA, this.selectionMask);
+      this.scalarSelA = extractSelectedScalars(this.scalarsA, this.selectionMask);
+    }
+    if (useTiledB) {
+      const { posSel, scalarSel } = this.extractTiledSelection(this.gpuTilesB);
+      this.posSelB = posSel;
+      this.scalarSelB = scalarSel;
+    } else {
+      this.posSelB = extractMaskedPositions(this.posB, this.selectionMask);
+      this.scalarSelB = extractSelectedScalars(this.scalarsB, this.selectionMask);
+    }
     this.uploadBuffer(this.bufSelA, this.posSelA);
     this.uploadBuffer(this.bufSelB, this.posSelB);
     this.uploadBuffer(this.bufScalarSelA, this.scalarSelA);
     this.uploadBuffer(this.bufScalarSelB, this.scalarSelB);
+  }
+
+  private extractTiledSelection(tileMap: Map<string, GpuTileEntry>): {
+    posSel: Float32Array;
+    scalarSel: Float32Array;
+  } {
+    const mask = this.selectionMask;
+    if (!mask || mask.length === 0 || tileMap.size === 0) {
+      return { posSel: new Float32Array(0), scalarSel: new Float32Array(0) };
+    }
+    const sortedIds = Array.from(tileMap.keys()).sort();
+    let totalPoints = 0;
+    let selectedCount = 0;
+    for (const id of sortedIds) {
+      const tile = tileMap.get(id)!;
+      for (let i = 0; i < tile.pointCount; i += 1) {
+        if (totalPoints + i < mask.length && mask[totalPoints + i] === 1) {
+          selectedCount += 1;
+        }
+      }
+      totalPoints += tile.pointCount;
+    }
+    if (selectedCount === 0) {
+      return { posSel: new Float32Array(0), scalarSel: new Float32Array(0) };
+    }
+    const posSel = new Float32Array(selectedCount * POSITION_STRIDE);
+    const scalarSel = new Float32Array(selectedCount);
+    let globalIdx = 0;
+    let writeIdx = 0;
+    for (const id of sortedIds) {
+      const tile = tileMap.get(id)!;
+      const hasTileScalars = tile.scalars.length >= tile.pointCount;
+      for (let i = 0; i < tile.pointCount; i += 1) {
+        if (globalIdx < mask.length && mask[globalIdx] === 1) {
+          const srcBase = i * POSITION_STRIDE;
+          const dstBase = writeIdx * POSITION_STRIDE;
+          posSel[dstBase] = tile.positions[srcBase];
+          posSel[dstBase + 1] = tile.positions[srcBase + 1];
+          posSel[dstBase + 2] = tile.positions[srcBase + 2];
+          scalarSel[writeIdx] = hasTileScalars ? tile.scalars[i] : Number.NaN;
+          writeIdx += 1;
+        }
+        globalIdx += 1;
+      }
+    }
+    return { posSel, scalarSel };
   }
 
   private rebuildOutOfDomainBuffers(): void {
@@ -1521,6 +1581,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       map.set(tileId, entry);
     }
     this.recomputeGpuTileBounds(slot);
+    if (this.selectionMask) {
+      this.rebuildSelectionBuffers();
+    }
     this.render();
   }
 
@@ -1537,6 +1600,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     }
     if (removed) {
       this.recomputeGpuTileBounds(slot);
+      if (this.selectionMask) {
+        this.rebuildSelectionBuffers();
+      }
       this.render();
     }
   }
@@ -2002,7 +2068,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       }
 
       // GPU Multi-Tile Instanced LOD pass with Frustum Culling (no full-cloud re-upload).
-      if ((this.gpuTilesA.size > 0 || this.gpuTilesB.size > 0) && this.instProgram && this.quadBuf) {
+      if (!isolated && (this.gpuTilesA.size > 0 || this.gpuTilesB.size > 0) && this.instProgram && this.quadBuf) {
         const planes = extractFrustumPlanes(mvp);
         const camBasis = computeCameraBasis(this.yaw, this.pitch, this.roll, this.distance);
         const camX = camBasis.ex + this.targetX;

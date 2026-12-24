@@ -330,6 +330,7 @@ export async function bootstrap(): Promise<void> {
   let dirtyScalarsA = false;
   let dirtyScalarsB = false;
   let dirtyLookback = true;
+  let dirtySelection = false;
   let lastAgeKey = "";
   let lastCausalKey = "";
   let omegaPlaneParams: OmegaPlaneParams = { ...DEFAULT_OMEGA_PLANE_PARAMS };
@@ -536,8 +537,15 @@ export async function bootstrap(): Promise<void> {
     ui?.setSelectionSummary(null);
   };
 
+  const activeObjectCount = (): number => {
+    if (!session) {
+      return 0;
+    }
+    return session.isTiledMode() ? session.getCachedTileStats().resident_objects : session.objectCount();
+  };
+
   const evaluateSelection = async (): Promise<void> => {
-    if (!session || !ui || !activeCube || !cubeFrameRad || session.objectCount() === 0) {
+    if (!session || !ui || !activeCube || !cubeFrameRad || activeObjectCount() === 0) {
       clearSelectionState();
       return;
     }
@@ -573,7 +581,7 @@ export async function bootstrap(): Promise<void> {
   };
 
   const applyBoxSelection = (box: AxisBoxSelection): void => {
-    if (!session || session.objectCount() === 0) {
+    if (!session || activeObjectCount() === 0) {
       return;
     }
     const ra = frameDeg.raDeg * DEG_TO_RAD;
@@ -837,6 +845,9 @@ export async function bootstrap(): Promise<void> {
       }
 
       if (count === 0) {
+        if (activeCube || lastSelection || selectionLockedMask) {
+          clearSelectionState();
+        }
         ui.setComparisonReport(null);
         clearGpuTileTracking();
         sixViews.setProjections(new Float32Array(0), new Float32Array(0));
@@ -866,29 +877,27 @@ export async function bootstrap(): Promise<void> {
 
         if (activeViewMode === "six") {
           clearGpuTileTracking();
-          if (appearance.colorBy === "solid") {
-            cachedScalarsA = new Float32Array(0);
-            cachedScalarsB = new Float32Array(0);
-            renderer.setScalarsA(cachedScalarsA);
-            renderer.setScalarsB(cachedScalarsB);
-            sixViews.setScalars(cachedScalarsA, cachedScalarsB);
+          const metric = appearance.colorBy;
+          if (metric === "solid") {
+            if (cachedScalarsA.length > 0 || cachedScalarsB.length > 0 || dirtyScalarsA || dirtyScalarsB) {
+              cachedScalarsA = new Float32Array(0);
+              cachedScalarsB = new Float32Array(0);
+              sixViews.setScalars(cachedScalarsA, cachedScalarsB);
+            }
             colorsController?.updateLegend(null, appearance);
             dirtyScalarsA = false;
             dirtyScalarsB = false;
           } else {
-            const metric = appearance.colorBy;
             const catalogOnlyMetric = metric === "redshift" || metric === "magnitude";
-            if (dirtyScalarsA) {
+            if (dirtyScalarsA || cachedScalarsA.length !== count) {
               cachedScalarsA = await session.computeTiledScalars("A", metric);
-              renderer.setScalarsA(cachedScalarsA);
               dirtyScalarsA = false;
             }
-            if (abEnabled && dirtyScalarsB) {
+            if (abEnabled && (dirtyScalarsB || cachedScalarsB.length !== count)) {
               cachedScalarsB =
                 catalogOnlyMetric || metric === "ab_diff"
                   ? cachedScalarsA
                   : await session.computeTiledScalars("B", metric);
-              renderer.setScalarsB(cachedScalarsB);
               dirtyScalarsB = false;
             }
             sixViews.setScalars(cachedScalarsA, abEnabled ? cachedScalarsB : cachedScalarsA);
@@ -954,6 +963,12 @@ export async function bootstrap(): Promise<void> {
           );
         }
         await updateEarthMarkers(ra, dec, beta);
+        if (dirtySelection) {
+          dirtySelection = false;
+          if (activeCube && cubeFrameRad) {
+            await evaluateSelection();
+          }
+        }
       } else {
         if (uploadedGpuTileKey.A.size > 0 || uploadedGpuTileKey.B.size > 0) {
           clearGpuTileTracking();
@@ -1219,7 +1234,11 @@ export async function bootstrap(): Promise<void> {
   };
 
   const markTilesLoaded = (): void => {
-    clearSelectionState();
+    if (activeCube && cubeFrameRad) {
+      dirtySelection = true;
+    } else {
+      clearSelectionState();
+    }
     clearRulerState();
     dirtyA = true;
     dirtyB = true;
@@ -1504,6 +1523,10 @@ export async function bootstrap(): Promise<void> {
       }
       ui?.setProjection3dVisible(!isSix);
       renderer.setViewMode(mode);
+      if (isSix && appearance.colorBy !== "solid" && cachedScalarsA.length !== activeObjectCount()) {
+        dirtyScalarsA = true;
+        dirtyScalarsB = abEnabled;
+      }
       dirtyTopology = true;
       scheduleRefresh();
     },
@@ -1822,10 +1845,11 @@ export async function bootstrap(): Promise<void> {
             scheduleRefresh();
             return;
           }
-          colorsController?.updateLegend(
-            computeScalarBounds(cachedScalarsA, nextAppearance.scale, nextAppearance.colorBy),
-            nextAppearance,
-          );
+          const legendBounds =
+            session?.isTiledMode() && activeViewMode !== "six"
+              ? (renderer.getGpuScalarBounds?.("A") ?? null)
+              : computeScalarBounds(cachedScalarsA, nextAppearance.scale, nextAppearance.colorBy);
+          colorsController?.updateLegend(legendBounds, nextAppearance);
         },
       },
     );

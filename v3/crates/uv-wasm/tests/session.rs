@@ -1553,6 +1553,16 @@ fn session_manages_tiled_registry_clipping_lru_and_slot_reprojection() {
     assert_eq!(scalars0.len(), 3);
     assert!(meta0.bounding_sphere[3] > 0.0);
 
+    // Hypercube selection must work on active resident tiles even after diagnostic catalog replacement or clear.
+    let tiled_sel = session
+        .select_hypercube_key(
+            "A", 0.0, 0.0, 0.0, -1e6, -1e6, -1e6, -1e6, 1e6, 1e6, 1e6, 1e6,
+        )
+        .expect("tiled select_hypercube_key must succeed");
+    assert_eq!(tiled_sel.total_count, 5);
+    assert_eq!(tiled_sel.selected_count, 5);
+    assert_eq!(tiled_sel.mask, vec![1; 5]);
+
     let cleared = session.clear_tile_registry_key();
     assert!(!cleared.tiled_mode);
     assert_eq!(cleared.resident_objects, 0);

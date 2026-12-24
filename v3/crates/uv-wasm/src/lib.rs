@@ -2202,11 +2202,111 @@ impl UniverseSession {
         })
     }
 
-    /// Evaluates a 4D [`Hypercube4D`] selection in the model's projected observer basis `(P, Q, R, T)`
-    /// and returns a selection mask plus redshift/direction statistics (native-testable core).
+    fn evaluate_hypercube_selection<'a, I>(
+        pairs: I,
+        capacity: usize,
+        signature: MetricSignature,
+        basis: ProjectionBasis,
+        cube: Hypercube4D,
+    ) -> SelectionSummary
+    where
+        I: Iterator<Item = (&'a CatalogObject, Vec4)>,
+    {
+        let mut mask = Vec::with_capacity(capacity);
+        let mut selected_count = 0usize;
+        let mut z_min = f64::INFINITY;
+        let mut z_max = f64::NEG_INFINITY;
+        let mut z_sum = 0.0;
+        let mut ux_sum = 0.0;
+        let mut uy_sum = 0.0;
+        let mut uz_sum = 0.0;
+        let mut sx_sum = 0.0;
+        let mut sy_sum = 0.0;
+        let mut sz_sum = 0.0;
+        let mut px_sum = 0.0;
+        let mut py_sum = 0.0;
+        let mut pz_sum = 0.0;
+        let mut pt_sum = 0.0;
+
+        for (obj, p) in pairs {
+            let coords = Vec4 {
+                x: p.dot(basis.p, signature),
+                y: p.dot(basis.q, signature),
+                z: p.dot(basis.r, signature),
+                t: p.dot(basis.t, signature),
+            };
+            if cube.contains(coords) {
+                mask.push(1);
+                selected_count += 1;
+                if obj.redshift < z_min {
+                    z_min = obj.redshift;
+                }
+                if obj.redshift > z_max {
+                    z_max = obj.redshift;
+                }
+                z_sum += obj.redshift;
+                sx_sum += p.x;
+                sy_sum += p.y;
+                sz_sum += p.z;
+                px_sum += coords.x;
+                py_sum += coords.y;
+                pz_sum += coords.z;
+                pt_sum += coords.t;
+                let (sd, cd) = obj.dec_rad.sin_cos();
+                let (sr, cr) = obj.ra_rad.sin_cos();
+                ux_sum += cd * cr;
+                uy_sum += cd * sr;
+                uz_sum += sd;
+            } else {
+                mask.push(0);
+            }
+        }
+
+        let total_count = mask.len();
+        let (z_min_opt, z_max_opt, z_mean_opt, ra_opt, dec_opt, c_xyz, c_proj) =
+            if selected_count == 0 {
+                (None, None, None, None, None, None, None)
+            } else {
+                let norm = (ux_sum * ux_sum + uy_sum * uy_sum + uz_sum * uz_sum).sqrt();
+                let (ra_deg, dec_deg) = if norm > 0.0 {
+                    let dec = (uz_sum / norm).clamp(-1.0, 1.0).asin().to_degrees();
+                    let ra = uy_sum
+                        .atan2(ux_sum)
+                        .rem_euclid(std::f64::consts::TAU)
+                        .to_degrees();
+                    (Some(ra), Some(dec))
+                } else {
+                    (None, None)
+                };
+                let inv = 1.0 / (selected_count as f64);
+                (
+                    Some(z_min),
+                    Some(z_max),
+                    Some(z_sum * inv),
+                    ra_deg,
+                    dec_deg,
+                    Some([sx_sum * inv, sy_sum * inv, sz_sum * inv]),
+                    Some([px_sum * inv, py_sum * inv, pz_sum * inv, pt_sum * inv]),
+                )
+            };
+
+        SelectionSummary {
+            mask,
+            selected_count,
+            total_count,
+            z_min: z_min_opt,
+            z_max: z_max_opt,
+            z_mean: z_mean_opt,
+            centroid_ra_deg: ra_opt,
+            centroid_dec_deg: dec_opt,
+            centroid_xyz: c_xyz,
+            centroid_proj_xyzt: c_proj,
+        }
+    }
+
+    /// Selects all objects inside the orthogonal 4D hypercube aligned with `(observer basis, T)`.
     ///
-    /// Testing the hypercube in the rotated observer basis guarantees that dragging a box on
-    /// any of the six orthogonal projections selects the exact same objects seen inside that box.
+    /// Returns a [`SelectionSummary`] containing a `0`/`1` mask and descriptive statistics.
     #[allow(clippy::too_many_arguments)]
     pub fn select_hypercube_key(
         &self,
@@ -2224,7 +2324,6 @@ impl UniverseSession {
         max_t: f64,
     ) -> Result<SelectionSummary, &'static str> {
         let signature = self.slot_model(slot)?.metric_signature();
-        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
         let basis = ProjectionBasis::from_observer(
             ObserverFrame {
                 ra_rad,
@@ -2248,96 +2347,44 @@ impl UniverseSession {
             },
         };
 
-        self.with_slot_embedded(slot, |embedded| {
-            let mut mask = Vec::with_capacity(catalog.objects.len());
-            let mut selected_count = 0usize;
-            let mut z_min = f64::INFINITY;
-            let mut z_max = f64::NEG_INFINITY;
-            let mut z_sum = 0.0;
-            let mut ux_sum = 0.0;
-            let mut uy_sum = 0.0;
-            let mut uz_sum = 0.0;
-            let mut sx_sum = 0.0;
-            let mut sy_sum = 0.0;
-            let mut sz_sum = 0.0;
-            let mut px_sum = 0.0;
-            let mut py_sum = 0.0;
-            let mut pz_sum = 0.0;
-            let mut pt_sum = 0.0;
-
-            for (obj, &p) in catalog.objects.iter().zip(embedded.iter()) {
-                let coords = Vec4 {
-                    x: p.dot(basis.p, signature),
-                    y: p.dot(basis.q, signature),
-                    z: p.dot(basis.r, signature),
-                    t: p.dot(basis.t, signature),
-                };
-                if cube.contains(coords) {
-                    mask.push(1);
-                    selected_count += 1;
-                    if obj.redshift < z_min {
-                        z_min = obj.redshift;
+        if self.tile_registry_stats_key().tiled_mode {
+            self.ensure_all_tiles_cached(slot)?;
+            let slot_a = slot == SLOT_A;
+            let stride = self.tiled_stride(0);
+            let total_est = self.tile_registry.resident_objects.div_ceil(stride);
+            let mut objs = Vec::with_capacity(total_est);
+            let mut pts = Vec::with_capacity(total_est);
+            let mut global_idx = 0usize;
+            for tile in self.tile_registry.tiles.values() {
+                let cache = tile.slot_cache(slot_a).borrow();
+                let embedded = cache.embedded_4d.as_deref().unwrap_or(&[]);
+                for (obj, &p) in tile.objects.iter().zip(embedded.iter()) {
+                    let take = global_idx.is_multiple_of(stride);
+                    global_idx += 1;
+                    if take {
+                        objs.push(obj);
+                        pts.push(p);
                     }
-                    if obj.redshift > z_max {
-                        z_max = obj.redshift;
-                    }
-                    z_sum += obj.redshift;
-                    sx_sum += p.x;
-                    sy_sum += p.y;
-                    sz_sum += p.z;
-                    px_sum += coords.x;
-                    py_sum += coords.y;
-                    pz_sum += coords.z;
-                    pt_sum += coords.t;
-                    let (sd, cd) = obj.dec_rad.sin_cos();
-                    let (sr, cr) = obj.ra_rad.sin_cos();
-                    ux_sum += cd * cr;
-                    uy_sum += cd * sr;
-                    uz_sum += sd;
-                } else {
-                    mask.push(0);
                 }
             }
+            return Ok(Self::evaluate_hypercube_selection(
+                objs.into_iter().zip(pts),
+                total_est,
+                signature,
+                basis,
+                cube,
+            ));
+        }
 
-            let (z_min_opt, z_max_opt, z_mean_opt, ra_opt, dec_opt, c_xyz, c_proj) =
-                if selected_count == 0 {
-                    (None, None, None, None, None, None, None)
-                } else {
-                    let norm = (ux_sum * ux_sum + uy_sum * uy_sum + uz_sum * uz_sum).sqrt();
-                    let (ra_deg, dec_deg) = if norm > 0.0 {
-                        let dec = (uz_sum / norm).clamp(-1.0, 1.0).asin().to_degrees();
-                        let ra = uy_sum
-                            .atan2(ux_sum)
-                            .rem_euclid(std::f64::consts::TAU)
-                            .to_degrees();
-                        (Some(ra), Some(dec))
-                    } else {
-                        (None, None)
-                    };
-                    let inv = 1.0 / (selected_count as f64);
-                    (
-                        Some(z_min),
-                        Some(z_max),
-                        Some(z_sum * inv),
-                        ra_deg,
-                        dec_deg,
-                        Some([sx_sum * inv, sy_sum * inv, sz_sum * inv]),
-                        Some([px_sum * inv, py_sum * inv, pz_sum * inv, pt_sum * inv]),
-                    )
-                };
-
-            SelectionSummary {
-                mask,
-                selected_count,
-                total_count: catalog.objects.len(),
-                z_min: z_min_opt,
-                z_max: z_max_opt,
-                z_mean: z_mean_opt,
-                centroid_ra_deg: ra_opt,
-                centroid_dec_deg: dec_opt,
-                centroid_xyz: c_xyz,
-                centroid_proj_xyzt: c_proj,
-            }
+        let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+        self.with_slot_embedded(slot, |embedded| {
+            Self::evaluate_hypercube_selection(
+                catalog.objects.iter().zip(embedded.iter().copied()),
+                catalog.objects.len(),
+                signature,
+                basis,
+                cube,
+            )
         })
     }
 

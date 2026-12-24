@@ -314,6 +314,27 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     // Fenêtre Diagnostics : distance, temps de regard, a(t) et 1/sqrt(P(a)).
     await page.getByTestId("diagnostics-toggle").click();
     await expect(page.getByTestId("diagnostics-window")).toBeVisible();
+    const diagCanvas = page.getByTestId("diagnostics-canvas");
+    // Resizing the diagnostics window must immediately redraw cached plots without blanking.
+    await page.getByTestId("diagnostics-window").evaluate((el) => {
+      el.style.width = "600px";
+      el.style.height = "500px";
+    });
+    await expect
+      .poll(async () =>
+        diagCanvas.evaluate((c) => {
+          const canvas = c as HTMLCanvasElement;
+          const ctx = canvas.getContext("2d");
+          if (!ctx || canvas.width < 480) return 0;
+          const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          let bright = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            if (data[i] > 30 || data[i + 1] > 30 || data[i + 2] > 30) bright += 1;
+          }
+          return bright;
+        }),
+      )
+      .toBeGreaterThan(50);
     const kindSelect = page.getByTestId("diagnostics-kind-select");
     for (const kind of ["distance", "lookback", "scale_factor", "integrand", "volume_distortion"]) {
       await kindSelect.selectOption(kind);
@@ -487,6 +508,11 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     await page.getByTestId("online-catalog-toggle").click();
     await expect(page.getByTestId("online-catalog-window")).toBeVisible();
+    const hasHorizOverflow = await page.getByTestId("online-catalog-window").evaluate((win) => {
+      const body = win.querySelector(".floating-body") as HTMLElement | null;
+      return win.scrollWidth > win.clientWidth + 1 || (body ? body.scrollWidth > body.clientWidth + 1 : false);
+    });
+    expect(hasHorizOverflow).toBe(false);
     await expect(page.getByTestId("online-limit-input")).not.toHaveAttribute("max");
     const onlineSources = await page
       .getByTestId("online-source-select")

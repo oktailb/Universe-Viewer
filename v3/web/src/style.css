@@ -616,7 +616,7 @@ input[type="file"]::file-selector-button:hover {
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
   z-index: 20;
   resize: both;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .floating-window[hidden] {
@@ -659,6 +659,7 @@ input[type="file"]::file-selector-button:hover {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .floating-body p {
@@ -1359,7 +1360,7 @@ input[type="file"]::file-selector-button:hover {
 }
 
 .online-catalog-window {
-  width: 380px;
+  width: 410px;
   left: 22.5rem;
   top: 4rem;
   right: auto;
@@ -1371,9 +1372,19 @@ input[type="file"]::file-selector-button:hover {
   gap: 0.5rem;
 }
 
+.online-body > * {
+  flex-shrink: 0;
+}
+
+.online-body select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
 .online-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.45rem;
 }
 
@@ -1383,11 +1394,13 @@ input[type="file"]::file-selector-button:hover {
   gap: 0.2rem;
   font-size: 0.74rem;
   color: var(--muted);
+  min-width: 0;
 }
 
 .online-field input,
 .online-field select {
   width: 100%;
+  min-width: 0;
 }
 
 .online-settings {
@@ -1408,12 +1421,16 @@ input[type="file"]::file-selector-button:hover {
 }
 
 .online-actions {
-  display: flex;
-  gap: 0.45rem;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
 }
 
-.online-actions .header-btn:first-child {
-  flex: 1;
+.online-actions .header-btn {
+  width: 100%;
+  min-width: 0;
+  white-space: normal;
+  text-align: center;
 }
 
 .online-progress {

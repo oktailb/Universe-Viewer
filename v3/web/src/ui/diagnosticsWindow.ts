@@ -736,12 +736,20 @@ export class DiagnosticsWindow {
     if (!canvas) {
       return;
     }
-    const nextW = host.clientWidth > 40 ? host.clientWidth : CANVAS_WIDTH_PX;
-    const nextH = host.clientHeight > 40 ? host.clientHeight : CANVAS_HEIGHT_PX;
+    if (host.clientWidth <= 40 || host.clientHeight <= 40) {
+      return;
+    }
+    const nextW = host.clientWidth;
+    const nextH = host.clientHeight;
     if (canvas.width !== nextW || canvas.height !== nextH) {
       canvas.width = nextW;
       canvas.height = nextH;
-      this.refresh();
+      if (this.lastSnapshots.length > 0) {
+        // Synchronously redraw cached curve snapshots so interactive window resizing never blanks the canvas.
+        this.renderSnapshots(this.lastSnapshots);
+      } else {
+        this.refresh();
+      }
     }
   }
 
@@ -1063,37 +1071,47 @@ export class DiagnosticsWindow {
         return;
       }
       this.lastSnapshots = snapshots;
-
-      const ctx = this.ctx;
-      const w = this.canvas.width;
-      const h = this.canvas.height;
-      ctx.fillStyle = BG_COLOR;
-      ctx.fillRect(0, 0, w, h);
-
-      const isMulti = this.multiMode && snapshots.length > 1;
-      const cols = isMulti ? 2 : 1;
-      const rows = Math.ceil(snapshots.length / cols);
-      const gap = isMulti ? MULTI_GAP_PX : 0;
-      const cellW = Math.floor((w - gap * (cols - 1)) / cols);
-      const cellH = Math.floor((h - gap * (rows - 1)) / rows);
-
-      const notes: string[] = [];
-      snapshots.forEach((snap, idx) => {
-        const col = idx % cols;
-        const row = Math.floor(idx / cols);
-        const rx = col * (cellW + gap);
-        const ry = row * (cellH + gap);
-        const note = this.drawPanelOnCanvasRect(ctx, rx, ry, cellW, cellH, snap, isMulti);
-        if (note) {
-          notes.push(note);
-        }
-      });
-
-      if (this.statusEl) {
-        this.statusEl.textContent = isMulti ? notes.join(" · ") : (notes[0] ?? "");
-      }
+      this.renderSnapshots(snapshots);
     });
     this.pendingRefresh = run;
+  }
+
+  private renderSnapshots(snapshots: DiagnosticPanelSnapshot[]): void {
+    const canvas = this.canvas;
+    const ctx = this.ctx;
+    if (!canvas || !ctx || snapshots.length === 0) {
+      return;
+    }
+    const w = canvas.width;
+    const h = canvas.height;
+    if (w <= 0 || h <= 0) {
+      return;
+    }
+    ctx.fillStyle = BG_COLOR;
+    ctx.fillRect(0, 0, w, h);
+
+    const isMulti = this.multiMode && snapshots.length > 1;
+    const cols = isMulti ? 2 : 1;
+    const rows = Math.ceil(snapshots.length / cols);
+    const gap = isMulti ? MULTI_GAP_PX : 0;
+    const cellW = Math.floor((w - gap * (cols - 1)) / cols);
+    const cellH = Math.floor((h - gap * (rows - 1)) / rows);
+
+    const notes: string[] = [];
+    snapshots.forEach((snap, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const rx = col * (cellW + gap);
+      const ry = row * (cellH + gap);
+      const note = this.drawPanelOnCanvasRect(ctx, rx, ry, cellW, cellH, snap, isMulti);
+      if (note) {
+        notes.push(note);
+      }
+    });
+
+    if (this.statusEl) {
+      this.statusEl.textContent = isMulti ? notes.join(" · ") : (notes[0] ?? "");
+    }
   }
 
   private drawPlotFrame(

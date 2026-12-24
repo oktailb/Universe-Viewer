@@ -1,35 +1,24 @@
 # Universe Viewer — ROADMAP (V3 → V4)
 
-## 1. Socle acquis (V3.1 opérationnelle)
+## 1. Socle acquis (V3.2 opérationnelle)
 
-La base scientifique, WASM et WebGL2 de **Universe Viewer V3** (`v3/`) ainsi que la montée en charge multi-millions et le catalogue multi-sources sont fonctionnels, validés et déployables :
+La base scientifique, WASM, WebGL2 et de streaming out-of-core de **Universe Viewer V3** (`v3/`) est complète, validée et déployable :
 
 - **Cœur scientifique Rust pur (`v3/crates/uv-core`)** :
-  - **13 modèles intégrés**, presets externes (`vsl.json`, `bounce_torsion.json`, `mond_effective.json`) et évaluateur live **Sandbox** (`CustomEquationModel`) avec couplage exact $c(z)$ dans $D_C(z)$ (sans biaiser $t_L(z)$), facteur de violation d'Etherington $\eta(z)$ ($D_L = (1+z)^{1+\eta} D_M$), variable transverse `dm` et traçabilité explicite des hypothèses FLRW (UI & PDF).
-  - **Cosmographie 4D & topologies compactes** : plongement exact ($S^3 \subset \mathbb{R}^4$, $H^3 \subset \mathbb{R}^{3,1}$, $\mathbb{R}^3$), projections 3D (*orthogonale, stéréographique, gnomonique*), 6 vues orthogonales, hypercube 4D, distances géodésiques exactes, bascule radiale $d_C(z) / d_A(z)$, filtre d'époque $[t_{L,\min}, t_{L,\max}]$, cône isotrope sur $S^2$ (avec $\sigma_v$), et topologies multiconnexes **tore plat $T^3$** / **dodécaèdre de Poincaré $S^3/I^*$**.
-  - **Diagnostics statistiques & plan des paramètres** : plan $(\Omega_m, \Omega_\Lambda)$, test radial $V/V_{\max}$ géométrique et pondéré de Schmidt (1968) sous limite de flux ($m_{\lim}, \alpha_\nu$), corrélations $\xi(r)$ et $\xi(r_\perp, r_\parallel)$ avec projection tangente géodésique exacte en courbure forte (sans annulation $\sqrt{1-\cos^2\theta}$), support $T^3$ / $S^3/I^*$, élagage radial $|D_C(a) - D_C(b)| \le r_{\max}$, erreurs jackknife spatiales (8 secteurs), sélection empirique lissée $S(z)$ (`EmpiricalSmoothedNz`) et catalogue aléatoire externe $R$.
-  - **Précision & robustesse** : constantes/tolérances externalisées (`v3/config/`), validation croisée Astropy ($< 10^{-8}$), tests de mutation (`cargo-mutants`) et gestion non bloquante des domaines partiels.
+  - **13 modèles intégrés**, presets externes (`vsl.json`, `bounce_torsion.json`, `mond_effective.json`) et évaluateur live **Sandbox** (`CustomEquationModel`) avec couplage exact $c(z)$ dans $D_C(z)$, facteur de violation d'Etherington $\eta(z)$, variable transverse `dm` et traçabilité FLRW (UI & PDF).
+  - **Cosmographie 4D & topologies compactes** : plongement exact ($S^3 \subset \mathbb{R}^4$, $H^3 \subset \mathbb{R}^{3,1}$, $\mathbb{R}^3$), projections 3D, 6 vues orthogonales, hypercube 4D, distances géodésiques exactes, bascule radiale $d_C(z)/d_A(z)$, filtre d'époque $[t_{L,\min}, t_{L,\max}]$, cône isotrope $S^2$ (avec $\sigma_v$), et topologies **tore plat $T^3$** / **dodécaèdre de Poincaré $S^3/I^*$**.
+  - **Diagnostics statistiques & plan des paramètres** : $(\Omega_m, \Omega_\Lambda)$, test radial $V/V_{\max}$ (géométrique et Schmidt 1968), corrélations $\xi(r)$ et $\xi(r_\perp, r_\parallel)$ (projection tangente géodésique exacte, jackknife 8 secteurs, sélection lissée $S(z)$ et catalogue aléatoire externe $R$).
+  - **Indexation spatiale HEALPix RING (`uv_core::tiles`)** : clés cosmologiquement invariantes $(RA, Dec, z)$ (`CatalogTileKey`), `ang2pix_ring` / `pix2ang_ring` / `query_disc_ring` et planification frustum/zoom avec double marge d'hystérésis $R_{\mathrm{keep}} > R_{\mathrm{load}}$ externalisée dans `v3/config/numerics.json`.
 - **Passerelle WASM (`v3/crates/uv-wasm`) & Interface Web (`v3/web`)** :
-  - Web Worker dédié (`wasmWorker.ts` / `wasmClient.ts`) avec transfert *zero-copy*, rendu WebGL2 (+ Canvas 2D), mode comparatif A/B, règle géodésique 2 clics, connecteurs locaux multi-formats (ASCII, CSV/TSV, JSON/TAP, VOTable XML, HTML, FITS, `.gz`), exports **CSV en flux segmenté (`compressCatalogCsvStream`) / VOTable / JSON / PNG / SVG / PDF**, cache IndexedDB et i18n **4 langues** (`fr`, `en`, `es`, `de`).
-  - **11 sources en ligne sans compte** avec levée du plafond à $10^6$ objets, `displayCap` étendu et **bisection adaptative récursive des tranches saturées** (zéro perte de données dans les coquilles denses) :
-    - Direct CORS : **SDSS DR17** (Galaxies / QSO), **CDS TAPVizieR** (**Milliquas v8**, **GLADE+**, **2MRS**, **6dFGS DR3**, **2dFGRS**) ;
-    - Via proxy Vite dev : **DESI DR1 (`desi_dr1.zpix`)**, **ESA Gaia DR3**, **SIMBAD TAP**.
+  - **Mode streaming caméra HEALPix × Δz à la volée** (*Step 1 : Source & Filtres → Step 2 : Caméra Live* via `tileScheduler.ts`) : registre multi-tuiles `TileRegistry` à cache indépendant par slot A/B, *clipping* disjoint sans doublons aux frontières, éviction LRU hors $R_{\mathrm{keep}}$, file HTTP bornée + annulation hors champ, connecteur HiPS/CSV statique optionnel.
+  - **Cache persistant daté (`tileCache.ts`)** : stockage binaire compressé `OPFS` + fallback `IndexedDB`, TTL différencié *Data Releases* figées vs sources évolutives (SIMBAD), vérification périodique légère de version et réinitialisation complète (`Reset sync & cache`).
+  - **Intégrité scientifique en mode tuilé** : garde-fou explicite UI & PDF sur $N(z)$, $V/V_{\max}$, $\xi$ + échantillonnage stratifié tout-ciel ($4\pi$) indépendant du cache caméra (`load_diagnostic_catalog`).
+  - **Imports & exports massifs** : 11 sources en ligne sans compte (SDSS DR17, CDS TAPVizieR, DESI DR1, SIMBAD, Gaia DR3), bisection adaptative récursive, export CSV en flux segmenté `.csv.gz`, VOTable, JSON, PNG, SVG et rapport PDF.
 
 ---
 
-## 2. Chantier majeur suivant — Streaming tuilé à la volée piloté par la caméra (LOD / Out-of-Core)
+## 2. Horizons V4 — Passage à l'échelle milliard d'objets & écosystème Python
 
-Passer d'un téléchargement séquentiel global à une architecture en deux temps (*Step 1 : source + filtres → Step 2 : streaming temps réel guidé par le frustum, le champ de vision et le zoom*), capable d'explorer des catalogues de $10^7$ à $10^9+$ objets sans saturer la RAM `wasm32` ni les serveurs distants :
-
-- **Système de tuiles cosmologique invariant par modèle (`HEALPix` $\times$ coquilles $\Delta z$)** :
-  - Indexer les tuiles en coordonnées observées $(\alpha, \delta, z)$ (ordre HEALPix $N_{\mathrm{side}}$ croissant $\times$ intervalles $[z_k, z_{k+1})$) plutôt qu'en cubes $(x, y, z)$ en Mpc, afin de conserver les mêmes tuiles en cache lors de tout changement de cosmologie ($H_0, \Omega_m, \Omega_\Lambda$, courbure, modèle A/B).
-  - Support multi-résolution / LOD progressif : vue globale en couche *coarse* (triée par magnitude ou échantillonnage déterministe), puis raffinement automatique des tuiles au cœur du frustum quand l'utilisateur zoome.
-- **Ordonnanceur réseau & résilience TAP** :
-  - *Debounce* sur les mouvements caméra (~150 ms), file de priorité par proximité au centre du champ de vision, annulation immédiate (`AbortController`) des requêtes sorties du cône visible, concurrence bornée (2–3 requêtes max) et backoff sur 429/503 ; support optionnel de catalogues pré-tuilés statiques (HiPS / Parquet HEALPix).
-- **Gestion mémoire LRU avec double marge d'hystérésis (`wasm` + GPU)** :
-  - Séparer la zone d'acquisition ($R_{\mathrm{load}}$ = frustum + anneau de garde angulaire/radial) de la zone de rétention ($R_{\mathrm{keep}} > R_{\mathrm{load}}$) et borner la RAM active par un budget configurable (ex. 2–4M sommets GPU / ~500 Mo WASM) avec éviction LRU des tuiles les plus anciennes hors champ.
-- **Cache persistant (`OPFS` / `IndexedDB`) & politique de datation** :
-  - Persister les tuiles binaires compressées par clé `(sourceId, filtersHash, releaseTag, healpixOrder, pixId, zShell)` avec métadonnées de fraîcheur (`fetchedAt`, `ttlMs`).
-  - Vérification périodique non bloquante des mises à jour au niveau de la source (version de *Data Release*, `tap_schema.tables`, `COUNT(*)` / `MAX(mjd)` — TTL long pour archives figées type SDSS DR17 / Gaia DR3, court pour catalogues vivants type SIMBAD).
-- **Cohérence statistique en mode tuilé** :
-  - Prévenir les biais de frustum et de sélection LOD dans $N(z)$, $V/V_{\max}$ et $\xi(r)$ via des requêtes d'agrégats/échantillons tout-ciel découplées du cache visuel caméra.
+- **Flux binaires colonnaires (Apache Arrow IPC / GeoParquet HEALPix)** : lecture directe par plages HTTP *Byte-Range* sur catalogues statiques pré-tuilés sans surcoût CSV/SQL.
+- **Passerelle Python (`PyO3` / `maturin`)** : exposer `uv-core` directement aux notebooks Jupyter / Astropy tout en gardant la parité mathématique exacte avec l'interface web.
+- **Rendu haute densité WebGPU / WebGL2 instancié** : calcul de niveau de détail (*Point-Cloud LOD*) côté GPU et rendu progressif à plusieurs dizaines de millions de sommets.

@@ -17,6 +17,7 @@ import {
   serializeSyncHeader,
 } from "../../src/onlineCatalogs.js";
 import { compressCatalogCsv, compressCatalogCsvStream } from "../../src/catalogStorage.js";
+import { getSourceFreshnessPolicy, PersistentTileCache } from "../../src/tileCache.js";
 import {
   computeCrossfadeAlphas,
   hexToRgb01,
@@ -697,5 +698,46 @@ describe("Frontend contracts", () => {
       key: "error.catalog.invalid_format",
       params: { detail: "fits" },
     });
+  });
+
+  it("persists tiles with per-source TTL, expiration eviction, and version invalidation", async () => {
+    const cache = new PersistentTileCache();
+    await cache.clearAll();
+
+    expect(getSourceFreshnessPolicy("sdss_galaxy").isFrozenRelease).toBe(true);
+    expect(getSourceFreshnessPolicy("simbad_extragal").ttlMs).toBeLessThan(
+      getSourceFreshnessPolicy("sdss_galaxy").ttlMs,
+    );
+
+    const t0 = 1_700_000_000_000;
+    await cache.putTile("sdss_galaxy:f1:o1_p0:z0:l0", "sdss_galaxy", "f1", "id,ra,dec,z\n1,10,5,0.2\n", t0);
+    await cache.putTile("simbad_extragal:f1:o1_p0:z0:l0", "simbad_extragal", "f1", "id,ra,dec,z\n2,10,5,0.2\n", t0);
+
+    const hitSdss = await cache.getFreshTile("sdss_galaxy:f1:o1_p0:z0:l0", "sdss_galaxy", t0 + 1_000);
+    expect(hitSdss?.csvText).toContain("1,10,5,0.2");
+
+    // 7 hours later: SIMBAD expired (6h TTL) while SDSS DR17 remains fresh (30d TTL).
+    const t7h = t0 + 7 * 3_600_000;
+    expect(await cache.getFreshTile("simbad_extragal:f1:o1_p0:z0:l0", "simbad_extragal", t7h)).toBeNull();
+    expect(await cache.getFreshTile("sdss_galaxy:f1:o1_p0:z0:l0", "sdss_galaxy", t7h)).not.toBeNull();
+
+    // Upstream version change on SDSS invalidates only SDSS tiles.
+    const origFetch = globalThis.fetch;
+    let probeCount = 1000;
+    globalThis.fetch = (async () =>
+      new Response(`n\n${probeCount}\n`, { status: 200 })) as unknown as typeof fetch;
+    try {
+      const check1 = await cache.verifySourceVersionIfDue("sdss_galaxy", t7h);
+      expect(check1?.changed).toBe(false);
+
+      probeCount = 1005;
+      const later = t7h + getSourceFreshnessPolicy("sdss_galaxy").versionCheckIntervalMs + 1000;
+      const check2 = await cache.verifySourceVersionIfDue("sdss_galaxy", later);
+      expect(check2?.changed).toBe(true);
+      expect(check2?.invalidatedTiles).toBeGreaterThanOrEqual(1);
+      expect(await cache.getFreshTile("sdss_galaxy:f1:o1_p0:z0:l0", "sdss_galaxy", later)).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

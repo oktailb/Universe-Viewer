@@ -254,6 +254,38 @@ export interface WasmSessionHandle {
     maxTotalPoints: number,
   ): Float32Array;
   compute_topology_replicas_4d_f32(slot: string, maxTotalPoints: number): Float32Array;
+  plan_camera_tiles(
+    slot: string,
+    sourceId: string,
+    filtersHash: string,
+    requestJson: string,
+  ): CameraTilePlanDto;
+  upsert_catalog_tile(
+    keyJson: string,
+    raw: string,
+    format: string,
+    accessTick: number | bigint,
+    clipToTile: boolean,
+  ): TileRegistryStatsDto;
+  touch_tiles(tileIdsJson: string, accessTick: number | bigint): TileRegistryStatsDto;
+  evict_tiles_lru(protectedIdsJson: string, maxObjects: number): TileRegistryStatsDto;
+  has_tile(canonicalId: string): boolean;
+  clear_tile_registry(): TileRegistryStatsDto;
+  get_tile_registry_stats(): TileRegistryStatsDto;
+  compute_tiled_positions_projected_f32(
+    slot: string,
+    projection: string,
+    maxPoints: number,
+  ): Float32Array;
+  compute_tiled_positions_4d_f32(slot: string, maxPoints: number): Float32Array;
+  compute_tiled_six_projections_f32(
+    slot: string,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+    maxPoints: number,
+  ): Float32Array;
+  compute_tiled_scalars_f32(slot: string, metric: string, maxPoints: number): Float32Array;
 }
 
 type WasmModule = {
@@ -265,6 +297,66 @@ type WasmModule = {
 export interface FastSelectionOutput {
   summary: Omit<SelectionSummaryDto, "mask">;
   mask: Uint8Array;
+}
+
+export interface CatalogTileKeyDto {
+  source_id: string;
+  filters_hash: string;
+  healpix_order: number;
+  pix_id: number;
+  z_shell_idx: number;
+  lod_tier: number;
+}
+
+export interface TileSkyConeDegDto {
+  ra_deg: number;
+  dec_deg: number;
+  cone_radius_deg: number;
+  z_lo: number;
+  z_hi: number;
+}
+
+export interface PlannedTileDto {
+  key: CatalogTileKeyDto;
+  query_cone: TileSkyConeDegDto;
+  angular_offset_deg: number;
+  priority_score: number;
+}
+
+export interface CameraTilePlanDto {
+  active_order: number;
+  load_center_ra_deg: number;
+  load_center_dec_deg: number;
+  load_radius_deg: number;
+  keep_radius_deg: number;
+  load_z_min: number;
+  load_z_max: number;
+  keep_z_min: number;
+  keep_z_max: number;
+  load_tiles: PlannedTileDto[];
+  keep_tile_ids: string[];
+}
+
+export interface TileRegistryStatsDto {
+  tiled_mode: boolean;
+  tile_count: number;
+  resident_objects: number;
+  estimated_bytes: number;
+  max_resident_objects: number;
+  max_gpu_points: number;
+  evictions_total: number;
+  tile_ids: string[];
+}
+
+export interface CameraFrustumRequestDto {
+  target_xyz: [number, number, number];
+  eye_xyz: [number, number, number];
+  camera_distance_mpc: number;
+  fov_y_rad: number;
+  aspect: number;
+  filter_z_min: number;
+  filter_z_max: number;
+  six_views: boolean;
 }
 
 function deserializeWorkerError(err: SerializedWorkerError): Error {
@@ -295,6 +387,16 @@ export class WasmSessionClient {
   >();
   private version = "";
   private cachedCount = 0;
+  private cachedTileStats: TileRegistryStatsDto = {
+    tiled_mode: false,
+    tile_count: 0,
+    resident_objects: 0,
+    estimated_bytes: 0,
+    max_resident_objects: 2_000_000,
+    max_gpu_points: 2_000_000,
+    evictions_total: 0,
+    tile_ids: [],
+  };
   private cachedModelIds: string[] = [];
   private cachedModels: ModelOptionDto[] = [];
   private readonly cachedSlotModel: Record<ModelSlot, string> = {
@@ -514,6 +616,14 @@ export class WasmSessionClient {
   async loadCatalog(raw: string, format: string): Promise<number> {
     const count = await this.rpc<number>("load_catalog", [raw, format]);
     this.cachedCount = count;
+    this.cachedTileStats = {
+      ...this.cachedTileStats,
+      tiled_mode: false,
+      tile_count: 0,
+      resident_objects: 0,
+      estimated_bytes: 0,
+      tile_ids: [],
+    };
     return count;
   }
 
@@ -541,6 +651,14 @@ export class WasmSessionClient {
         : [];
     const count = await this.rpc<number>("load_catalog_bytes", [bytes, format], transfer);
     this.cachedCount = count;
+    this.cachedTileStats = {
+      ...this.cachedTileStats,
+      tiled_mode: false,
+      tile_count: 0,
+      resident_objects: 0,
+      estimated_bytes: 0,
+      tile_ids: [],
+    };
     return count;
   }
 
@@ -896,5 +1014,116 @@ export class WasmSessionClient {
       ]);
     }
     return this.rpc("compute_correlation_xi_2d", [mask, binsPerp, binsPara, rMaxMpc, includeB]);
+  }
+
+  /** Synchronously returns the latest cached tile registry snapshot. */
+  getCachedTileStats(): TileRegistryStatsDto {
+    return this.cachedTileStats;
+  }
+
+  /** Returns `true` while camera-driven tiled mode holds active resident tiles. */
+  isTiledMode(): boolean {
+    return this.cachedTileStats.tiled_mode;
+  }
+
+  async planCameraTiles(
+    slot: ModelSlot,
+    sourceId: string,
+    filtersHash: string,
+    request: CameraFrustumRequestDto,
+  ): Promise<CameraTilePlanDto> {
+    return this.rpc("plan_camera_tiles", [
+      slot,
+      sourceId,
+      filtersHash,
+      JSON.stringify(request),
+    ]);
+  }
+
+  async upsertCatalogTile(
+    key: CatalogTileKeyDto,
+    raw: string,
+    format: string,
+    accessTick: number,
+    clipToTile = true,
+  ): Promise<TileRegistryStatsDto> {
+    const stats = await this.rpc<TileRegistryStatsDto>("upsert_catalog_tile", [
+      JSON.stringify(key),
+      raw,
+      format,
+      BigInt(Math.max(0, Math.trunc(accessTick))),
+      clipToTile,
+    ]);
+    this.cachedTileStats = stats;
+    return stats;
+  }
+
+  async touchTiles(tileIds: readonly string[], accessTick: number): Promise<TileRegistryStatsDto> {
+    const stats = await this.rpc<TileRegistryStatsDto>("touch_tiles", [
+      JSON.stringify(tileIds),
+      BigInt(Math.max(0, Math.trunc(accessTick))),
+    ]);
+    this.cachedTileStats = stats;
+    return stats;
+  }
+
+  async evictTilesLru(
+    protectedIds: readonly string[],
+    maxObjects = 0,
+  ): Promise<TileRegistryStatsDto> {
+    const stats = await this.rpc<TileRegistryStatsDto>("evict_tiles_lru", [
+      JSON.stringify(protectedIds),
+      maxObjects,
+    ]);
+    this.cachedTileStats = stats;
+    return stats;
+  }
+
+  hasTile(canonicalId: string): Promise<boolean> {
+    return this.rpc<boolean>("has_tile", [canonicalId]);
+  }
+
+  async clearTileRegistry(): Promise<TileRegistryStatsDto> {
+    const stats = await this.rpc<TileRegistryStatsDto>("clear_tile_registry", []);
+    this.cachedTileStats = stats;
+    return stats;
+  }
+
+  async getTileRegistryStats(): Promise<TileRegistryStatsDto> {
+    const stats = await this.rpc<TileRegistryStatsDto>("get_tile_registry_stats", []);
+    this.cachedTileStats = stats;
+    return stats;
+  }
+
+  computeTiledPositionsProjected(
+    slot: ModelSlot,
+    projection: string,
+    maxPoints = 0,
+  ): Promise<Float32Array> {
+    return this.rpc("compute_tiled_positions_projected_f32", [slot, projection, maxPoints]);
+  }
+
+  computeTiledPositions4d(slot: ModelSlot, maxPoints = 0): Promise<Float32Array> {
+    return this.rpc("compute_tiled_positions_4d_f32", [slot, maxPoints]);
+  }
+
+  computeTiledSixProjections(
+    slot: ModelSlot,
+    raRad: number,
+    decRad: number,
+    betaRad: number,
+    maxPoints = 0,
+  ): Promise<Float32Array> {
+    return this.rpc("compute_tiled_six_projections_f32", [
+      slot,
+      raRad,
+      decRad,
+      betaRad,
+      maxPoints,
+    ]);
+  }
+
+  computeTiledScalars(slot: ModelSlot, metric: string, maxPoints = 0): Promise<Float32Array> {
+    return this.rpc("compute_tiled_scalars_f32", [slot, metric, maxPoints]);
   }
 }

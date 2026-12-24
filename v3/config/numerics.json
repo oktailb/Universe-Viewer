@@ -7,5 +7,16 @@
   "volume_table_steps": 512,
   "distance_table_steps": 512,
   "flat_curvature_epsilon": 1e-12,
-  "small_chi_taylor_threshold": 1e-2
+  "small_chi_taylor_threshold": 1e-2,
+  "tiling": {
+    "z_shell_width": 0.25,
+    "base_healpix_order": 1,
+    "max_healpix_order": 4,
+    "hysteresis_keep_scale": 1.45,
+    "radial_guard_fraction": 0.25,
+    "max_resident_objects": 2000000,
+    "max_gpu_points": 2000000,
+    "max_concurrent_requests": 3,
+    "camera_debounce_ms": 150
+  }
 }

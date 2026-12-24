@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{ModelError, ParameterSpec};
 use crate::numerics::QuadratureConfig;
+use crate::tiles::TileConfig;
 
 /// Embedded default numerical configuration sourced from `v3/config/numerics.json`.
 pub const DEFAULT_NUMERICS_CONFIG_JSON: &str = include_str!("../../../config/numerics.json");
@@ -75,6 +76,9 @@ pub struct NumericsConfig {
     pub flat_curvature_epsilon: f64,
     /// Threshold $\chi < \chi_{\mathrm{eps}}$ below which Taylor series are used for $V_C(z)$.
     pub small_chi_taylor_threshold: f64,
+    /// Camera-driven HEALPix $\times$ redshift tiling and LRU hysteresis parameters.
+    #[serde(default)]
+    pub tiling: TileConfig,
 }
 
 impl NumericsConfig {
@@ -118,6 +122,7 @@ impl NumericsConfig {
             "small_chi_taylor_threshold",
             self.small_chi_taylor_threshold,
         )?;
+        self.tiling.validate()?;
         Ok(())
     }
 }

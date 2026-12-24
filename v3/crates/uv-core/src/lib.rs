@@ -11,3 +11,4 @@ pub mod model;
 pub mod models;
 pub mod numerics;
 pub mod sandbox;
+pub mod tiles;

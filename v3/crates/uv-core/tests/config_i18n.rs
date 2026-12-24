@@ -274,6 +274,9 @@ fn all_emitted_i18n_keys_exist_in_fr_catalog() {
             "model.tired_light.description",
             "model.sandbox.name",
             "model.sandbox.description",
+            "error.tile.invalid_key",
+            "error.tile.invalid_order",
+            "error.tile.invalid_pixel",
         ]
         .into_iter()
         .map(String::from),

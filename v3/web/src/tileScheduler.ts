@@ -7,6 +7,7 @@ import {
   computeOnlineFiltersHash,
   countCsvDataRows,
   DEFAULT_SLICE_SIZE,
+  fetchPreTiledBinaryTile,
   fetchTileCsvWithRetry,
   type OnlineQueryParams,
 } from "./onlineCatalogs.js";
@@ -271,6 +272,29 @@ export class CameraTileScheduler {
       }
 
       this.cacheMisses += 1;
+      if (paramsSnapshot.hipsBaseUrl) {
+        const binBytes = await fetchPreTiledBinaryTile(
+          paramsSnapshot.hipsBaseUrl,
+          planned.key,
+          (paramsSnapshot.timeoutSec ?? 25) * 1000,
+          signal,
+        );
+        if (signal.aborted || !this.running) {
+          return;
+        }
+        if (binBytes && binBytes.byteLength >= 8) {
+          this.accessTick += 1;
+          const stats = await this.deps.session.upsertCatalogTileBytes(
+            planned.key,
+            binBytes,
+            this.accessTick,
+            true,
+          );
+          this.deps.onTilesUpdated(stats);
+          this.emitStatus();
+          return;
+        }
+      }
       const sliceLimit = paramsSnapshot.sliceSize ?? DEFAULT_SLICE_SIZE;
       const subStack: { z_lo: number; z_hi: number; depth: number }[] = [
         {

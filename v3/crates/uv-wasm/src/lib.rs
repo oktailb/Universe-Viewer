@@ -17,6 +17,9 @@ use serde::Serialize;
 use uv_core::catalog::{
     Catalog, CatalogError, CatalogFormat, CatalogObject, parse_catalog, parse_fits_bytes,
 };
+use uv_core::columnar::{
+    export_objects_arrow_ipc, export_objects_uvcol, is_columnar_magic, parse_columnar_bytes,
+};
 use uv_core::config::{CustomModelConfig, NumericsConfig, PhysicalConstants};
 use uv_core::diagnostics::{
     ComparisonReport, Correlation2DReport, CorrelationOptions, CorrelationReport, Curve2D,
@@ -60,6 +63,8 @@ const FORMAT_JSON: &str = "json";
 const FORMAT_HTML: &str = "html";
 const FORMAT_HTM: &str = "htm";
 const FORMAT_FITS: &str = "fits";
+const FORMAT_UVCOL: &str = "uvcol";
+const FORMAT_ARROW: &str = "arrow";
 
 /// Flat float32 components per embedded 3D point `(x, y, z)`.
 const STRIDE_XYZ: usize = 3;
@@ -1460,6 +1465,10 @@ impl UniverseSession {
     fn parse_catalog_bytes_shared(bytes: &[u8], format: &str) -> Result<Catalog, &'static str> {
         if format.trim().eq_ignore_ascii_case(FORMAT_FITS) {
             return parse_fits_bytes(bytes).map_err(|err| err.i18n_key());
+        }
+        let fmt_lower = format.trim().to_ascii_lowercase();
+        if fmt_lower == FORMAT_UVCOL || fmt_lower == FORMAT_ARROW || is_columnar_magic(bytes) {
+            return parse_columnar_bytes(bytes).map_err(|err| err.i18n_key());
         }
         let fmt = parse_format_key(format)?;
         let raw = String::from_utf8_lossy(bytes);
@@ -2971,14 +2980,59 @@ impl UniverseSession {
         Ok(self.merge_catalog_dedup(catalog))
     }
 
-    /// Loads a binary or text catalog buffer (`"fits"`, `"votable_xml"`, `"csv"`, etc.) into WASM memory.
+    /// Loads a binary or text catalog buffer (`"fits"`, `"uvcol"`, `"arrow"`, `"votable_xml"`, `"csv"`, etc.) into WASM memory.
     pub fn load_catalog_bytes(&mut self, bytes: &[u8], format: &str) -> Result<usize, JsValue> {
         if format.trim().eq_ignore_ascii_case(FORMAT_FITS) {
             let catalog = parse_fits_bytes(bytes).map_err(catalog_error_to_js)?;
             return Ok(self.store_catalog(catalog));
         }
+        let fmt_lower = format.trim().to_ascii_lowercase();
+        if fmt_lower == FORMAT_UVCOL || fmt_lower == FORMAT_ARROW || is_columnar_magic(bytes) {
+            let catalog = parse_columnar_bytes(bytes).map_err(catalog_error_to_js)?;
+            return Ok(self.store_catalog(catalog));
+        }
         let raw = String::from_utf8_lossy(bytes);
         self.load_catalog(&raw, format)
+    }
+
+    /// Exports the active catalog or selection as compact `UVC1` binary columnar bytes.
+    pub fn export_catalog_uvcol_bytes(
+        &self,
+        mask: &[u8],
+        compact_f32: bool,
+    ) -> Result<Vec<u8>, JsValue> {
+        let selected = self.selected_objects(mask).map_err(JsValue::from_str)?;
+        Ok(export_objects_uvcol(&selected, compact_f32))
+    }
+
+    /// Exports the active catalog or selection as an Apache Arrow IPC File (`ARROW1`).
+    pub fn export_catalog_arrow_bytes(&self, mask: &[u8]) -> Result<Vec<u8>, JsValue> {
+        let selected = self.selected_objects(mask).map_err(JsValue::from_str)?;
+        Ok(export_objects_arrow_ipc(&selected))
+    }
+
+    /// Parses binary columnar bytes (`UVC1` or `ARROW1`) directly into one resident camera tile.
+    pub fn upsert_catalog_tile_bytes(
+        &mut self,
+        key_json: &str,
+        bytes: &[u8],
+        access_tick: u64,
+        clip_to_tile: bool,
+    ) -> Result<JsValue, JsValue> {
+        let key: CatalogTileKey = serde_json::from_str(key_json)
+            .map_err(|_| JsValue::from_str("error.tile.invalid_key"))?;
+        let catalog = parse_columnar_bytes(bytes).map_err(catalog_error_to_js)?;
+        self.tile_registry
+            .upsert(
+                key,
+                catalog.objects,
+                &self.numerics.tiling,
+                access_tick,
+                clip_to_tile,
+            )
+            .map_err(JsValue::from_str)?;
+        let stats = self.tile_registry_stats_key();
+        serde_wasm_bindgen::to_value(&stats).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 
     /// Compiles and binds a live Sandbox equation model (`"sandbox_custom"`) to `slot`.

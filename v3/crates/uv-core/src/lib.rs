@@ -4,6 +4,7 @@
 //! to WebAssembly (`uv-wasm`), or as future Python bindings (`PyO3`).
 
 pub mod catalog;
+pub mod columnar;
 pub mod config;
 pub mod diagnostics;
 pub mod geometry;

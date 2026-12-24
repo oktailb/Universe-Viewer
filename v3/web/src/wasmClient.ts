@@ -58,6 +58,8 @@ export interface WasmSessionHandle {
   ): string;
   export_catalog_votable_xml(mask: Uint8Array): string;
   export_catalog_json(mask: Uint8Array): string;
+  export_catalog_uvcol_bytes(mask: Uint8Array, compactF32: boolean): Uint8Array;
+  export_catalog_arrow_bytes(mask: Uint8Array): Uint8Array;
   load_catalog_bytes(bytes: Uint8Array, format: string): number;
   set_sandbox_model(
     slot: string,
@@ -265,6 +267,12 @@ export interface WasmSessionHandle {
     keyJson: string,
     raw: string,
     format: string,
+    accessTick: number | bigint,
+    clipToTile: boolean,
+  ): TileRegistryStatsDto;
+  upsert_catalog_tile_bytes(
+    keyJson: string,
+    bytes: Uint8Array,
     accessTick: number | bigint,
     clipToTile: boolean,
   ): TileRegistryStatsDto;
@@ -1053,6 +1061,34 @@ export class WasmSessionClient {
       filtersHash,
       JSON.stringify(request),
     ]);
+  }
+
+  exportCatalogArrowBytes(mask: Uint8Array): Promise<Uint8Array> {
+    return this.rpc("export_catalog_arrow_bytes", [mask]);
+  }
+
+  exportCatalogUvcolBytes(mask: Uint8Array, compactF32 = false): Promise<Uint8Array> {
+    return this.rpc("export_catalog_uvcol_bytes", [mask, compactF32]);
+  }
+
+  async upsertCatalogTileBytes(
+    key: CatalogTileKeyDto,
+    bytes: Uint8Array,
+    accessTick: number,
+    clipToTile = true,
+    transferBuffer = true,
+  ): Promise<TileRegistryStatsDto> {
+    const transfer =
+      transferBuffer && bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0
+        ? [bytes.buffer]
+        : [];
+    const stats = await this.rpc<TileRegistryStatsDto>(
+      "upsert_catalog_tile_bytes",
+      [JSON.stringify(key), bytes, BigInt(Math.max(0, Math.trunc(accessTick))), clipToTile],
+      transfer,
+    );
+    this.cachedTileStats = stats;
+    return stats;
   }
 
   async upsertCatalogTile(

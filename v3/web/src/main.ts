@@ -113,6 +113,8 @@ const FORMAT_JSON = "json";
 const FORMAT_VOTABLE = "votable_xml";
 const FORMAT_HTML = "html";
 const FORMAT_FITS = "fits";
+const FORMAT_UVCOL = "uvcol";
+const FORMAT_ARROW = "arrow";
 
 const DEFAULT_H0_GYR = 67.66;
 const DIAGNOSTIC_CURVE_SAMPLES = 96;
@@ -146,6 +148,12 @@ export function inferCatalogFormat(filename: string): string {
   }
   if (uncompressed.endsWith(".fits") || uncompressed.endsWith(".fit")) {
     return FORMAT_FITS;
+  }
+  if (uncompressed.endsWith(".uvc") || uncompressed.endsWith(".uvcol")) {
+    return FORMAT_UVCOL;
+  }
+  if (uncompressed.endsWith(".arrow") || uncompressed.endsWith(".ipc") || uncompressed.endsWith(".feather")) {
+    return FORMAT_ARROW;
   }
   return FORMAT_ASCII;
 }

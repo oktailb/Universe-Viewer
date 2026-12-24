@@ -15,6 +15,7 @@ import {
   computeOnlineFiltersHash,
   DEFAULT_ONLINE_QUERY_PARAMS,
   extractSyncStateFromText,
+  fetchHttpByteRange,
   fetchOnlineCatalogChunked,
   serializeSyncHeader,
 } from "../../src/onlineCatalogs.js";
@@ -157,6 +158,8 @@ describe("Frontend contracts", () => {
     expect(inferCatalogFormat("desi_zcat.fits")).toBe("fits");
     expect(inferCatalogFormat("sdss.FIT")).toBe("fits");
     expect(inferCatalogFormat("catalog.fits.gz")).toBe("fits");
+    expect(inferCatalogFormat("survey.uvc")).toBe("uvcol");
+    expect(inferCatalogFormat("survey.arrow")).toBe("arrow");
     expect(inferCatalogFormat("1000.html")).toBe("html");
     expect(inferCatalogFormat("export.htm.gz")).toBe("html");
   });
@@ -882,6 +885,16 @@ describe("Frontend contracts", () => {
       expect(resident.get(cid)).not.toContain("SAT0");
       expect(resident.get(cid)).toContain("CLEAN1");
       scheduler.stop();
+
+      // HTTP Byte-Range helper sends exact Range header for partial static columnar reads.
+      let rangeHdr = "";
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        rangeHdr = new Headers(init?.headers).get("Range") ?? "";
+        return new Response(new Uint8Array([85, 86, 67, 49]), { status: 206 });
+      }) as unknown as typeof fetch;
+      const sliceBytes = await fetchHttpByteRange("https://cdn.example/cat.uvc", 0, 31, 2000);
+      expect(rangeHdr).toBe("bytes=0-31");
+      expect(Array.from(sliceBytes)).toEqual([85, 86, 67, 49]);
     } finally {
       globalThis.fetch = origFetch;
     }

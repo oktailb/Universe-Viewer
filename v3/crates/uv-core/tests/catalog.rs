@@ -1033,3 +1033,64 @@ fn parses_csv_beyond_one_million_objects() {
     assert!(parsed.objects[0].id.is_none());
     assert!((parsed.objects[TARGET_COUNT - 1].redshift - (0.05 + 999.0 * 0.002)).abs() < 1e-6);
 }
+
+#[test]
+fn parses_and_exports_binary_columnar_uvcol_and_arrow_ipc() {
+    use uv_core::catalog::CatalogObject;
+    use uv_core::columnar::{
+        export_objects_arrow_ipc, export_objects_uvcol, parse_columnar_bytes, parse_uvcol_header,
+    };
+
+    let objs = [
+        CatalogObject {
+            id: Some("COL-1".to_string()),
+            ra_rad: 120.5_f64.to_radians(),
+            dec_rad: -23.25_f64.to_radians(),
+            redshift: 0.42,
+            magnitude: Some(18.75),
+        },
+        CatalogObject {
+            id: None,
+            ra_rad: 359.75_f64.to_radians(),
+            dec_rad: 41.0_f64.to_radians(),
+            redshift: 1.85,
+            magnitude: None,
+        },
+    ];
+    let refs: Vec<&CatalogObject> = objs.iter().collect();
+
+    // UVC1 f64 roundtrip + 32-byte Byte-Range header offsets check.
+    let uvc_f64 = export_objects_uvcol(&refs, false);
+    let hdr = parse_uvcol_header(&uvc_f64[..32]).unwrap();
+    assert_eq!(hdr.row_count, 2);
+    assert!(!hdr.f32_coords);
+    assert!(hdr.has_magnitude);
+    assert!(hdr.has_ids);
+    assert_eq!(hdr.ra_offset, 32);
+    assert_eq!(hdr.dec_offset, 32 + 16);
+    assert_eq!(hdr.z_offset, 32 + 32);
+
+    let decoded_uvc = parse_columnar_bytes(&uvc_f64).unwrap();
+    assert_eq!(decoded_uvc.objects.len(), 2);
+    assert_eq!(decoded_uvc.objects[0].id.as_deref(), Some("COL-1"));
+    assert!((decoded_uvc.objects[0].ra_rad - objs[0].ra_rad).abs() < 1e-12);
+    assert!((decoded_uvc.objects[1].redshift - 1.85).abs() < 1e-12);
+    assert!(decoded_uvc.objects[1].magnitude.is_none());
+
+    // Compact f32 UVC1 roundtrip.
+    let uvc_f32 = export_objects_uvcol(&refs, true);
+    let decoded_f32 = parse_columnar_bytes(&uvc_f32).unwrap();
+    assert_eq!(decoded_f32.objects.len(), 2);
+    assert!((decoded_f32.objects[0].redshift - 0.42).abs() < 1e-6);
+
+    // Standards-compliant Apache Arrow IPC File (ARROW1) roundtrip.
+    let arrow_bytes = export_objects_arrow_ipc(&refs);
+    assert!(arrow_bytes.starts_with(b"ARROW1"));
+    let decoded_arrow = parse_columnar_bytes(&arrow_bytes).unwrap();
+    assert_eq!(decoded_arrow.objects.len(), 2);
+    assert!((decoded_arrow.objects[0].ra_rad - objs[0].ra_rad).abs() < 1e-12);
+    assert!((decoded_arrow.objects[0].dec_rad - objs[0].dec_rad).abs() < 1e-12);
+    assert!((decoded_arrow.objects[0].redshift - 0.42).abs() < 1e-12);
+    assert!((decoded_arrow.objects[0].magnitude.unwrap() - 18.75).abs() < 1e-12);
+    assert!(decoded_arrow.objects[1].magnitude.is_none());
+}

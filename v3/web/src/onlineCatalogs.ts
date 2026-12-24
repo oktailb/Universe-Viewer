@@ -661,6 +661,95 @@ export function buildTileQuerySpec(
   );
 }
 
+/**
+ * Fetches an arbitrary HTTP byte slice (`Range: bytes=start-end`) for partial out-of-core
+ * reads on static columnar (`UVC1` / `ARROW1`) archives without downloading full multi-GB files.
+ */
+export async function fetchHttpByteRange(
+  url: string,
+  startByte: number,
+  endByte: number,
+  timeoutMs = DEFAULT_SLICE_TIMEOUT_SEC * MS_PER_SEC,
+  userSignal?: AbortSignal,
+): Promise<Uint8Array> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onUserAbort = () => controller.abort();
+  userSignal?.addEventListener("abort", onUserAbort, { once: true });
+
+  try {
+    const headers = new Headers({
+      Range: `bytes=${Math.max(0, Math.floor(startByte))}-${Math.max(0, Math.floor(endByte))}`,
+    });
+    const res = await fetch(url, { headers, signal: controller.signal });
+    if (!res.ok) {
+      throw new OnlineCatalogError("error.online.http", { status: res.status });
+    }
+    return new Uint8Array(await res.arrayBuffer());
+  } catch (err) {
+    if (err instanceof OnlineCatalogError) {
+      throw err;
+    }
+    if (userSignal?.aborted) {
+      throw err;
+    }
+    if (timedOut) {
+      throw new OnlineCatalogError("error.online.timeout");
+    }
+    throw new OnlineCatalogError("error.online.network");
+  } finally {
+    clearTimeout(timer);
+    userSignal?.removeEventListener("abort", onUserAbort);
+  }
+}
+
+/**
+ * Attempts to fetch a binary pre-tiled static columnar file (`Norder{o}/Dir{d}/Npix{p}_z{s}.uvc`
+ * or `.arrow`) when `hipsBaseUrl` is configured, returning `null` if unavailable.
+ */
+export async function fetchPreTiledBinaryTile(
+  hipsBaseUrl: string,
+  tileKey: { healpix_order: number; pix_id: number; z_shell_idx: number },
+  timeoutMs: number,
+  userSignal?: AbortSignal,
+): Promise<Uint8Array | null> {
+  const base = hipsBaseUrl.trim().replace(/\/+$/, "");
+  if (!base) {
+    return null;
+  }
+  const dir = Math.floor(tileKey.pix_id / 10000) * 10000;
+  for (const ext of ["uvc", "arrow"] as const) {
+    if (userSignal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    const url = `${base}/Norder${tileKey.healpix_order}/Dir${dir}/Npix${tileKey.pix_id}_z${tileKey.z_shell_idx}.${ext}`;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const onAbort = () => controller.abort();
+      userSignal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        if (res.ok) {
+          return new Uint8Array(await res.arrayBuffer());
+        }
+      } finally {
+        clearTimeout(timer);
+        userSignal?.removeEventListener("abort", onAbort);
+      }
+    } catch (err) {
+      if (userSignal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        throw err;
+      }
+    }
+  }
+  return null;
+}
+
 /** Fetches a single SQL/ADQL query CSV (or optional pre-tiled static HiPS tile URL) with retries. */
 export async function fetchTileCsvWithRetry(
   rawParams: OnlineQueryParams,

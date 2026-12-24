@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 uv-core = { path = "../uv-core" }
 serde.workspace = true
+serde_json.workspace = true
 wasm-bindgen.workspace = true
 serde-wasm-bindgen.workspace = true
 

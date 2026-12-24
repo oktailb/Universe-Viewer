@@ -1401,3 +1401,117 @@ fn session_exports_chunked_csv_identically_to_full_export() {
         .unwrap();
     assert_eq!(format!("{c1}{c2}{c3}"), full);
 }
+
+#[test]
+fn session_manages_tiled_registry_clipping_lru_and_slot_reprojection() {
+    use uv_core::tiles::{CatalogTileKey, ang2pix_ring, nside_for_order, pix2ang_ring};
+
+    let mut session = UniverseSession::new();
+    let order = 1u8;
+    let nside = nside_for_order(order).unwrap();
+    let (ra0, dec0) = pix2ang_ring(nside, 0).unwrap();
+    let (ra1, dec1) = pix2ang_ring(nside, 5).unwrap();
+    assert_eq!(ang2pix_ring(nside, ra0, dec0).unwrap(), 0);
+    assert_eq!(ang2pix_ring(nside, ra1, dec1).unwrap(), 5);
+
+    let key0 = CatalogTileKey {
+        source_id: "sdss_galaxy".to_string(),
+        filters_hash: "z0_1".to_string(),
+        healpix_order: order,
+        pix_id: 0,
+        z_shell_idx: 0,
+        lod_tier: 0,
+    };
+    let key1 = CatalogTileKey {
+        source_id: "sdss_galaxy".to_string(),
+        filters_hash: "z0_1".to_string(),
+        healpix_order: order,
+        pix_id: 5,
+        z_shell_idx: 1,
+        lod_tier: 0,
+    };
+    let key2 = CatalogTileKey {
+        source_id: "sdss_galaxy".to_string(),
+        filters_hash: "z0_1".to_string(),
+        healpix_order: order,
+        pix_id: 6,
+        z_shell_idx: 0,
+        lod_tier: 0,
+    };
+
+    // With clip_to_tile = true, overlapping entries from pix 5 or shell 1 must be excluded from tile 0.
+    let csv0 = format!(
+        "id,ra_deg,dec_deg,z,mag\nA,{},{},0.10,18.0\nB,{},{},0.12,18.5\nOUT_PIX,{},{},0.10,19.0\nOUT_Z,{},{},0.40,19.2\n",
+        ra0.to_degrees(),
+        dec0.to_degrees(),
+        ra0.to_degrees(),
+        dec0.to_degrees(),
+        ra1.to_degrees(),
+        dec1.to_degrees(),
+        ra0.to_degrees(),
+        dec0.to_degrees(),
+    );
+    let stats0 = session
+        .upsert_catalog_tile_key(key0.clone(), &csv0, "csv", 1, true)
+        .unwrap();
+    assert!(stats0.tiled_mode);
+    assert_eq!(stats0.tile_count, 1);
+    assert_eq!(stats0.resident_objects, 2);
+
+    let csv1 = format!(
+        "id,ra_deg,dec_deg,z,mag\nC,{},{},0.30,19.1\n",
+        ra1.to_degrees(),
+        dec1.to_degrees()
+    );
+    let (ra2, dec2) = pix2ang_ring(nside, 6).unwrap();
+    let csv2 = format!(
+        "id,ra_deg,dec_deg,z,mag\nD,{},{},0.15,17.8\nE,{},{},0.20,17.9\n",
+        ra2.to_degrees(),
+        dec2.to_degrees(),
+        ra2.to_degrees(),
+        dec2.to_degrees()
+    );
+    session
+        .upsert_catalog_tile_key(key1.clone(), &csv1, "csv", 2, true)
+        .unwrap();
+    let stats_all = session
+        .upsert_catalog_tile_key(key2.clone(), &csv2, "csv", 5, true)
+        .unwrap();
+    assert_eq!(stats_all.tile_count, 3);
+    assert_eq!(stats_all.resident_objects, 5);
+
+    // Projection before parameter change.
+    let pos_before = session
+        .compute_tiled_positions_projected_xyz_key("A", "orthogonal", 100)
+        .unwrap();
+    assert_eq!(pos_before.len(), 5 * 3);
+    let z_scalars = session
+        .compute_tiled_scalars_key("A", "redshift", 100)
+        .unwrap();
+    assert_eq!(z_scalars.len(), 5);
+
+    // Doubling H0 preserves all resident tiles while halving distances in Euclidean coordinates.
+    let h0_before = session.get_model_parameter_key("A", "H0").unwrap();
+    session
+        .set_model_parameter_key("A", "H0", h0_before * 2.0)
+        .unwrap();
+    let pos_after = session
+        .compute_tiled_positions_projected_xyz_key("A", "orthogonal", 100)
+        .unwrap();
+    assert_eq!(pos_after.len(), 5 * 3);
+    assert!((pos_after[0] - pos_before[0] * 0.5).abs() < 0.5);
+
+    // Touch key0 to tick 10 so key1 (tick 2, outside keep) gets evicted first under max_objects=4.
+    session.touch_tiles_key(&[key0.canonical_id()], 10);
+    let protected = vec![key2.canonical_id()];
+    let after_evict = session.evict_tiles_lru_key(&protected, 4);
+    assert_eq!(after_evict.evictions_total, 1);
+    assert_eq!(after_evict.resident_objects, 4);
+    assert!(!after_evict.tile_ids.contains(&key1.canonical_id()));
+    assert!(after_evict.tile_ids.contains(&key0.canonical_id()));
+    assert!(after_evict.tile_ids.contains(&key2.canonical_id()));
+
+    let cleared = session.clear_tile_registry_key();
+    assert!(!cleared.tiled_mode);
+    assert_eq!(cleared.resident_objects, 0);
+}

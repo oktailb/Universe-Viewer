@@ -1,28 +1,46 @@
-# TODO — Chantiers techniques et scientifiques à venir (V3)
+# TODO — Chantiers techniques à venir (Streaming tuilé & LOD caméra)
 
-Les chantiers précédents — socle 4D/Hermite, diagnostics $\xi(r)$ / $\xi(r_\perp, r_\parallel)$ / $V/V_{\max}$ de Schmidt, sélection empirique $S(z)$ (`EmpiricalSmoothedNz`), catalogue aléatoire externe $R$, projection tangente géodésique exacte sur $S^3$/$H^3$, topologies compactes $T^3$ et $S^3/I^*$, et couplage Sandbox $c(z)$ / Etherington $\eta(z)$ — sont **terminés et archivés dans l'historique Git**.
+Les chantiers précédents — socle 4D/Hermite, vigilance statistique/géométrique/Sandbox, montée en charge $> 10^6$ objets, streaming CSV, 11 sources en ligne (SDSS, CDS TAPVizieR, DESI DR1, SIMBAD, Gaia DR3) et bisection adaptative récursive des tranches saturées — sont **terminés et archivés dans l'historique Git**.
 
-Ce document recense uniquement les **travaux à venir sur la montée en charge multi-millions et l'extension des sources de catalogues**.
-
----
-
-## 1. Catalogues au-delà de $1\,000\,000$ d'objets (`v3/web`, `uv-wasm`)
-
-### 1.1 Levée des plafonds frontend et découpage dynamique (`onlineCatalogs.ts`, `onlineCatalogWindow.ts`, `ui/index.ts`)
-- [x] **Supprimer `MAX_TOTAL_LIMIT = 1_000_000`** : plafond supprimé dans `onlineCatalogs.ts` (`normalizeParams` et `online-limit-input`), calcul dynamique de `totalSlices` au-delà de l'ancienne borne `MAX_SLICES = 200` (sous contrainte `serverMaxSlice` par tranche HTTP).
-- [x] **Étendre le plafond d'affichage `displayCap`** (`ui/index.ts`) : paliers étendus (`2 000 000`, `5 000 000`) en plus de `0 = Illimité`.
-- [x] **Robustesse mémoire / IndexedDB / Export $> 10^6$** : export CSV en tranches (`export_catalog_csv_chunk` / `exportCatalogCsvChunk` + `compressCatalogCsvStream` via `ReadableStream` + `CompressionStream("gzip")`) à mémoire JS constante sans limite de taille de chaîne V8.
+Ce document recense exclusivement le prochain chantier d'architecture : **le chargement à la volée piloté par la caméra (tuiles HEALPix × redshift, gestion mémoire LRU et cache daté)**.
 
 ---
 
-## 2. Nouvelles sources publiques de catalogues en ligne (`onlineCatalogs.ts`, `vite.config.ts`, `i18n`)
+## 1. Indexation spatiale invariante & gestionnaire de tuiles (`uv-core`, `uv-wasm`)
 
-### 2.1 Sources directes navigateur sans proxy (CDS TAPVizieR, CORS `*`)
-- [x] **Milliquas v8** (`"VII/294/catalog"`) : requête cône / tout-ciel ADQL sur `RAJ2000, DEJ2000, z, Rmag` via `tapvizier.cds.unistra.fr`.
-- [x] **GLADE+** (`"VII/291/gladep"`) : catalogue galactique tout-ciel multi-millions (`zcmb AS z`, `Bmag`).
-- [x] **2MRS** (`"J/ApJS/199/26/table3"`), **6dFGS** (`"VII/259/spectra"`) et **2dFGRS** (`"VII/250/2dfgrs"`) : relevés locaux tout-ciel et hémisphère Sud (conversion `cz / 299792.458` pour 2MRS et 6dFGS).
+### 1.1 Partition observée $(\alpha, \delta, z)$ et multi-résolution LOD
+- [ ] **Définir le schéma `CatalogTileKey`** (`source_id`, `filters_hash`, `healpix_order`, `pix_id`, `z_shell_idx`, `lod_tier`) en coordonnées observées $(RA, Dec, z)$ pour éviter d'invalider le cache lors d'un changement de modèle cosmologique.
+- [ ] **Utilitaires HEALPix / cône visible dans `uv-core`** : calculer rapidement l'intersection du frustum caméra 4D/3D + anneau de garde avec les pixels HEALPix et les coquilles $[z_{\mathrm{lo}}, z_{\mathrm{hi}})$ sous la cosmologie active (slots A et B).
+- [ ] **Gestion multi-tuiles dans `uv-wasm`** : remplacer ou compléter le stockage monolithique `catalog: Option<Catalog>` par un registre de tuiles actives capables d'être insérées, re-projetées vers GPU (`Float32Array`) et déchargées indépendamment sans re-télécharger les tuiles voisines.
 
-### 2.2 Sources via proxy Vite dev (NOIRLab Data Lab & SIMBAD)
-- [x] **DESI DR1 (`desi_dr1.zpix`)** : proxy `/api/tap-proxy/datalab` vers `https://datalab.noirlab.edu/tap/sync` et profils `desi_dr1_galaxy` / `desi_dr1_qso` (`mean_fiber_ra AS ra, mean_fiber_dec AS dec, z`, `zwarn = 0`).
-- [x] **SIMBAD TAP (`basic`)** : proxy `/api/tap-proxy/simbad` vers `https://simbad.cds.unistra.fr/simbad/sim-tap/sync` et profil `simbad_extragal` (`main_id, ra, dec, rvz_redshift AS z`).
-- [x] **Contrats UI, i18n (4 langues) et tests** : libellés `ui.online.source.*` dans `fr/en/es/de.json`, généralisation de la note proxy pour toutes les sources `requiresDevProxy` et tests unitaires dans `contracts.test.ts`.
+---
+
+## 2. Ordonnanceur de streaming & boucle caméra (`v3/web`)
+
+### 2.1 Workflow Step 1 (Source & Filtres) → Step 2 (Caméra Live)
+- [ ] **Séparer la configuration logique du flux live** dans `onlineCatalogWindow.ts` / `main.ts` : bouton/mode « Explorer à la volée (tuiles caméra) » en complément de l'import complet borné.
+- [ ] **Planificateur FoV / Zoom (`tileScheduler.ts`)** : traduire `(cameraFoV, zoom, projection3d, frame, cosmology)` en ensemble ordonné de tuiles prioritaires (centre du champ d'abord, couche LOD grossière avant détail fin).
+- [ ] **Contrôle réseau TAP / HTTP** : *debounce* sur mouvement caméra (~150 ms), file d'attente bornée (max 2–3 requêtes simultanées), annulation `AbortController` des requêtes hors frustum et backoff sur 429/503 ; anticiper un connecteur optionnel pour archives pré-tuilées statiques (HiPS / Parquet).
+
+---
+
+## 3. Déchargement mémoire avec marge d'hystérésis (`uv-wasm`, `renderer`)
+
+### 3.1 Budget RAM/GPU et éviction LRU
+- [ ] **Double enveloppe d'hystérésis** : charger dans $R_{\mathrm{load}}$ (frustum + marge angulaire/radiale configurable pour absorber les petits pans/rotations) et ne marquer éligible au déchargement que hors d'une enveloppe élargie $R_{\mathrm{keep}} > R_{\mathrm{load}}$.
+- [ ] **Cache LRU borné en mémoire** : plafonner le nombre d'objets / octets conservés en mémoire WASM et buffers WebGL2, avec déchargement automatique des tuiles hors champ les moins récemment utilisées et compteur live dans l'UI.
+
+---
+
+## 4. Cache persistant, datation & vérification des mises à jour (`v3/web`)
+
+### 4.1 Stockage local rapide & fraîcheur des données
+- [ ] **Stockage tuile binaire (`OPFS` avec fallback `IndexedDB`)** : persister chaque tuile avec horodatage `fetchedAt`, `ttlMs` et empreinte `(source, filtersHash, releaseTag)` pour rechargement instantané hors-ligne/sans download.
+- [ ] **Contrôle périodique de version par source** : interroger périodiquement (au montage ou à intervalle configurable) la fraîcheur de la source (`tap_schema.tables`, `COUNT(*)` / `MAX(mjd)` léger selon la source — TTL long pour *Data Releases* figées SDSS DR17 / Gaia DR3 / DESI DR1, TTL court pour sources évolutives type SIMBAD) afin d'invalider sélectivement les tuiles obsolètes.
+
+---
+
+## 5. Intégrité scientifique des diagnostics en mode tuilé (`uv-core`, `web`)
+
+### 5.1 Séparation rendu caméra / échantillonnage statistique
+- [ ] **Garde-fou explicite UI & PDF** : interdire ou avertir clairement lorsqu'un diagnostic global ($N(z)$, $V/V_{\max}$, $\xi(r)$) est sollicité alors que seul un sous-ensemble partiel FoV/LOD est monté en RAM, et proposer l'échantillonnage stratifié tout-ciel dédié indépendant du cache de rendu caméra.

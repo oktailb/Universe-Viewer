@@ -3728,6 +3728,23 @@ impl UniverseSession {
         serde_wasm_bindgen::to_value(&stats).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 
+    /// Parses and incrementally appends a non-saturated redshift sub-slice to a resident tile.
+    pub fn append_catalog_tile_chunk(
+        &mut self,
+        key_json: &str,
+        raw: &str,
+        format: &str,
+        access_tick: u64,
+        clip_to_tile: bool,
+    ) -> Result<JsValue, JsValue> {
+        let key: CatalogTileKey = serde_json::from_str(key_json)
+            .map_err(|_| JsValue::from_str("error.tile.invalid_key"))?;
+        let stats = self
+            .append_catalog_tile_chunk_key(key, raw, format, access_tick, clip_to_tile)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&stats).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
     /// Updates LRU `last_access_tick` stamps for all currently visible / retained tile IDs.
     pub fn touch_tiles(
         &mut self,
@@ -3853,6 +3870,28 @@ impl UniverseSession {
             &self.numerics.tiling,
             access_tick,
             clip_to_tile,
+        )?;
+        Ok(self.tile_registry_stats_key())
+    }
+
+    /// Incrementally appends a redshift sub-slice to a resident tile (native-testable core).
+    pub fn append_catalog_tile_chunk_key(
+        &mut self,
+        key: CatalogTileKey,
+        raw: &str,
+        format: &str,
+        access_tick: u64,
+        clip_to_tile: bool,
+    ) -> Result<TileRegistryStats, &'static str> {
+        let fmt = parse_format_key(format)?;
+        let catalog = parse_catalog(raw, fmt).map_err(|err| err.i18n_key())?;
+        self.tile_registry.upsert_or_append(
+            key,
+            catalog.objects,
+            &self.numerics.tiling,
+            access_tick,
+            clip_to_tile,
+            true,
         )?;
         Ok(self.tile_registry_stats_key())
     }

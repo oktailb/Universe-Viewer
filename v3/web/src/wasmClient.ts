@@ -268,6 +268,13 @@ export interface WasmSessionHandle {
     accessTick: number | bigint,
     clipToTile: boolean,
   ): TileRegistryStatsDto;
+  append_catalog_tile_chunk(
+    keyJson: string,
+    raw: string,
+    format: string,
+    accessTick: number | bigint,
+    clipToTile: boolean,
+  ): TileRegistryStatsDto;
   touch_tiles(tileIdsJson: string, accessTick: number | bigint): TileRegistryStatsDto;
   evict_tiles_lru(protectedIdsJson: string, maxObjects: number): TileRegistryStatsDto;
   has_tile(canonicalId: string): boolean;
@@ -1056,6 +1063,24 @@ export class WasmSessionClient {
     clipToTile = true,
   ): Promise<TileRegistryStatsDto> {
     const stats = await this.rpc<TileRegistryStatsDto>("upsert_catalog_tile", [
+      JSON.stringify(key),
+      raw,
+      format,
+      BigInt(Math.max(0, Math.trunc(accessTick))),
+      clipToTile,
+    ]);
+    this.cachedTileStats = stats;
+    return stats;
+  }
+
+  async appendCatalogTileChunk(
+    key: CatalogTileKeyDto,
+    raw: string,
+    format: string,
+    accessTick: number,
+    clipToTile = true,
+  ): Promise<TileRegistryStatsDto> {
+    const stats = await this.rpc<TileRegistryStatsDto>("append_catalog_tile_chunk", [
       JSON.stringify(key),
       raw,
       format,

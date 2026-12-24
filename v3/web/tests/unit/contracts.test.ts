@@ -811,6 +811,11 @@ describe("Frontend contracts", () => {
         resident.set(tileKeyCanonicalId(key), raw);
         return fakeSession.getCachedTileStats();
       },
+      appendCatalogTileChunk: async (key: typeof mockKey, raw: string) => {
+        const cidKey = tileKeyCanonicalId(key);
+        resident.set(cidKey, `${resident.get(cidKey) ?? ""}\n${raw}`);
+        return fakeSession.getCachedTileStats();
+      },
     };
 
     const origFetch = globalThis.fetch;
@@ -850,6 +855,32 @@ describe("Frontend contracts", () => {
       scheduler.start({ ...DEFAULT_ONLINE_QUERY_PARAMS, delayMs: 0, zMax: 2.0 });
       await new Promise((r) => setTimeout(r, 80));
       expect(scheduler.getStatus().cacheHits).toBeGreaterThanOrEqual(1);
+      scheduler.stop();
+
+      // Saturated tile response (>= sliceSize) must bisect [0.25, 0.5) and merge sub-slices without eggshell truncation.
+      await tileCache.clearAll();
+      resident.clear();
+      const queriesSeen: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const u = new URL(typeof input === "string" ? input : input.toString());
+        const sql = u.searchParams.get("cmd") ?? "";
+        queriesSeen.push(sql);
+        if (sql.includes("COUNT(*)")) {
+          return new Response("n\n500\n", { status: 200 });
+        }
+        if (sql.includes("z >= 0.25000 AND z < 0.50000")) {
+          const saturatedRows = Array.from({ length: 50 }, (_, idx) => `SAT${idx},45,-15,0.26`).join("\n");
+          return new Response(`objid,ra,dec,z\n${saturatedRows}\n`, { status: 200 });
+        }
+        return new Response("objid,ra,dec,z\nCLEAN1,45,-15,0.38\n", { status: 200 });
+      }) as unknown as typeof fetch;
+
+      scheduler.start({ ...DEFAULT_ONLINE_QUERY_PARAMS, sliceSize: 50, delayMs: 0, zMax: 2.0 });
+      await new Promise((r) => setTimeout(r, 120));
+      expect(queriesSeen.some((s) => s.includes("z >= 0.25000 AND z < 0.37500"))).toBe(true);
+      expect(queriesSeen.some((s) => s.includes("z >= 0.37500 AND z < 0.50000"))).toBe(true);
+      expect(resident.get(cid)).not.toContain("SAT0");
+      expect(resident.get(cid)).toContain("CLEAN1");
       scheduler.stop();
     } finally {
       globalThis.fetch = origFetch;

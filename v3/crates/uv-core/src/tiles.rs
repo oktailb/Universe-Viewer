@@ -53,7 +53,7 @@ impl Default for TileConfig {
     fn default() -> Self {
         Self {
             z_shell_width: 0.25,
-            base_healpix_order: 1,
+            base_healpix_order: 2,
             max_healpix_order: 4,
             hysteresis_keep_scale: 1.45,
             radial_guard_fraction: 0.25,
@@ -582,7 +582,13 @@ pub fn plan_camera_tiles(
 
     let (load_shell_lo, load_shell_hi) = shell_range(load_z_min, load_z_max);
     let (keep_shell_lo, keep_shell_hi) = shell_range(keep_z_min, keep_z_max);
-    let target_z_mid = 0.5 * (load_z_min + load_z_max);
+    let full_sky_centered =
+        req.six_views || target_r_mpc <= frustum_span_mpc * (1.0 + ORIGIN_PROXIMITY_FRACTION);
+    let target_z_mid = if full_sky_centered {
+        z_filter_lo
+    } else {
+        0.5 * (load_z_min + load_z_max)
+    };
     let center_vec = radec_to_unit_vec3(center_ra_rad, center_dec_rad);
 
     let mut load_tiles = Vec::new();
@@ -617,9 +623,10 @@ pub fn plan_camera_tiles(
                     continue;
                 }
                 let z_mid = 0.5 * (z_lo + z_hi);
+                // Prioritize populated nearby shells before distant high-z shells when viewing full sky.
                 let priority_score = (lod_tier as f64) * 1000.0
-                    + ang_offset_deg
-                    + (z_mid - target_z_mid).abs() * 20.0;
+                    + (z_mid - target_z_mid).abs() * 60.0
+                    + ang_offset_deg;
                 load_tiles.push(PlannedTile {
                     key,
                     query_cone: TileSkyConeDeg {

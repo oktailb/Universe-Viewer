@@ -118,15 +118,16 @@ impl TileRegistry {
         }
     }
 
-    /// Inserts or replaces a resident tile, optionally clipping incoming cone results strictly to
-    /// its disjoint `(healpix_order, pix_id)` pixel and `[z_lo, z_hi)` shell.
-    pub fn upsert(
+    /// Inserts, replaces (`append = false`), or incrementally appends (`append = true`) parsed
+    /// objects belonging to `(HEALPix pixel × redshift shell)`, clipping to exact tile bounds.
+    pub fn upsert_or_append(
         &mut self,
         key: CatalogTileKey,
         raw_objects: Vec<CatalogObject>,
         cfg: &TileConfig,
         access_tick: u64,
         clip_to_tile: bool,
+        append: bool,
     ) -> Result<(), &'static str> {
         key.validate(cfg.max_healpix_order)?;
         let nside = nside_for_order(key.healpix_order)?;
@@ -149,6 +150,42 @@ impl TileRegistry {
         };
 
         let canonical_id = key.canonical_id();
+        if append && let Some(existing) = self.tiles.get_mut(&canonical_id) {
+            let seen_ids: HashSet<&str> = existing
+                .objects
+                .iter()
+                .filter_map(|o| o.id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .collect();
+            let mut to_add = Vec::with_capacity(objects.len());
+            for obj in objects {
+                if let Some(id_str) = obj.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    && seen_ids.contains(id_str)
+                {
+                    continue;
+                }
+                to_add.push(obj);
+            }
+            if !to_add.is_empty() {
+                let prev_count = existing.objects.len();
+                let prev_bytes = existing.estimated_bytes;
+                existing.objects.extend(to_add);
+                existing.last_access_tick = existing.last_access_tick.max(access_tick);
+                existing.invalidate_all();
+                let new_bytes = estimate_tile_bytes(&existing.objects);
+                existing.estimated_bytes = new_bytes;
+                self.resident_objects = self
+                    .resident_objects
+                    .saturating_sub(prev_count)
+                    .saturating_add(existing.objects.len());
+                self.estimated_bytes = self
+                    .estimated_bytes
+                    .saturating_sub(prev_bytes)
+                    .saturating_add(new_bytes);
+            }
+            self.tiled_mode = true;
+            return Ok(());
+        }
+
         if let Some(prev) = self.tiles.remove(&canonical_id) {
             self.resident_objects = self.resident_objects.saturating_sub(prev.objects.len());
             self.estimated_bytes = self.estimated_bytes.saturating_sub(prev.estimated_bytes);
@@ -171,6 +208,18 @@ impl TileRegistry {
             },
         );
         Ok(())
+    }
+
+    /// Inserts or replaces a resident tile, clipping incoming results to its disjoint bounds.
+    pub fn upsert(
+        &mut self,
+        key: CatalogTileKey,
+        raw_objects: Vec<CatalogObject>,
+        cfg: &TileConfig,
+        access_tick: u64,
+        clip_to_tile: bool,
+    ) -> Result<(), &'static str> {
+        self.upsert_or_append(key, raw_objects, cfg, access_tick, clip_to_tile, false)
     }
 
     /// Marks visible or hysteresis-kept tiles as recently used.

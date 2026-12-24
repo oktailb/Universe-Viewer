@@ -5,6 +5,8 @@
 
 import {
   computeOnlineFiltersHash,
+  countCsvDataRows,
+  DEFAULT_SLICE_SIZE,
   fetchTileCsvWithRetry,
   type OnlineQueryParams,
 } from "./onlineCatalogs.js";
@@ -19,6 +21,8 @@ import type {
 
 const DEFAULT_CAMERA_DEBOUNCE_MS = 150;
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 3;
+const MIN_TILE_Z_SPLIT_SPAN = 1e-4;
+const MAX_TILE_Z_SPLIT_DEPTH = 10;
 
 export interface TileSchedulerStatus {
   running: boolean;
@@ -251,12 +255,40 @@ export class CameraTileScheduler {
       if (signal.aborted || !this.running) {
         return;
       }
-      let csvText: string;
       if (cached) {
         this.cacheHits += 1;
-        csvText = cached.csvText;
-      } else {
-        this.cacheMisses += 1;
+        this.accessTick += 1;
+        const stats = await this.deps.session.upsertCatalogTile(
+          planned.key,
+          cached.csvText,
+          "csv",
+          this.accessTick,
+          true,
+        );
+        this.deps.onTilesUpdated(stats);
+        this.emitStatus();
+        return;
+      }
+
+      this.cacheMisses += 1;
+      const sliceLimit = paramsSnapshot.sliceSize ?? DEFAULT_SLICE_SIZE;
+      const subStack: { z_lo: number; z_hi: number; depth: number }[] = [
+        {
+          z_lo: planned.query_cone.z_lo,
+          z_hi: planned.query_cone.z_hi,
+          depth: 0,
+        },
+      ];
+      const mergedCsvLines: string[] = [];
+      let headerLine = "id,ra_deg,dec_deg,z,mag";
+      let seenHeader = false;
+      let firstAcceptedChunk = true;
+
+      while (subStack.length > 0) {
+        if (signal.aborted || !this.running) {
+          return;
+        }
+        const sub = subStack.pop()!;
         const delayMs = paramsSnapshot.delayMs ?? 0;
         if (delayMs > 0) {
           const elapsed = Date.now() - this.lastNetworkDoneMs;
@@ -274,36 +306,82 @@ export class CameraTileScheduler {
             });
           }
         }
-        csvText = await fetchTileCsvWithRetry(
+        const csvChunk = await fetchTileCsvWithRetry(
           paramsSnapshot,
           planned.key,
-          planned.query_cone,
+          { ...planned.query_cone, z_lo: sub.z_lo, z_hi: sub.z_hi },
           signal,
         );
         this.lastNetworkDoneMs = Date.now();
         if (signal.aborted || !this.running) {
           return;
         }
-        await this.deps.tileCache.putTile(
-          canonicalId,
-          paramsSnapshot.source,
-          planned.key.filters_hash,
-          csvText,
-        );
+
+        const rowCount = countCsvDataRows(csvChunk);
+        // Reject truncated TOP-capped shell responses and recursively bisect redshift bounds
+        // so dense sky tiles never draw "eggshell" layers with empty redshift gaps.
+        if (
+          rowCount >= sliceLimit &&
+          sub.depth < MAX_TILE_Z_SPLIT_DEPTH &&
+          sub.z_hi - sub.z_lo >= MIN_TILE_Z_SPLIT_SPAN
+        ) {
+          const zMid = 0.5 * (sub.z_lo + sub.z_hi);
+          subStack.push(
+            { z_lo: zMid, z_hi: sub.z_hi, depth: sub.depth + 1 },
+            { z_lo: sub.z_lo, z_hi: zMid, depth: sub.depth + 1 },
+          );
+          continue;
+        }
+
+        const lines = csvChunk
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0 && !l.startsWith("#"));
+        if (lines.length > 0) {
+          if (!seenHeader) {
+            headerLine = lines[0];
+            mergedCsvLines.push(headerLine);
+            seenHeader = true;
+          }
+          for (let i = 1; i < lines.length; i += 1) {
+            mergedCsvLines.push(lines[i]);
+          }
+        }
+
+        this.accessTick += 1;
+        const stats = firstAcceptedChunk
+          ? await this.deps.session.upsertCatalogTile(
+              planned.key,
+              csvChunk,
+              "csv",
+              this.accessTick,
+              true,
+            )
+          : await this.deps.session.appendCatalogTileChunk(
+              planned.key,
+              csvChunk,
+              "csv",
+              this.accessTick,
+              true,
+            );
+        firstAcceptedChunk = false;
+        if (rowCount > 0 || stats.tile_count > 0) {
+          this.deps.onTilesUpdated(stats);
+        }
+        this.emitStatus();
       }
 
       if (signal.aborted || !this.running) {
         return;
       }
-      this.accessTick += 1;
-      const stats = await this.deps.session.upsertCatalogTile(
-        planned.key,
-        csvText,
-        "csv",
-        this.accessTick,
-        true,
+      const completeCsv =
+        mergedCsvLines.length > 0 ? mergedCsvLines.join("\n") : `${headerLine}\n`;
+      await this.deps.tileCache.putTile(
+        canonicalId,
+        paramsSnapshot.source,
+        planned.key.filters_hash,
+        completeCsv,
       );
-      this.deps.onTilesUpdated(stats);
       this.emitStatus();
     } catch (err) {
       if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {

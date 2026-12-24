@@ -10,7 +10,7 @@
   "small_chi_taylor_threshold": 1e-2,
   "tiling": {
     "z_shell_width": 0.25,
-    "base_healpix_order": 1,
+    "base_healpix_order": 2,
     "max_healpix_order": 4,
     "hysteresis_keep_scale": 1.45,
     "radial_guard_fraction": 0.25,

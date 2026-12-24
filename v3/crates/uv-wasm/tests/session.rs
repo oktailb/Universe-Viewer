@@ -1512,12 +1512,25 @@ fn session_manages_tiled_registry_clipping_lru_and_slot_reprojection() {
     assert!(session.tile_registry_stats_key().tiled_mode);
     assert_eq!(session.tile_registry_stats_key().tile_count, 3);
 
-    // Touch key0 to tick 10 so key1 (tick 2, outside keep) gets evicted first under max_objects=4.
+    // Incremental append_catalog_tile_chunk_key adds non-duplicate objects from sub-slices.
+    let extra0 = format!(
+        "id,ra_deg,dec_deg,z,mag\nA,{},{},0.10,18.0\nB_SUB,{},{},0.20,18.4\n",
+        ra0.to_degrees(),
+        dec0.to_degrees(),
+        ra0.to_degrees(),
+        dec0.to_degrees(),
+    );
+    let after_append = session
+        .append_catalog_tile_chunk_key(key0.clone(), &extra0, "csv", 9, true)
+        .unwrap();
+    assert_eq!(after_append.resident_objects, 6);
+
+    // Touch key0 to tick 10 so key1 (tick 2, outside keep) gets evicted first under max_objects=5.
     session.touch_tiles_key(&[key0.canonical_id()], 10);
     let protected = vec![key2.canonical_id()];
-    let after_evict = session.evict_tiles_lru_key(&protected, 4);
+    let after_evict = session.evict_tiles_lru_key(&protected, 5);
     assert_eq!(after_evict.evictions_total, 1);
-    assert_eq!(after_evict.resident_objects, 4);
+    assert_eq!(after_evict.resident_objects, 5);
     assert!(!after_evict.tile_ids.contains(&key1.canonical_id()));
     assert!(after_evict.tile_ids.contains(&key0.canonical_id()));
     assert!(after_evict.tile_ids.contains(&key2.canonical_id()));

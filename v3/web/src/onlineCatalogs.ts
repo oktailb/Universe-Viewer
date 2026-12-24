@@ -778,7 +778,7 @@ export function buildOnlineQueryPlan(raw: OnlineQueryParams): OnlineQuerySpec[] 
 }
 
 /** Counts actual non-comment, non-header CSV data rows returned by an online endpoint. */
-function countCsvDataRows(csv: string): number {
+export function countCsvDataRows(csv: string): number {
   let seenHeader = false;
   let count = 0;
   for (const rawLine of csv.split(/\r?\n/)) {

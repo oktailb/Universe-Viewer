@@ -1423,7 +1423,23 @@ impl UniverseSession {
         Ok(self.store_catalog(catalog))
     }
 
-    /// Parses a catalog chunk and appends its objects to the session catalog (native-testable core).
+    /// Parses and stores a catalog slice strictly for global statistical diagnostics (`self.catalog`)
+    /// without clearing active camera tiles (`self.tile_registry`).
+    pub fn load_diagnostic_catalog_key(
+        &mut self,
+        raw: &str,
+        format: &str,
+    ) -> Result<usize, &'static str> {
+        let fmt = parse_format_key(format)?;
+        let catalog = parse_catalog(raw, fmt).map_err(|err| err.i18n_key())?;
+        let count = catalog.objects.len();
+        self.catalog = Some(catalog);
+        self.cache_a.borrow_mut().invalidate();
+        self.cache_b.borrow_mut().invalidate();
+        Ok(count)
+    }
+
+    /// Parses and appends objects to the active session catalog (native-testable core).
     pub fn append_catalog_key(&mut self, raw: &str, format: &str) -> Result<usize, &'static str> {
         let fmt = parse_format_key(format)?;
         let catalog = parse_catalog(raw, fmt).map_err(|err| err.i18n_key())?;
@@ -2933,6 +2949,12 @@ impl UniverseSession {
         let fmt = parse_format_key(format).map_err(|k| key_error_to_js(k, format))?;
         let catalog = parse_catalog(raw, fmt).map_err(catalog_error_to_js)?;
         Ok(self.store_catalog(catalog))
+    }
+
+    /// Loads an all-sky stratified diagnostic sample into `self.catalog` without touching camera tiles.
+    pub fn load_diagnostic_catalog(&mut self, raw: &str, format: &str) -> Result<usize, JsValue> {
+        self.load_diagnostic_catalog_key(raw, format)
+            .map_err(JsValue::from_str)
     }
 
     /// Parses a catalog slice and appends its objects to the active session catalog.

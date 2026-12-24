@@ -46,6 +46,7 @@ export interface WasmSessionHandle {
   get_model_parameter(slot: string, paramId: string): number;
   set_model_parameter(slot: string, paramId: string, value: number): void;
   load_catalog(raw: string, format: string): number;
+  load_diagnostic_catalog(raw: string, format: string): number;
   append_catalog(raw: string, format: string): number;
   append_catalog_dedup(raw: string, format: string): number;
   export_catalog_csv(mask: Uint8Array): string;
@@ -624,6 +625,13 @@ export class WasmSessionClient {
       estimated_bytes: 0,
       tile_ids: [],
     };
+    return count;
+  }
+
+  /** Loads an independent all-sky stratified diagnostic catalog without clearing camera tiles. */
+  async loadDiagnosticCatalog(raw: string, format: string): Promise<number> {
+    const count = await this.rpc<number>("load_diagnostic_catalog", [raw, format]);
+    this.cachedCount = count;
     return count;
   }
 

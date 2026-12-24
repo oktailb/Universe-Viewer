@@ -77,8 +77,11 @@ import {
 import { bringFloatingWindowToFront } from "./ui/floatingWindow.js";
 import { mountAboutWindow, type AboutWindowController } from "./ui/aboutWindow.js";
 import {
+  DEFAULT_ONLINE_QUERY_PARAMS,
   extractSyncStateFromText,
+  fetchAllSkyStratifiedSampleCsv,
   serializeSyncHeader,
+  type OnlineQueryParams,
   type OnlineSyncState,
 } from "./onlineCatalogs.js";
 import {
@@ -275,6 +278,7 @@ export async function bootstrap(): Promise<void> {
   let onlineController: OnlineCatalogController | null = null;
   const tileCache = new PersistentTileCache();
   let tileScheduler: CameraTileScheduler | null = null;
+  let lastOnlineQueryParams: OnlineQueryParams = { ...DEFAULT_ONLINE_QUERY_PARAMS };
   let aboutController: AboutWindowController | null = null;
   let activeSyncState: OnlineSyncState | null = null;
   const updateSyncState = (syncState: OnlineSyncState | null): void => {
@@ -1929,6 +1933,18 @@ export async function bootstrap(): Promise<void> {
           if (!session) return;
           await session.clearRandomCatalog();
         },
+        isTiledPartialSample: (): boolean =>
+          Boolean(session && session.isTiledMode() && session.objectCount() === 0),
+        hasStratifiedSample: (): boolean =>
+          Boolean(session && session.isTiledMode() && session.objectCount() > 0),
+        getStratifiedSampleCount: (): number => session?.objectCount() ?? 0,
+        requestStratifiedSample: async (): Promise<number> => {
+          if (!session) return 0;
+          const csv = await fetchAllSkyStratifiedSampleCsv(lastOnlineQueryParams, 6, 1200);
+          const diagCount = await session.loadDiagnosticCatalog(csv, FORMAT_CSV);
+          diagnosticsWindow.refresh();
+          return diagCount;
+        },
         getExportMetadata: () => buildExportMetadataHeader(),
       },
     );
@@ -1963,6 +1979,7 @@ export async function bootstrap(): Promise<void> {
           return count;
         },
         onStartCameraStream: (streamParams) => {
+          lastOnlineQueryParams = { ...streamParams };
           if (!tileScheduler) {
             return;
           }
@@ -2287,6 +2304,7 @@ export async function bootstrap(): Promise<void> {
           abEnabled ? buildSlotData("B") : Promise.resolve(null),
         ]);
 
+        const tileStatsForReport = session.getCachedTileStats();
         printCompleteReport({
           metadata,
           viewMode: activeViewMode,
@@ -2299,6 +2317,13 @@ export async function bootstrap(): Promise<void> {
           abEnabled,
           comparison: comparisonReport,
           radialHomogeneity,
+          tiledSummary: tileStatsForReport.tiled_mode
+            ? {
+                tileCount: tileStatsForReport.tile_count,
+                residentObjects: tileStatsForReport.resident_objects,
+                hasStratifiedSample: session.objectCount() > 0,
+              }
+            : null,
           omegaParams: omegaPlaneParams,
           slotA,
           slotB,

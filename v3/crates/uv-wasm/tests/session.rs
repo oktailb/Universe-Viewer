@@ -1501,6 +1501,17 @@ fn session_manages_tiled_registry_clipping_lru_and_slot_reprojection() {
     assert_eq!(pos_after.len(), 5 * 3);
     assert!((pos_after[0] - pos_before[0] * 0.5).abs() < 0.5);
 
+    // Loading a dedicated stratified diagnostic catalog must preserve all resident camera tiles.
+    let diag_csv =
+        "id,ra_deg,dec_deg,z,mag\nS1,0,0,0.2,18.0\nS2,120,20,0.5,18.5\nS3,240,-20,0.8,19.0\n";
+    let diag_count = session
+        .load_diagnostic_catalog_key(diag_csv, "csv")
+        .unwrap();
+    assert_eq!(diag_count, 3);
+    assert_eq!(session.object_count(), 3);
+    assert!(session.tile_registry_stats_key().tiled_mode);
+    assert_eq!(session.tile_registry_stats_key().tile_count, 3);
+
     // Touch key0 to tick 10 so key1 (tick 2, outside keep) gets evicted first under max_objects=4.
     session.touch_tiles_key(&[key0.canonical_id()], 10);
     let protected = vec![key2.canonical_id()];

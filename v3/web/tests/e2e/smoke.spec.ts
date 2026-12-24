@@ -612,6 +612,67 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("streame des tuiles caméra HEALPix avec garde-fou diagnostics et échantillon stratifié 4π", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.route("https://skyserver.sdss.org/**", async (route) => {
+      const url = new URL(route.request().url());
+      const sql = url.searchParams.get("cmd") ?? "";
+      if (sql.includes("COUNT(*)")) {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/csv; charset=utf-8",
+          body: "n\n500000\n",
+        });
+        return;
+      }
+      const coneMatch = /fDistanceArcMinEq\(([-0-9.]+),\s*([-0-9.]+),\s*ra,\s*dec\)/.exec(sql);
+      const zMatch = /z\s*>=\s*([0-9.]+)\s+AND\s+z\s*<\s*([0-9.]+)/.exec(sql);
+      const ra = coneMatch ? Number(coneMatch[1]) : 180;
+      const dec = coneMatch ? Number(coneMatch[2]) : 0;
+      const zMid = zMatch ? 0.5 * (Number(zMatch[1]) + Number(zMatch[2])) : 0.35;
+      await route.fulfill({
+        status: 200,
+        contentType: "text/csv; charset=utf-8",
+        body: `objid,ra,dec,z\nT_${ra.toFixed(1)}_${zMid.toFixed(2)},${ra},${dec},${zMid}\n`,
+      });
+    });
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+
+    await page.getByTestId("online-catalog-toggle").click();
+    await page.getByTestId("online-source-select").selectOption("sdss_galaxy");
+    await page.getByTestId("online-zmin-input").fill("0.1");
+    await page.getByTestId("online-zmax-input").fill("0.5");
+    await page.getByTestId("online-settings").locator("summary").click();
+    await page.getByTestId("online-delay-input").fill("0");
+
+    await page.getByTestId("online-stream-btn").click();
+    await expect(page.getByTestId("online-tile-stats")).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId("online-tile-stats")).toContainText("tuile(s)");
+
+    // Open diagnostics on N(z): global statistics must be guarded until a stratified sample is loaded.
+    await page.getByTestId("diagnostics-toggle").click();
+    await page.getByTestId("diagnostics-kind-select").selectOption("redshift_hist");
+    const guardBanner = page.getByTestId("diagnostics-tiled-guard");
+    await expect(guardBanner).toBeVisible();
+    await expect(guardBanner).toContainText("biaisées");
+    await expect(page.getByTestId("diagnostics-status")).toContainText("Chargez un catalogue");
+
+    await page.getByTestId("diagnostics-stratified-btn").click();
+    await expect(guardBanner).toContainText("indépendant du rendu caméra", { timeout: 10000 });
+    await expect(page.getByTestId("diagnostics-status")).not.toContainText("Chargez un catalogue");
+
+    await page.getByTestId("diagnostics-toggle").click();
+    await page.getByTestId("online-reset-btn").click();
+    await expect(page.getByTestId("online-tile-stats")).toBeHidden();
+    expect(pageErrors).toEqual([]);
+  });
+
   test("charge Burbridge.xml réel et affiche les détails d'erreur i18n sur fichier invalide", async ({
     page,
   }) => {

@@ -698,6 +698,57 @@ export async function fetchTileCsvWithRetry(
   return fetchSliceCsvWithRetry(spec, timeoutMs, params.delayMs, signal);
 }
 
+/**
+ * Fetches an independent full-sky stratified diagnostic sample across `strataCount` uniform
+ * redshift intervals so global statistics ($N(z), V/V_{\max}, \xi(r)$) stay decoupled from
+ * biased camera FoV/LOD render tiles.
+ */
+export async function fetchAllSkyStratifiedSampleCsv(
+  rawParams: OnlineQueryParams,
+  strataCount = 6,
+  perStratumLimit = 1200,
+  signal?: AbortSignal,
+): Promise<string> {
+  const params = normalizeParams(rawParams);
+  const strata = Math.max(1, Math.min(16, Math.round(strataCount)));
+  const topPerStratum = Math.max(MIN_SLICE_SIZE, Math.min(params.sliceSize, perStratumLimit));
+  const dz = (params.zMax - params.zMin) / strata;
+  const timeoutMs = params.timeoutSec * MS_PER_SEC;
+  const linesOut: string[] = [];
+  let headerWritten = false;
+
+  for (let i = 0; i < strata; i += 1) {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    const zLo = params.zMin + i * dz;
+    const zHi = i === strata - 1 ? params.zMax : params.zMin + (i + 1) * dz;
+    const spec = buildRangeSliceSpec(
+      { ...params, raDeg: 180, decDeg: 0, radiusDeg: FULL_SKY_RADIUS_DEG },
+      { kind: "z", lo: zLo, hi: zHi, inclusiveEnd: i === strata - 1 },
+      i,
+      strata,
+      topPerStratum,
+    );
+    const csv = await fetchSliceCsvWithRetry(spec, timeoutMs, params.delayMs, signal);
+    const rawLines = csv
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("#"));
+    if (rawLines.length === 0) {
+      continue;
+    }
+    if (!headerWritten) {
+      linesOut.push(rawLines[0]);
+      headerWritten = true;
+    }
+    for (let r = 1; r < rawLines.length; r += 1) {
+      linesOut.push(rawLines[r]);
+    }
+  }
+  return linesOut.join("\n");
+}
+
 /** Validates parameters and builds a single representative SQL/ADQL query specification. */
 export function buildOnlineQuerySpec(raw: OnlineQueryParams): OnlineQuerySpec {
   const params = normalizeParams(raw);

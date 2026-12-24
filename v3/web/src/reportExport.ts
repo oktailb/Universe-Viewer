@@ -112,6 +112,11 @@ export interface CompleteReportInput {
   abEnabled: boolean;
   comparison: ComparisonReportDto | null;
   radialHomogeneity?: RadialHomogeneityReportDto | null;
+  tiledSummary?: {
+    tileCount: number;
+    residentObjects: number;
+    hasStratifiedSample: boolean;
+  } | null;
   omegaParams: OmegaPlaneParams;
   slotA: ReportModelSlotData;
   slotB: ReportModelSlotData | null;
@@ -536,6 +541,20 @@ export function buildCompleteReportDocument(input: CompleteReportInput): HTMLEle
     );
   } else {
     addSummaryCard(t("ui.report.catalog"), t("ui.catalog.empty"));
+  }
+  if (input.tiledSummary) {
+    addSummaryCard(
+      t("ui.report.tiled_guard"),
+      input.tiledSummary.hasStratifiedSample
+        ? t("ui.report.tiled_stratified_note", {
+            tiles: input.tiledSummary.tileCount,
+            objects: input.tiledSummary.residentObjects,
+          })
+        : t("ui.report.tiled_partial_warning", {
+            tiles: input.tiledSummary.tileCount,
+            objects: input.tiledSummary.residentObjects,
+          }),
+    );
   }
 
   const angleFactor = input.angleUnit === "rad" ? DEG_TO_RAD : 1;

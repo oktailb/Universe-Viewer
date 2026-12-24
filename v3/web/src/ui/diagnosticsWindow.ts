@@ -151,6 +151,10 @@ export interface DiagnosticsCallbacks {
   ): Correlation2DReportDto | null | Promise<Correlation2DReportDto | null>;
   loadRandomCatalogFile?(file: File): Promise<number>;
   clearRandomCatalog?(): Promise<void>;
+  isTiledPartialSample?(): boolean;
+  hasStratifiedSample?(): boolean;
+  requestStratifiedSample?(): Promise<number>;
+  getStratifiedSampleCount?(): number;
   getExportMetadata?: () => ExportMetadataHeader;
 }
 
@@ -265,6 +269,9 @@ export class DiagnosticsWindow {
   private externalRandomCount = 0;
   private externalRandomBadge: HTMLElement | null = null;
   private externalRandomClearBtn: HTMLButtonElement | null = null;
+  private tiledGuardBannerEl: HTMLElement | null = null;
+  private tiledGuardMsgEl: HTMLElement | null = null;
+  private stratifiedBtn: HTMLButtonElement | null = null;
   private statusEl: HTMLElement | null = null;
   private rootEl: HTMLElement | null = null;
   private readonly i18nUpdaters: (() => void)[] = [];
@@ -630,6 +637,32 @@ export class DiagnosticsWindow {
     statusEl.dataset.testid = "diagnostics-status";
     this.statusEl = statusEl;
 
+    const tiledGuardBanner = document.createElement("div");
+    tiledGuardBanner.className = "domain-banner";
+    tiledGuardBanner.dataset.testid = "diagnostics-tiled-guard";
+    tiledGuardBanner.hidden = true;
+    const tiledGuardMsg = document.createElement("span");
+    const stratifiedBtn = document.createElement("button");
+    stratifiedBtn.type = "button";
+    stratifiedBtn.className = "header-btn";
+    stratifiedBtn.dataset.testid = "diagnostics-stratified-btn";
+    bindText(stratifiedBtn, "ui.diagnostics.fetch_stratified");
+    stratifiedBtn.addEventListener("click", () => {
+      const req = this.callbacks?.requestStratifiedSample;
+      if (!req) return;
+      stratifiedBtn.disabled = true;
+      tiledGuardMsg.textContent = t("ui.diagnostics.stratified_loading");
+      void req()
+        .finally(() => {
+          stratifiedBtn.disabled = false;
+          this.refresh();
+        });
+    });
+    tiledGuardBanner.append(tiledGuardMsg, stratifiedBtn);
+    this.tiledGuardBannerEl = tiledGuardBanner;
+    this.tiledGuardMsgEl = tiledGuardMsg;
+    this.stratifiedBtn = stratifiedBtn;
+
     const exportRow = document.createElement("div");
     exportRow.className = "selection-actions";
 
@@ -673,6 +706,7 @@ export class DiagnosticsWindow {
       selRow,
       schmidtRow,
       corrOptionsRow,
+      tiledGuardBanner,
       canvasWrap,
       legend,
       statusEl,
@@ -804,6 +838,14 @@ export class DiagnosticsWindow {
     selOnly: boolean,
   ): Promise<DiagnosticPanelSnapshot> {
     const labelKey = CURVE_LABEL_KEY_BY_KIND.get(kind) ?? "ui.diagnostics.title";
+    const isGlobalCatalogStat =
+      kind === "redshift_hist" ||
+      kind === "radial_homogeneity" ||
+      kind === "correlation_xi" ||
+      kind === "correlation_xi_2d";
+    if (isGlobalCatalogStat && this.callbacks?.isTiledPartialSample?.()) {
+      return { kind, labelKey };
+    }
     if (kind === "redshift_hist") {
       return {
         kind,
@@ -986,6 +1028,24 @@ export class DiagnosticsWindow {
     if (this.schmidtRow) this.schmidtRow.hidden = !hasRadial;
     if (this.corrOptionsRow) this.corrOptionsRow.hidden = !hasCorr;
     if (this.legendObsItem) this.legendObsItem.hidden = !hasHist;
+
+    const isTiledPartial = Boolean(this.callbacks?.isTiledPartialSample?.());
+    const hasStratified = Boolean(this.callbacks?.hasStratifiedSample?.());
+    if (this.tiledGuardBannerEl && this.tiledGuardMsgEl && this.stratifiedBtn) {
+      if (hasCatalogStat && isTiledPartial) {
+        this.tiledGuardBannerEl.hidden = false;
+        this.tiledGuardMsgEl.textContent = t("ui.diagnostics.tiled_warning");
+        this.stratifiedBtn.hidden = false;
+      } else if (hasCatalogStat && hasStratified) {
+        this.tiledGuardBannerEl.hidden = false;
+        this.tiledGuardMsgEl.textContent = t("ui.diagnostics.stratified_active", {
+          count: this.callbacks?.getStratifiedSampleCount?.() ?? 0,
+        });
+        this.stratifiedBtn.hidden = false;
+      } else {
+        this.tiledGuardBannerEl.hidden = true;
+      }
+    }
 
     const zMax = Math.max(0.2, Number(this.zMaxInput.value) || DEFAULT_Z_MAX);
     const bins = Math.max(

@@ -310,7 +310,7 @@ export function mountOnlineCatalogWindow(
         });
       } else if (ev.phase === "waiting") {
         const pct = Math.min(99, Math.round((ev.sliceIndex / ev.totalSlices) * 100));
-        progressEl.value = pct;
+        progressEl.value = Math.max(progressEl.value, pct);
         status.textContent = t("ui.online.progress.waiting", {
           slice: ev.sliceIndex,
           total: ev.totalSlices,

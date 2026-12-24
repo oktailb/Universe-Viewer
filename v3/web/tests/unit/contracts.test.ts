@@ -544,6 +544,63 @@ describe("Frontend contracts", () => {
     const streamed = await compressCatalogCsvStream(["id,ra_deg,dec_deg,z,mag\n", "1,10,20,0.5,\n"]);
     expect(streamed.bytes.byteLength).toBeGreaterThan(0);
 
+    // Adaptive bisection recovers 100% of dense redshift slices instead of dropping TOP-truncated rows.
+    const clustered = Array.from({ length: 85 }, (_, idx) => ({
+      id: String(idx + 1),
+      ra: 180 + idx * 0.01,
+      dec: 0.5,
+      z: idx < 75 ? 0.01 + idx * 0.01 : 1.1 + (idx - 75) * 0.05,
+    }));
+    const seenIds = new Set<string>();
+    const origFetchBisect = globalThis.fetch;
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        const sql = decodeURIComponent(url.searchParams.get("cmd") ?? "");
+        const topMatch = sql.match(/SELECT TOP (\d+)/);
+        const top = topMatch ? Number(topMatch[1]) : 50;
+        const halfOpen = sql.match(/z >= ([\d.]+) AND z < ([\d.]+)/);
+        const closed = sql.match(/z BETWEEN ([\d.]+) AND ([\d.]+)/);
+        const zLo = Number(halfOpen?.[1] ?? closed?.[1] ?? 0);
+        const zHi = Number(halfOpen?.[2] ?? closed?.[2] ?? 10);
+        const matched = clustered
+          .filter((o) => (halfOpen ? o.z >= zLo && o.z < zHi : o.z >= zLo && o.z <= zHi))
+          .slice(0, top);
+        const body =
+          matched.length > 0
+            ? "objid,ra,dec,z\n" + matched.map((o) => `${o.id},${o.ra},${o.dec},${o.z}`).join("\n")
+            : "objid,ra,dec,z\n";
+        return new Response(body, { status: 200 });
+      }) as typeof fetch;
+
+      const recovered = await fetchOnlineCatalogChunked(
+        {
+          ...DEFAULT_ONLINE_QUERY_PARAMS,
+          source: "sdss_galaxy",
+          zMin: 0,
+          zMax: 2,
+          limit: 100,
+          sliceSize: 50,
+          delayMs: 0,
+          sliceMode: "redshift",
+        },
+        {
+          onSliceCsv: (csv) => {
+            for (const line of csv.split(/\r?\n/).slice(1)) {
+              const id = line.split(",")[0]?.trim();
+              if (id) seenIds.add(id);
+            }
+            return seenIds.size;
+          },
+        },
+      );
+      expect(recovered.loadedObjects).toBe(85);
+      expect(recovered.totalSlices).toBe(3);
+      expect(seenIds.size).toBe(85);
+    } finally {
+      globalThis.fetch = origFetchBisect;
+    }
+
     const origFetch = globalThis.fetch;
     try {
       let calls = 0;

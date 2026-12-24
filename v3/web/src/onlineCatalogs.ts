@@ -399,56 +399,128 @@ function resolveStrategy(params: Required<OnlineQueryParams>): Exclude<SliceStra
   return params.radiusDeg >= FULL_SKY_RADIUS_DEG ? "sky" : "redshift";
 }
 
-function buildSingleSliceSpec(
+function formatRangeBound(val: number, minDecimals = 5, maxDecimals = 8): string {
+  const raw = val.toFixed(maxDecimals);
+  const dot = raw.indexOf(".");
+  if (dot < 0) return raw;
+  const intPart = raw.slice(0, dot + 1);
+  let frac = raw.slice(dot + 1);
+  while (frac.length > minDecimals && frac.endsWith("0")) {
+    frac = frac.slice(0, -1);
+  }
+  return `${intPart}${frac}`;
+}
+
+type SliceRange =
+  | { kind: "z"; lo: number; hi: number; inclusiveEnd: boolean }
+  | { kind: "ra"; lo: number; hi: number; inclusiveEnd: boolean }
+  | { kind: "gaia_id"; lo: bigint; hi: bigint; inclusiveEnd: boolean };
+
+const MIN_Z_SPLIT_SPAN = 2e-6;
+const MIN_RA_SPLIT_SPAN = 2e-5;
+
+function canSplitSliceRange(range: SliceRange): boolean {
+  if (range.kind === "z") {
+    return range.hi - range.lo >= MIN_Z_SPLIT_SPAN;
+  }
+  if (range.kind === "ra") {
+    return range.hi - range.lo >= MIN_RA_SPLIT_SPAN;
+  }
+  return range.hi - range.lo >= 2n;
+}
+
+function splitSliceRange(range: SliceRange): [SliceRange, SliceRange] {
+  if (range.kind === "z") {
+    const mid = 0.5 * (range.lo + range.hi);
+    return [
+      { kind: "z", lo: range.lo, hi: mid, inclusiveEnd: false },
+      { kind: "z", lo: mid, hi: range.hi, inclusiveEnd: range.inclusiveEnd },
+    ];
+  }
+  if (range.kind === "ra") {
+    const mid = 0.5 * (range.lo + range.hi);
+    return [
+      { kind: "ra", lo: range.lo, hi: mid, inclusiveEnd: false },
+      { kind: "ra", lo: mid, hi: range.hi, inclusiveEnd: range.inclusiveEnd },
+    ];
+  }
+  const mid = (range.lo + range.hi) / 2n;
+  return [
+    { kind: "gaia_id", lo: range.lo, hi: mid, inclusiveEnd: false },
+    { kind: "gaia_id", lo: mid, hi: range.hi, inclusiveEnd: range.inclusiveEnd },
+  ];
+}
+
+function buildInitialSliceRanges(
   params: Required<OnlineQueryParams>,
+  totalSlices: number,
+  strategy: Exclude<SliceStrategy, "auto">,
+): SliceRange[] {
+  const ranges: SliceRange[] = [];
+  for (let i = 0; i < totalSlices; i += 1) {
+    const isFinal = i === totalSlices - 1;
+    if (totalSlices > 1 && strategy === "sky") {
+      if (params.source === "gaia_qso") {
+        const step = GAIA_MAX_SOURCE_ID / BigInt(totalSlices);
+        const lo = step * BigInt(i);
+        const hi = isFinal ? GAIA_MAX_SOURCE_ID : step * BigInt(i + 1);
+        ranges.push({ kind: "gaia_id", lo, hi, inclusiveEnd: isFinal });
+      } else {
+        const raStep = 360 / totalSlices;
+        const lo = raStep * i;
+        const hi = isFinal ? 360 : raStep * (i + 1);
+        ranges.push({ kind: "ra", lo, hi, inclusiveEnd: isFinal });
+      }
+    } else if (totalSlices > 1) {
+      const dz = (params.zMax - params.zMin) / totalSlices;
+      const lo = params.zMin + dz * i;
+      const hi = isFinal ? params.zMax : params.zMin + dz * (i + 1);
+      ranges.push({ kind: "z", lo, hi, inclusiveEnd: isFinal });
+    } else {
+      ranges.push({ kind: "z", lo: params.zMin, hi: params.zMax, inclusiveEnd: true });
+    }
+  }
+  return ranges;
+}
+
+function buildRangeSliceSpec(
+  params: Required<OnlineQueryParams>,
+  range: SliceRange,
   sliceIndex: number,
   totalSlices: number,
   topLimit: number,
-  strategy: Exclude<SliceStrategy, "auto">,
 ): OnlineQuerySpec {
   const normRa = ((params.raDeg % 360) + 360) % 360;
   const raStr = normRa.toFixed(5);
   const decStr = params.decDeg.toFixed(5);
-  const isFinal = sliceIndex === totalSlices - 1;
 
   let zLo = params.zMin;
   let zHi = params.zMax;
-  let extraSql = "";
   let useHalfOpenZ = false;
+  let extraSql = "";
 
-  if (totalSlices > 1 && strategy === "redshift") {
-    const dz = (params.zMax - params.zMin) / totalSlices;
-    zLo = params.zMin + dz * sliceIndex;
-    zHi = isFinal ? params.zMax : params.zMin + dz * (sliceIndex + 1);
-    useHalfOpenZ = !isFinal;
-  } else if (totalSlices > 1 && strategy === "sky") {
-    if (params.source === "gaia_qso") {
-      const step = GAIA_MAX_SOURCE_ID / BigInt(totalSlices);
-      const idStart = step * BigInt(sliceIndex);
-      const idEnd = isFinal ? GAIA_MAX_SOURCE_ID : step * BigInt(sliceIndex + 1);
-      extraSql = isFinal
-        ? ` AND q.source_id BETWEEN ${idStart} AND ${idEnd}`
-        : ` AND q.source_id >= ${idStart} AND q.source_id < ${idEnd}`;
-    } else if (params.source in ADQL_TABLE_SPECS) {
-      const raCol = ADQL_TABLE_SPECS[params.source as VizierSourceId | ProxyTapSourceId].raCol;
-      const raStep = 360 / totalSlices;
-      const raStart = (raStep * sliceIndex).toFixed(5);
-      const raEnd = (isFinal ? 360 : raStep * (sliceIndex + 1)).toFixed(5);
-      extraSql = isFinal
-        ? ` AND ${raCol} >= ${raStart} AND ${raCol} <= ${raEnd}`
-        : ` AND ${raCol} >= ${raStart} AND ${raCol} < ${raEnd}`;
-    } else {
-      const raStep = 360 / totalSlices;
-      const raStart = (raStep * sliceIndex).toFixed(5);
-      const raEnd = (isFinal ? 360 : raStep * (sliceIndex + 1)).toFixed(5);
-      extraSql = isFinal
-        ? ` AND ra >= ${raStart} AND ra <= ${raEnd}`
-        : ` AND ra >= ${raStart} AND ra < ${raEnd}`;
-    }
+  if (range.kind === "z") {
+    zLo = range.lo;
+    zHi = range.hi;
+    useHalfOpenZ = !range.inclusiveEnd;
+  } else if (range.kind === "gaia_id") {
+    extraSql = range.inclusiveEnd
+      ? ` AND q.source_id BETWEEN ${range.lo} AND ${range.hi}`
+      : ` AND q.source_id >= ${range.lo} AND q.source_id < ${range.hi}`;
+  } else {
+    const raCol =
+      params.source in ADQL_TABLE_SPECS
+        ? ADQL_TABLE_SPECS[params.source as VizierSourceId | ProxyTapSourceId].raCol
+        : "ra";
+    const raStart = formatRangeBound(range.lo, 5, 7);
+    const raEnd = formatRangeBound(range.hi, 5, 7);
+    extraSql = range.inclusiveEnd
+      ? ` AND ${raCol} >= ${raStart} AND ${raCol} <= ${raEnd}`
+      : ` AND ${raCol} >= ${raStart} AND ${raCol} < ${raEnd}`;
   }
 
-  const zLoStr = zLo.toFixed(5);
-  const zHiStr = zHi.toFixed(5);
+  const zLoStr = formatRangeBound(zLo, 5, 8);
+  const zHiStr = formatRangeBound(zHi, 5, 8);
 
   if (params.source === "sdss_qso" || params.source === "sdss_galaxy") {
     const objClass = params.source === "sdss_qso" ? "QSO" : "GALAXY";
@@ -522,8 +594,13 @@ function buildSingleSliceSpec(
 export function buildOnlineQuerySpec(raw: OnlineQueryParams): OnlineQuerySpec {
   const params = normalizeParams(raw);
   const top = Math.min(params.limit, params.sliceSize);
-  const strategy = resolveStrategy(params);
-  return buildSingleSliceSpec(params, 0, 1, top, strategy);
+  return buildRangeSliceSpec(
+    params,
+    { kind: "z", lo: params.zMin, hi: params.zMax, inclusiveEnd: true },
+    0,
+    1,
+    top,
+  );
 }
 
 /** Plans an ordered sequence of independent slice queries covering the requested catalog domain. */
@@ -531,11 +608,12 @@ export function buildOnlineQueryPlan(raw: OnlineQueryParams): OnlineQuerySpec[] 
   const params = normalizeParams(raw);
   const strategy = resolveStrategy(params);
   const totalSlices = Math.max(1, Math.ceil(params.limit / params.sliceSize));
+  const ranges = buildInitialSliceRanges(params, totalSlices, strategy);
   const plan: OnlineQuerySpec[] = [];
   for (let i = 0; i < totalSlices; i += 1) {
     const remainingNominal = params.limit - i * params.sliceSize;
     const topLimit = Math.min(params.sliceSize, Math.max(1, remainingNominal));
-    plan.push(buildSingleSliceSpec(params, i, totalSlices, topLimit, strategy));
+    plan.push(buildRangeSliceSpec(params, ranges[i], i, totalSlices, topLimit));
   }
   return plan;
 }
@@ -683,9 +761,9 @@ async function fetchSliceCsvWithRetry(
 }
 
 /**
- * Executes an asynchronous chunked catalog import with configurable slice limits,
- * inter-slice breathing delay, automatic retry on 429/502/503/504, timeout,
- * live progress notifications, partial-result preservation, and abort support.
+ * Executes an asynchronous chunked catalog import with adaptive slice bisection (zero dropped
+ * objects when any coarse slice saturates `sliceSize`), inter-slice breathing delay, automatic retry
+ * on 429/502/503/504, timeout, live progress notifications, partial-result preservation, and abort.
  */
 export async function fetchOnlineCatalogChunked(
   raw: OnlineQueryParams,
@@ -702,72 +780,125 @@ export async function fetchOnlineCatalogChunked(
 ): Promise<ChunkFetchResult> {
   const params = normalizeParams(raw);
   const strategy = resolveStrategy(params);
-  const totalSlices = Math.max(1, Math.ceil(params.limit / params.sliceSize));
+  const baseTotalSlices = Math.max(1, Math.ceil(params.limit / params.sliceSize));
+  const initialRanges = buildInitialSliceRanges(params, baseTotalSlices, strategy);
   const timeoutMs = params.timeoutSec * MS_PER_SEC;
 
-  const startIndex = Math.max(0, Math.min(totalSlices, Math.round(options?.startSliceIndex ?? 0)));
+  const startIndex = Math.max(0, Math.min(baseTotalSlices, Math.round(options?.startSliceIndex ?? 0)));
   const mergeMode = Boolean(options?.mergeExisting || startIndex > 0);
   let loadedObjects = Math.max(0, Math.round(options?.initialLoadedObjects ?? 0));
   let slicesCompleted = startIndex;
+  let dynamicTotalSlices = baseTotalSlices;
   let isFirstLoaded = !mergeMode;
 
-  for (let i = startIndex; i < totalSlices; i += 1) {
-    if (signal?.aborted) {
+  const waitBetweenRequests = async (sliceIdxForProgress: number): Promise<boolean> => {
+    if (params.delayMs <= 0) {
+      return true;
+    }
+    handlers.onProgress?.({
+      sliceIndex: sliceIdxForProgress,
+      totalSlices: dynamicTotalSlices,
+      loadedObjects,
+      targetObjects: params.limit,
+      phase: "waiting",
+    });
+    try {
+      await sleepAbortable(params.delayMs, signal);
+      return true;
+    } catch {
       handlers.onProgress?.({
-        sliceIndex: i,
-        totalSlices,
+        sliceIndex: sliceIdxForProgress,
+        totalSlices: dynamicTotalSlices,
         loadedObjects,
         targetObjects: params.limit,
         phase: "cancelled",
       });
-      return { loadedObjects, slicesCompleted, totalSlices, cancelled: true };
+      return false;
+    }
+  };
+
+  // Stack processed LIFO so sub-slices execute in contiguous ascending domain order.
+  const stack: SliceRange[] = initialRanges.slice(startIndex).reverse();
+
+  while (stack.length > 0) {
+    if (signal?.aborted) {
+      handlers.onProgress?.({
+        sliceIndex: slicesCompleted,
+        totalSlices: dynamicTotalSlices,
+        loadedObjects,
+        targetObjects: params.limit,
+        phase: "cancelled",
+      });
+      return {
+        loadedObjects,
+        slicesCompleted,
+        totalSlices: dynamicTotalSlices,
+        cancelled: true,
+      };
     }
 
     const remaining = params.limit - loadedObjects;
     if (remaining <= 0) {
-      slicesCompleted = totalSlices;
+      slicesCompleted = dynamicTotalSlices;
       break;
     }
 
+    const range = stack.pop()!;
     const sliceLimit = Math.min(params.sliceSize, remaining);
-    const spec = buildSingleSliceSpec(params, i, totalSlices, sliceLimit, strategy);
+    const displaySliceIndex = Math.min(dynamicTotalSlices, slicesCompleted + 1);
+    const spec = buildRangeSliceSpec(params, range, slicesCompleted, dynamicTotalSlices, sliceLimit);
 
     handlers.onProgress?.({
-      sliceIndex: i + 1,
-      totalSlices,
+      sliceIndex: displaySliceIndex,
+      totalSlices: dynamicTotalSlices,
       loadedObjects,
       targetObjects: params.limit,
       phase: "fetching",
     });
 
+    let saturatedSplit = false;
     try {
       const csv = await fetchSliceCsvWithRetry(spec, timeoutMs, params.delayMs, signal);
       const rowCount = countCsvDataRows(csv);
-      if (rowCount > 0) {
-        loadedObjects = await handlers.onSliceCsv(csv, isFirstLoaded, mergeMode);
-        isFirstLoaded = false;
+      // If the query hit the full sliceSize cap and the range can still be split, discard this
+      // truncated sample and bisect the interval so no objects in dense shells are skipped.
+      if (rowCount >= sliceLimit && sliceLimit >= params.sliceSize && canSplitSliceRange(range)) {
+        const [left, right] = splitSliceRange(range);
+        stack.push(right, left);
+        dynamicTotalSlices += 1;
+        saturatedSplit = true;
+      } else {
+        if (rowCount > 0) {
+          loadedObjects = await handlers.onSliceCsv(csv, isFirstLoaded, mergeMode);
+          isFirstLoaded = false;
+        }
+        slicesCompleted += 1;
       }
-      slicesCompleted = i + 1;
     } catch (err) {
       if (
         signal?.aborted ||
         (err instanceof DOMException && err.name === "AbortError")
       ) {
         handlers.onProgress?.({
-          sliceIndex: i + 1,
-          totalSlices,
+          sliceIndex: displaySliceIndex,
+          totalSlices: dynamicTotalSlices,
           loadedObjects,
           targetObjects: params.limit,
           phase: "cancelled",
         });
-        return { loadedObjects, slicesCompleted, totalSlices, cancelled: true };
+        return {
+          loadedObjects,
+          slicesCompleted,
+          totalSlices: dynamicTotalSlices,
+          cancelled: true,
+        };
       }
       // Preserve partial objects already loaded in WASM rather than throwing them away on 503.
       if (loadedObjects > 0 && err instanceof OnlineCatalogError) {
         return {
           loadedObjects,
           slicesCompleted,
-          totalSlices,
+          totalSlices: dynamicTotalSlices,
           cancelled: false,
           partialErrorKey: err.key,
           partialErrorParams: err.params,
@@ -776,25 +907,15 @@ export async function fetchOnlineCatalogChunked(
       throw err;
     }
 
-    if (i + 1 < totalSlices && loadedObjects < params.limit && params.delayMs > 0) {
-      handlers.onProgress?.({
-        sliceIndex: i + 1,
-        totalSlices,
-        loadedObjects,
-        targetObjects: params.limit,
-        phase: "waiting",
-      });
-      try {
-        await sleepAbortable(params.delayMs, signal);
-      } catch {
-        handlers.onProgress?.({
-          sliceIndex: i + 1,
-          totalSlices,
+    if ((stack.length > 0 && (saturatedSplit || loadedObjects < params.limit))) {
+      const ok = await waitBetweenRequests(saturatedSplit ? slicesCompleted : slicesCompleted);
+      if (!ok) {
+        return {
           loadedObjects,
-          targetObjects: params.limit,
-          phase: "cancelled",
-        });
-        return { loadedObjects, slicesCompleted, totalSlices, cancelled: true };
+          slicesCompleted,
+          totalSlices: dynamicTotalSlices,
+          cancelled: true,
+        };
       }
     }
   }
@@ -804,8 +925,8 @@ export async function fetchOnlineCatalogChunked(
   }
 
   handlers.onProgress?.({
-    sliceIndex: totalSlices,
-    totalSlices,
+    sliceIndex: dynamicTotalSlices,
+    totalSlices: dynamicTotalSlices,
     loadedObjects,
     targetObjects: params.limit,
     phase: "done",
@@ -814,7 +935,7 @@ export async function fetchOnlineCatalogChunked(
   return {
     loadedObjects,
     slicesCompleted,
-    totalSlices,
+    totalSlices: dynamicTotalSlices,
     cancelled: false,
   };
 }

@@ -153,6 +153,7 @@ export interface ChunkFetchResult {
   loadedObjects: number;
   slicesCompleted: number;
   totalSlices: number;
+  nextCoarseSliceIndex?: number;
   cancelled: boolean;
   partialErrorKey?: string;
   partialErrorParams?: Record<string, string | number>;
@@ -163,6 +164,7 @@ export interface OnlineSyncState {
   params: Required<OnlineQueryParams>;
   completedSlices: number;
   totalSlices: number;
+  resumeSliceIndex?: number;
   loadedObjects: number;
   savedAtIso: string;
 }
@@ -195,11 +197,16 @@ export function extractSyncStateFromText(headText: string): OnlineSyncState | nu
       const normParams = normalizeParams(parsed.params);
       const totalSlices = Math.max(1, Math.round(parsed.totalSlices));
       const completedSlices = Math.max(0, Math.min(totalSlices, Math.round(parsed.completedSlices)));
+      const resumeSliceIndex =
+        typeof parsed.resumeSliceIndex === "number" && Number.isFinite(parsed.resumeSliceIndex)
+          ? Math.max(0, Math.round(parsed.resumeSliceIndex))
+          : undefined;
       return {
         version: 1,
         params: normParams,
         completedSlices,
         totalSlices,
+        resumeSliceIndex,
         loadedObjects: Math.max(0, Math.round(parsed.loadedObjects ?? 0)),
         savedAtIso: typeof parsed.savedAtIso === "string" ? parsed.savedAtIso : "",
       };
@@ -337,8 +344,9 @@ const MS_PER_SEC = 1000;
 const MAX_DELAY_MS = 10_000;
 const MIN_TIMEOUT_SEC = 5;
 const MAX_TIMEOUT_SEC = 120;
-const MAX_SLICE_RETRIES = 2;
-const MIN_RETRY_BACKOFF_MS = 800;
+const MAX_SLICE_RETRIES = 3;
+const MIN_RETRY_BACKOFF_MS = 300;
+const MAX_RETRY_BACKOFF_MS = 5_000;
 const RETRYABLE_HTTP_STATUS = new Set([429, 502, 503, 504]);
 // Upper inclusive bound of Gaia DR3 HEALPix-encoded 64-bit `source_id` space (12 base faces * 2^59).
 const GAIA_MAX_SOURCE_ID = 6_917_529_027_641_081_856n;
@@ -412,9 +420,9 @@ function formatRangeBound(val: number, minDecimals = 5, maxDecimals = 8): string
 }
 
 type SliceRange =
-  | { kind: "z"; lo: number; hi: number; inclusiveEnd: boolean }
-  | { kind: "ra"; lo: number; hi: number; inclusiveEnd: boolean }
-  | { kind: "gaia_id"; lo: bigint; hi: bigint; inclusiveEnd: boolean };
+  | { kind: "z"; lo: number; hi: number; inclusiveEnd: boolean; coarseIdx?: number }
+  | { kind: "ra"; lo: number; hi: number; inclusiveEnd: boolean; coarseIdx?: number }
+  | { kind: "gaia_id"; lo: bigint; hi: bigint; inclusiveEnd: boolean; coarseIdx?: number };
 
 const MIN_Z_SPLIT_SPAN = 2e-6;
 const MIN_RA_SPLIT_SPAN = 2e-5;
@@ -433,21 +441,39 @@ function splitSliceRange(range: SliceRange): [SliceRange, SliceRange] {
   if (range.kind === "z") {
     const mid = 0.5 * (range.lo + range.hi);
     return [
-      { kind: "z", lo: range.lo, hi: mid, inclusiveEnd: false },
-      { kind: "z", lo: mid, hi: range.hi, inclusiveEnd: range.inclusiveEnd },
+      { kind: "z", lo: range.lo, hi: mid, inclusiveEnd: false, coarseIdx: range.coarseIdx },
+      {
+        kind: "z",
+        lo: mid,
+        hi: range.hi,
+        inclusiveEnd: range.inclusiveEnd,
+        coarseIdx: range.coarseIdx,
+      },
     ];
   }
   if (range.kind === "ra") {
     const mid = 0.5 * (range.lo + range.hi);
     return [
-      { kind: "ra", lo: range.lo, hi: mid, inclusiveEnd: false },
-      { kind: "ra", lo: mid, hi: range.hi, inclusiveEnd: range.inclusiveEnd },
+      { kind: "ra", lo: range.lo, hi: mid, inclusiveEnd: false, coarseIdx: range.coarseIdx },
+      {
+        kind: "ra",
+        lo: mid,
+        hi: range.hi,
+        inclusiveEnd: range.inclusiveEnd,
+        coarseIdx: range.coarseIdx,
+      },
     ];
   }
   const mid = (range.lo + range.hi) / 2n;
   return [
-    { kind: "gaia_id", lo: range.lo, hi: mid, inclusiveEnd: false },
-    { kind: "gaia_id", lo: mid, hi: range.hi, inclusiveEnd: range.inclusiveEnd },
+    { kind: "gaia_id", lo: range.lo, hi: mid, inclusiveEnd: false, coarseIdx: range.coarseIdx },
+    {
+      kind: "gaia_id",
+      lo: mid,
+      hi: range.hi,
+      inclusiveEnd: range.inclusiveEnd,
+      coarseIdx: range.coarseIdx,
+    },
   ];
 }
 
@@ -464,20 +490,20 @@ function buildInitialSliceRanges(
         const step = GAIA_MAX_SOURCE_ID / BigInt(totalSlices);
         const lo = step * BigInt(i);
         const hi = isFinal ? GAIA_MAX_SOURCE_ID : step * BigInt(i + 1);
-        ranges.push({ kind: "gaia_id", lo, hi, inclusiveEnd: isFinal });
+        ranges.push({ kind: "gaia_id", lo, hi, inclusiveEnd: isFinal, coarseIdx: i });
       } else {
         const raStep = 360 / totalSlices;
         const lo = raStep * i;
         const hi = isFinal ? 360 : raStep * (i + 1);
-        ranges.push({ kind: "ra", lo, hi, inclusiveEnd: isFinal });
+        ranges.push({ kind: "ra", lo, hi, inclusiveEnd: isFinal, coarseIdx: i });
       }
     } else if (totalSlices > 1) {
       const dz = (params.zMax - params.zMin) / totalSlices;
       const lo = params.zMin + dz * i;
       const hi = isFinal ? params.zMax : params.zMin + dz * (i + 1);
-      ranges.push({ kind: "z", lo, hi, inclusiveEnd: isFinal });
+      ranges.push({ kind: "z", lo, hi, inclusiveEnd: isFinal, coarseIdx: i });
     } else {
-      ranges.push({ kind: "z", lo: params.zMin, hi: params.zMax, inclusiveEnd: true });
+      ranges.push({ kind: "z", lo: params.zMin, hi: params.zMax, inclusiveEnd: true, coarseIdx: i });
     }
   }
   return ranges;
@@ -747,13 +773,17 @@ async function fetchSliceCsvWithRetry(
       const isRetryable =
         err instanceof OnlineCatalogError &&
         (err.key === "error.online.timeout" ||
+          err.key === "error.online.network" ||
           (err.key === "error.online.http" &&
             typeof err.params?.status === "number" &&
             RETRYABLE_HTTP_STATUS.has(err.params.status)));
       if (!isRetryable || attempt >= MAX_SLICE_RETRIES) {
         throw err;
       }
-      const waitMs = Math.max(MIN_RETRY_BACKOFF_MS, delayMs * (attempt + 1));
+      const waitMs = Math.min(
+        MAX_RETRY_BACKOFF_MS,
+        Math.max(MIN_RETRY_BACKOFF_MS, delayMs) * (attempt + 1),
+      );
       await sleepAbortable(waitMs, userSignal);
     }
   }
@@ -819,6 +849,7 @@ export async function fetchOnlineCatalogChunked(
 
   // Stack processed LIFO so sub-slices execute in contiguous ascending domain order.
   const stack: SliceRange[] = initialRanges.slice(startIndex).reverse();
+  let nextCoarseSliceIndex = startIndex;
 
   while (stack.length > 0) {
     if (signal?.aborted) {
@@ -833,6 +864,7 @@ export async function fetchOnlineCatalogChunked(
         loadedObjects,
         slicesCompleted,
         totalSlices: dynamicTotalSlices,
+        nextCoarseSliceIndex,
         cancelled: true,
       };
     }
@@ -840,6 +872,7 @@ export async function fetchOnlineCatalogChunked(
     const remaining = params.limit - loadedObjects;
     if (remaining <= 0) {
       slicesCompleted = dynamicTotalSlices;
+      nextCoarseSliceIndex = baseTotalSlices;
       break;
     }
 
@@ -873,6 +906,12 @@ export async function fetchOnlineCatalogChunked(
           isFirstLoaded = false;
         }
         slicesCompleted += 1;
+        if (
+          typeof range.coarseIdx === "number" &&
+          !stack.some((pending) => pending.coarseIdx === range.coarseIdx)
+        ) {
+          nextCoarseSliceIndex = Math.max(nextCoarseSliceIndex, range.coarseIdx + 1);
+        }
       }
     } catch (err) {
       if (
@@ -890,6 +929,7 @@ export async function fetchOnlineCatalogChunked(
           loadedObjects,
           slicesCompleted,
           totalSlices: dynamicTotalSlices,
+          nextCoarseSliceIndex,
           cancelled: true,
         };
       }
@@ -899,6 +939,7 @@ export async function fetchOnlineCatalogChunked(
           loadedObjects,
           slicesCompleted,
           totalSlices: dynamicTotalSlices,
+          nextCoarseSliceIndex,
           cancelled: false,
           partialErrorKey: err.key,
           partialErrorParams: err.params,
@@ -914,6 +955,7 @@ export async function fetchOnlineCatalogChunked(
           loadedObjects,
           slicesCompleted,
           totalSlices: dynamicTotalSlices,
+          nextCoarseSliceIndex,
           cancelled: true,
         };
       }
@@ -936,6 +978,7 @@ export async function fetchOnlineCatalogChunked(
     loadedObjects,
     slicesCompleted,
     totalSlices: dynamicTotalSlices,
+    nextCoarseSliceIndex: baseTotalSlices,
     cancelled: false,
   };
 }

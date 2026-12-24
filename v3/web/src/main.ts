@@ -90,6 +90,7 @@ import {
   type SandboxWindowController,
 } from "./ui/sandboxWindow.js";
 import {
+  clearCachedCatalog,
   compressCatalogCsvStream,
   loadCachedCatalog,
   saveCachedCatalog,
@@ -1886,6 +1887,15 @@ export async function bootstrap(): Promise<void> {
             ui.setCachedCatalogInfo(count);
           }
         },
+        onResetSyncAndCache: async () => {
+          updateSyncState(null);
+          try {
+            await clearCachedCatalog();
+          } catch {
+            // Non-fatal if IndexedDB is blocked in private browsing.
+          }
+          ui?.setCachedCatalogInfo(null);
+        },
       },
     );
   }
@@ -2407,7 +2417,7 @@ export async function bootstrap(): Promise<void> {
     void loadCachedCatalog()
       .then((cached) => {
         ui?.setCachedCatalogInfo(cached ? cached.objectCount : null);
-        if (cached?.syncState) {
+        if (cached?.syncState && cached.syncState.completedSlices < cached.syncState.totalSlices) {
           updateSyncState(cached.syncState);
         }
       })

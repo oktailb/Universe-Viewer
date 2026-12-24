@@ -425,6 +425,8 @@
     "ui.online.fetch": "Download & load",
     "ui.online.resume": "Resume sync (slice {next}/{total})",
     "ui.online.cancel": "Cancel",
+    "ui.online.reset_sync": "Reset sync & cache",
+    "ui.online.reset_done": "Sync history and local cache cleared.",
     "ui.online.fetching": "Initializing slices…",
     "ui.online.progress.fetching": "Slice {slice}/{total} · {loaded} / {target} objects…",
     "ui.online.progress.waiting": "Slice {slice}/{total} · {loaded} objects (wait {delay} ms)…",

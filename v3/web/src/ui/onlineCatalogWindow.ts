@@ -22,6 +22,7 @@ export interface OnlineCatalogCallbacks {
   getLoadedCount: () => number;
   onLoadCsvSlice: (csv: string, isFirstSlice: boolean, dedup?: boolean) => number | Promise<number>;
   onPersistCache?: (syncState: OnlineSyncState) => Promise<void>;
+  onResetSyncAndCache?: () => Promise<void> | void;
 }
 
 export interface OnlineCatalogController {
@@ -211,7 +212,14 @@ export function mountOnlineCatalogWindow(
   cancelBtn.dataset.testid = "online-cancel-btn";
   bindText(cancelBtn, "ui.online.cancel");
   cancelBtn.disabled = true;
-  actionsRow.append(fetchBtn, cancelBtn);
+
+  const resetBtn = document.createElement("button");
+  resetBtn.type = "button";
+  resetBtn.className = "header-btn";
+  resetBtn.dataset.testid = "online-reset-btn";
+  bindText(resetBtn, "ui.online.reset_sync");
+
+  actionsRow.append(fetchBtn, cancelBtn, resetBtn);
 
   const progressEl = document.createElement("progress");
   progressEl.className = "online-progress";
@@ -231,9 +239,14 @@ export function mountOnlineCatalogWindow(
     pendingSync = state;
     if (!state || state.completedSlices >= state.totalSlices) {
       resumeBtn.hidden = true;
+      if (!state && !activeAbort) {
+        progressEl.value = 0;
+        progressEl.hidden = true;
+      }
       return;
     }
     sourceSelect.value = state.params.source;
+    syncStaticGaiaHint();
     raInput.value = String(state.params.raDeg);
     decInput.value = String(state.params.decDeg);
     radiusInput.value = String(state.params.radiusDeg);
@@ -263,6 +276,18 @@ export function mountOnlineCatalogWindow(
     activeAbort?.abort();
   });
 
+  resetBtn.addEventListener("click", () => {
+    activeAbort?.abort();
+    pendingSync = null;
+    resumeBtn.hidden = true;
+    progressEl.value = 0;
+    progressEl.hidden = true;
+    void Promise.resolve(callbacks.onResetSyncAndCache?.()).finally(() => {
+      status.dataset.state = "ready";
+      status.textContent = t("ui.online.reset_done");
+    });
+  });
+
   const startChunkedRun = (resumeFrom: OnlineSyncState | null): void => {
     const params: Required<OnlineQueryParams> = resumeFrom
       ? { ...resumeFrom.params }
@@ -282,8 +307,14 @@ export function mountOnlineCatalogWindow(
 
     const existingCount = callbacks.getLoadedCount();
     const isResuming = resumeFrom !== null;
+    if (!isResuming) {
+      pendingSync = null;
+      resumeBtn.hidden = true;
+    }
     const mergeExisting = isResuming || (mergeBox.checked && existingCount > 0);
-    const startSliceIndex = isResuming ? resumeFrom.completedSlices : 0;
+    const startSliceIndex = isResuming
+      ? (resumeFrom.resumeSliceIndex ?? resumeFrom.completedSlices)
+      : 0;
     const initialLoadedObjects = mergeExisting ? existingCount : 0;
 
     const controller = new AbortController();
@@ -341,6 +372,7 @@ export function mountOnlineCatalogWindow(
           params,
           completedSlices: result.slicesCompleted,
           totalSlices: result.totalSlices,
+          resumeSliceIndex: result.nextCoarseSliceIndex,
           loadedObjects: result.loadedObjects,
           savedAtIso: new Date().toISOString(),
         };

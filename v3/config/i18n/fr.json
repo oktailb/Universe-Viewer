@@ -425,6 +425,8 @@
     "ui.online.fetch": "Télécharger et charger",
     "ui.online.resume": "Reprendre la synchro (tranche {next}/{total})",
     "ui.online.cancel": "Annuler",
+    "ui.online.reset_sync": "Réinitialiser sync & cache",
+    "ui.online.reset_done": "Historique de synchro et cache local réinitialisés.",
     "ui.online.fetching": "Initialisation des tranches…",
     "ui.online.progress.fetching": "Tranche {slice}/{total} · {loaded} / {target} objets…",
     "ui.online.progress.waiting": "Tranche {slice}/{total} · {loaded} objets (pause {delay} ms)…",

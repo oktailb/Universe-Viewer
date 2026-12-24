@@ -601,6 +601,14 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("catalog-status")).toContainText("2");
     expect(sliceHits).toBe(1);
 
+    // Reset sync & IndexedDB cache clears restore button and resume relics across page reload.
+    await page.getByTestId("online-reset-btn").click();
+    await expect(resumeBtn).toBeHidden();
+    await expect(cacheRestoreBtn).toBeHidden();
+    await page.reload();
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+    await expect(page.getByTestId("catalog-cache-restore-btn")).toBeHidden();
+
     expect(pageErrors).toEqual([]);
   });
 

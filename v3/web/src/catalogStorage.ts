@@ -172,3 +172,24 @@ export async function loadCachedCatalog(): Promise<CachedCatalogEntry | null> {
     };
   });
 }
+
+/** Deletes the cached catalog entry and any stored sync checkpoint from IndexedDB. */
+export async function clearCachedCatalog(): Promise<boolean> {
+  const db = await openCacheDb();
+  if (!db) {
+    return false;
+  }
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    const store = tx.objectStore(STORE_NAME);
+    store.delete(LATEST_KEY);
+    tx.oncomplete = () => {
+      db.close();
+      resolve(true);
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error("indexedDB delete failed"));
+    };
+  });
+}

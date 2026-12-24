@@ -425,6 +425,8 @@
     "ui.online.fetch": "Herunterladen & laden",
     "ui.online.resume": "Sync fortsetzen (Block {next}/{total})",
     "ui.online.cancel": "Abbrechen",
+    "ui.online.reset_sync": "Sync & Cache zurücksetzen",
+    "ui.online.reset_done": "Sync-Verlauf und lokaler Cache zurückgesetzt.",
     "ui.online.fetching": "Blöcke werden initialisiert…",
     "ui.online.progress.fetching": "Block {slice}/{total} · {loaded} / {target} Objekte…",
     "ui.online.progress.waiting": "Block {slice}/{total} · {loaded} Objekte (Pause {delay} ms)…",

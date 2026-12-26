@@ -9,6 +9,7 @@ Cargo.lock
 /web/src/wasm
 
 # Node / Web
+/test-results
 /web/node_modules
 /web/dist
 /web/playwright-report

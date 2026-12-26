@@ -1,8 +1,7 @@
-//! Validation numérique TDD des modèles cosmologiques contre `astropy.cosmology`.
+//! Validation numérique des modèles cosmologiques contre `astropy.cosmology`.
 //!
 //! Les valeurs de référence sont générées par `v3/validation/validate_astropy.py`
 //! dans `tests/fixtures/astropy_reference.json`.
-//! Retirez `#[ignore = ...]` au fur et à mesure de votre implémentation.
 
 use std::path::PathBuf;
 

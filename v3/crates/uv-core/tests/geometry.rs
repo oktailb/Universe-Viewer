@@ -1,6 +1,4 @@
-//! Tests TDD pour `uv_core::geometry` (métriques S³/H³/R³, base 4D, projections, hypercube).
-//!
-//! Retirez `#[ignore = ...]` au fur et à mesure de votre implémentation.
+//! Tests d'intégration pour `uv_core::geometry` (métriques S³/H³/R³, base 4D, projections, hypercube).
 
 use uv_core::geometry::{
     CompactTopologyConfig, Hypercube4D, MetricSignature, ObserverFrame, Projection3D,

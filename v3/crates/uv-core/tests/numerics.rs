@@ -1,6 +1,4 @@
-//! Tests TDD pour `uv_core::numerics` (quadrature et générateur isotrope).
-//!
-//! Retirez `#[ignore = ...]` au fur et à mesure de votre implémentation.
+//! Tests d'intégration pour `uv_core::numerics` (quadrature et générateur isotrope).
 
 use uv_core::catalog::CatalogObject;
 use uv_core::config::NumericsConfig;

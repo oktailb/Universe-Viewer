@@ -1094,3 +1094,231 @@ fn parses_and_exports_binary_columnar_uvcol_and_arrow_ipc() {
     assert!((decoded_arrow.objects[0].magnitude.unwrap() - 18.75).abs() < 1e-12);
     assert!(decoded_arrow.objects[1].magnitude.is_none());
 }
+
+#[test]
+fn columnar_rejects_malformed_inputs_and_handles_leading_utf8_arrow_column() {
+    use uv_core::catalog::CatalogObject;
+    use uv_core::columnar::{
+        export_objects_arrow_ipc, export_objects_uvcol, parse_arrow_ipc_bytes,
+        parse_columnar_bytes, parse_uvcol_bytes,
+    };
+
+    // 1. UVC1 with overflowing/truncated ID length (u32::MAX) must return Err, never panic.
+    let obj = CatalogObject {
+        id: Some("OK".to_string()),
+        ra_rad: 0.5,
+        dec_rad: -0.2,
+        redshift: 0.8,
+        magnitude: None,
+    };
+    let mut bad_uvc = export_objects_uvcol(&[&obj], false);
+    let ids_off = u64::from_le_bytes(bad_uvc[24..32].try_into().unwrap()) as usize;
+    bad_uvc[ids_off..ids_off + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(parse_uvcol_bytes(&bad_uvc).is_err());
+
+    // Truncated UVC1 ID tail must return Err.
+    let mut trunc_uvc = export_objects_uvcol(&[&obj], false);
+    trunc_uvc.pop();
+    assert!(parse_uvcol_bytes(&trunc_uvc).is_err());
+
+    // 2. Arrow IPC with meta_len < 4 must return Err instead of panicking on meta_slice[0..4].
+    let mut tiny_meta = Vec::new();
+    tiny_meta.extend_from_slice(b"ARROW1\0\0");
+    tiny_meta.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    tiny_meta.extend_from_slice(&2i32.to_le_bytes());
+    tiny_meta.extend_from_slice(&[0, 0, 0, 0]);
+    assert!(parse_arrow_ipc_bytes(&tiny_meta).is_err());
+
+    // 3. Arrow IPC with negative buffer offset in RecordBatch must return Err.
+    let mut neg_buf_arrow = export_objects_arrow_ipc(&[&obj]);
+    let schema_len = i32::from_le_bytes(neg_buf_arrow[12..16].try_into().unwrap()) as usize;
+    let rb_start = 8 + 8 + schema_len + 8;
+    let rb_len =
+        i32::from_le_bytes(neg_buf_arrow[rb_start - 4..rb_start].try_into().unwrap()) as usize;
+    let rb_msg = &mut neg_buf_arrow[rb_start..rb_start + rb_len];
+    let root_off = u32::from_le_bytes(rb_msg[0..4].try_into().unwrap()) as usize;
+    let voff = i32::from_le_bytes(rb_msg[root_off..root_off + 4].try_into().unwrap());
+    let msg_vt = (root_off as isize - voff as isize) as usize;
+    let hdr_rel = u16::from_le_bytes(rb_msg[msg_vt + 8..msg_vt + 10].try_into().unwrap()) as usize;
+    let hdr_slot = root_off + hdr_rel;
+    let rb_pos =
+        hdr_slot + u32::from_le_bytes(rb_msg[hdr_slot..hdr_slot + 4].try_into().unwrap()) as usize;
+    let rb_voff = i32::from_le_bytes(rb_msg[rb_pos..rb_pos + 4].try_into().unwrap());
+    let rb_vt = (rb_pos as isize - rb_voff as isize) as usize;
+    let bufs_rel = u16::from_le_bytes(rb_msg[rb_vt + 8..rb_vt + 10].try_into().unwrap()) as usize;
+    let bufs_slot = rb_pos + bufs_rel;
+    let bufs_vec = bufs_slot
+        + u32::from_le_bytes(rb_msg[bufs_slot..bufs_slot + 4].try_into().unwrap()) as usize;
+    // Buffer #1 is the data buffer of column 0 (ra_deg); corrupt its offset to -8.
+    let buf1_off = bufs_vec + 4 + 16;
+    rb_msg[buf1_off..buf1_off + 8].copy_from_slice(&(-8i64).to_le_bytes());
+    assert!(parse_columnar_bytes(&neg_buf_arrow).is_err());
+
+    // 4. Arrow IPC with a leading Utf8 column (3 buffers: validity, offsets, data) must not shift RA/Dec/z.
+    let arrow_with_utf8 = build_arrow_with_leading_utf8(45.0, -30.0, 1.25);
+    let parsed = parse_arrow_ipc_bytes(&arrow_with_utf8).unwrap();
+    assert_eq!(parsed.objects.len(), 1);
+    assert!((parsed.objects[0].ra_rad - 45.0_f64.to_radians()).abs() < 1e-12);
+    assert!((parsed.objects[0].dec_rad - (-30.0_f64).to_radians()).abs() < 1e-12);
+    assert!((parsed.objects[0].redshift - 1.25).abs() < 1e-12);
+}
+
+fn build_arrow_with_leading_utf8(ra_deg: f64, dec_deg: f64, z: f64) -> Vec<u8> {
+    fn align8(b: &mut Vec<u8>) {
+        while !b.len().is_multiple_of(8) {
+            b.push(0);
+        }
+    }
+    fn push_vt(b: &mut Vec<u8>, words: &[u16]) -> usize {
+        let p = b.len();
+        for &w in words {
+            b.extend_from_slice(&w.to_le_bytes());
+        }
+        while !b.len().is_multiple_of(4) {
+            b.push(0);
+        }
+        p
+    }
+    fn patch_rel(b: &mut [u8], slot: usize, target: usize) {
+        let rel = (target - slot) as u32;
+        b[slot..slot + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+    fn push_str(b: &mut Vec<u8>, s: &str) -> usize {
+        let p = b.len();
+        b.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+        b.push(0);
+        while !b.len().is_multiple_of(4) {
+            b.push(0);
+        }
+        p
+    }
+
+    // Schema: [id: Utf8 (type_id=5), ra_deg: Float64, dec_deg: Float64, z: Float64]
+    let mut sb = vec![0u8; 4];
+    let msg_vt = push_vt(&mut sb, &[12, 20, 0, 4, 8, 12]);
+    let schema_vt = push_vt(&mut sb, &[8, 8, 0, 4]);
+    let field_vt = push_vt(&mut sb, &[12, 16, 4, 0, 8, 12]);
+    let fp_vt = push_vt(&mut sb, &[6, 8, 4]);
+    let empty_vt = push_vt(&mut sb, &[4, 4]);
+
+    let msg_pos = sb.len();
+    sb[0..4].copy_from_slice(&(msg_pos as u32).to_le_bytes());
+    sb.extend_from_slice(&((msg_pos as i32) - (msg_vt as i32)).to_le_bytes());
+    sb.push(1);
+    sb.extend_from_slice(&[0; 3]);
+    let hdr_slot = sb.len();
+    sb.extend_from_slice(&[0; 4]);
+    sb.extend_from_slice(&0i64.to_le_bytes());
+
+    let schema_pos = sb.len();
+    patch_rel(&mut sb, hdr_slot, schema_pos);
+    sb.extend_from_slice(&((schema_pos as i32) - (schema_vt as i32)).to_le_bytes());
+    let fields_slot = sb.len();
+    sb.extend_from_slice(&[0; 4]);
+
+    let fv_pos = sb.len();
+    patch_rel(&mut sb, fields_slot, fv_pos);
+    sb.extend_from_slice(&4u32.to_le_bytes());
+    let f_base = sb.len();
+    sb.resize(f_base + 16, 0);
+
+    for (idx, (name, type_id)) in [("id", 5u8), ("ra_deg", 3u8), ("dec_deg", 3u8), ("z", 3u8)]
+        .into_iter()
+        .enumerate()
+    {
+        let fpos = sb.len();
+        patch_rel(&mut sb, f_base + idx * 4, fpos);
+        sb.extend_from_slice(&((fpos as i32) - (field_vt as i32)).to_le_bytes());
+        let name_slot = sb.len();
+        sb.extend_from_slice(&[0; 4]);
+        sb.push(type_id);
+        sb.extend_from_slice(&[0; 3]);
+        let type_slot = sb.len();
+        sb.extend_from_slice(&[0; 4]);
+
+        let tpos = sb.len();
+        patch_rel(&mut sb, type_slot, tpos);
+        if type_id == 3 {
+            sb.extend_from_slice(&((tpos as i32) - (fp_vt as i32)).to_le_bytes());
+            sb.extend_from_slice(&2u16.to_le_bytes());
+            sb.extend_from_slice(&[0; 2]);
+        } else {
+            sb.extend_from_slice(&((tpos as i32) - (empty_vt as i32)).to_le_bytes());
+        }
+        let npos = push_str(&mut sb, name);
+        patch_rel(&mut sb, name_slot, npos);
+    }
+    align8(&mut sb);
+
+    // Body: [utf8_offsets(8), utf8_data(8), ra(8), dec(8), z(8)] = 40 bytes.
+    let mut body = Vec::new();
+    body.extend_from_slice(&0i32.to_le_bytes());
+    body.extend_from_slice(&2i32.to_le_bytes());
+    body.extend_from_slice(b"Q1\0\0\0\0\0\0");
+    body.extend_from_slice(&ra_deg.to_le_bytes());
+    body.extend_from_slice(&dec_deg.to_le_bytes());
+    body.extend_from_slice(&z.to_le_bytes());
+
+    let mut rb = vec![0u8; 4];
+    let rb_msg_vt = push_vt(&mut rb, &[12, 20, 0, 4, 8, 12]);
+    let rb_vt = push_vt(&mut rb, &[10, 20, 4, 12, 16]);
+    let rb_msg_pos = rb.len();
+    rb[0..4].copy_from_slice(&(rb_msg_pos as u32).to_le_bytes());
+    rb.extend_from_slice(&((rb_msg_pos as i32) - (rb_msg_vt as i32)).to_le_bytes());
+    rb.push(3);
+    rb.extend_from_slice(&[0; 3]);
+    let rb_hdr_slot = rb.len();
+    rb.extend_from_slice(&[0; 4]);
+    rb.extend_from_slice(&(body.len() as i64).to_le_bytes());
+
+    let rb_pos = rb.len();
+    patch_rel(&mut rb, rb_hdr_slot, rb_pos);
+    rb.extend_from_slice(&((rb_pos as i32) - (rb_vt as i32)).to_le_bytes());
+    rb.extend_from_slice(&1i64.to_le_bytes());
+    let nodes_slot = rb.len();
+    rb.extend_from_slice(&[0; 4]);
+    let bufs_slot = rb.len();
+    rb.extend_from_slice(&[0; 4]);
+
+    let nodes_vec = rb.len();
+    patch_rel(&mut rb, nodes_slot, nodes_vec);
+    rb.extend_from_slice(&4u32.to_le_bytes());
+    for _ in 0..4 {
+        rb.extend_from_slice(&1i64.to_le_bytes());
+        rb.extend_from_slice(&0i64.to_le_bytes());
+    }
+    // 3 buffers for Utf8 + 2 buffers each for ra_deg, dec_deg, z = 9 buffers.
+    let bufs: [(i64, i64); 9] = [
+        (0, 0),
+        (0, 8),
+        (8, 2),
+        (0, 0),
+        (16, 8),
+        (0, 0),
+        (24, 8),
+        (0, 0),
+        (32, 8),
+    ];
+    let bufs_vec = rb.len();
+    patch_rel(&mut rb, bufs_slot, bufs_vec);
+    rb.extend_from_slice(&(bufs.len() as u32).to_le_bytes());
+    for (off, len) in bufs {
+        rb.extend_from_slice(&off.to_le_bytes());
+        rb.extend_from_slice(&len.to_le_bytes());
+    }
+    align8(&mut rb);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ARROW1\0\0");
+    out.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    out.extend_from_slice(&(sb.len() as i32).to_le_bytes());
+    out.extend_from_slice(&sb);
+    out.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    out.extend_from_slice(&(rb.len() as i32).to_le_bytes());
+    out.extend_from_slice(&rb);
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out
+}

@@ -171,13 +171,18 @@ pub fn parse_uvcol_bytes(bytes: &[u8]) -> Result<Catalog, CatalogError> {
             let v = f32::from_le_bytes(bytes[p..p + 4].try_into().unwrap()) as f64;
             v.is_finite().then_some(v)
         });
-        let id = if hdr.has_ids && id_cursor + 4 <= bytes.len() {
-            let len =
-                u32::from_le_bytes(bytes[id_cursor..id_cursor + 4].try_into().unwrap()) as usize;
-            id_cursor += 4;
-            if len > 0 && id_cursor + len <= bytes.len() {
-                let s = String::from_utf8_lossy(&bytes[id_cursor..id_cursor + len]).into_owned();
-                id_cursor += len;
+        let id = if hdr.has_ids && bytes.len().saturating_sub(id_cursor) >= 4 {
+            let len_end = id_cursor
+                .checked_add(4)
+                .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_UVCOL.to_string()))?;
+            let len = u32::from_le_bytes(bytes[id_cursor..len_end].try_into().unwrap()) as usize;
+            let str_end = len_end
+                .checked_add(len)
+                .filter(|&end| end <= bytes.len())
+                .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_UVCOL.to_string()))?;
+            id_cursor = str_end;
+            if len > 0 {
+                let s = String::from_utf8_lossy(&bytes[len_end..str_end]).into_owned();
                 Some(s)
             } else {
                 None
@@ -306,6 +311,17 @@ enum ArrowColKind {
 struct ArrowFieldMeta {
     kind: Option<ArrowColKind>,
     is_f32: bool,
+    buf_count: usize,
+}
+
+/// Number of IPC body buffers emitted per column for standard non-nested Arrow types.
+fn arrow_type_buffer_count(type_id: u8) -> Option<usize> {
+    match type_id {
+        1 => Some(0),                                         // Null
+        2 | 3 | 6 | 7 | 8 | 9 | 10 | 11 | 15 | 18 => Some(2), // Fixed-width primitives [validity, data]
+        4 | 5 | 19 | 20 => Some(3), // Binary, Utf8, LargeBinary, LargeUtf8 [validity, offsets, data]
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -317,13 +333,12 @@ struct FlatTable<'a> {
 
 impl<'a> FlatTable<'a> {
     fn from_offset(buf: &'a [u8], pos: usize) -> Option<Self> {
-        if pos + 4 > buf.len() {
-            return None;
-        }
-        let voff = i32::from_le_bytes(buf[pos..pos + 4].try_into().ok()?);
-        let vtable = (pos as isize).checked_sub(voff as isize)?;
+        let pos_end = pos.checked_add(4)?;
+        let voff = i32::from_le_bytes(buf.get(pos..pos_end)?.try_into().ok()?);
+        let vtable = isize::try_from(pos).ok()?.checked_sub(voff as isize)?;
         let vt = usize::try_from(vtable).ok()?;
-        if vt + 4 > buf.len() {
+        let vt_end = vt.checked_add(4)?;
+        if vt_end > buf.len() {
             return None;
         }
         Some(Self {
@@ -334,25 +349,22 @@ impl<'a> FlatTable<'a> {
     }
 
     fn field_offset(&self, field_idx: usize) -> Option<usize> {
-        let vt_bytes = u16::from_le_bytes(
-            self.buf
-                .get(self.vtable..self.vtable + 2)?
-                .try_into()
-                .ok()?,
-        ) as usize;
-        let slot = 4 + field_idx * 2;
-        if slot + 2 > vt_bytes || self.vtable + slot + 2 > self.buf.len() {
+        let vt_len_end = self.vtable.checked_add(2)?;
+        let vt_bytes =
+            u16::from_le_bytes(self.buf.get(self.vtable..vt_len_end)?.try_into().ok()?) as usize;
+        let slot = field_idx.checked_mul(2)?.checked_add(4)?;
+        let slot_end = slot.checked_add(2)?;
+        if slot_end > vt_bytes {
             return None;
         }
-        let rel = u16::from_le_bytes(
-            self.buf[self.vtable + slot..self.vtable + slot + 2]
-                .try_into()
-                .ok()?,
-        ) as usize;
+        let abs_slot = self.vtable.checked_add(slot)?;
+        let abs_slot_end = abs_slot.checked_add(2)?;
+        let rel =
+            u16::from_le_bytes(self.buf.get(abs_slot..abs_slot_end)?.try_into().ok()?) as usize;
         if rel == 0 {
             return None;
         }
-        let abs = self.pos + rel;
+        let abs = self.pos.checked_add(rel)?;
         (abs <= self.buf.len()).then_some(abs)
     }
 
@@ -364,34 +376,41 @@ impl<'a> FlatTable<'a> {
 
     fn read_i64(&self, field_idx: usize, default: i64) -> i64 {
         self.field_offset(field_idx)
-            .and_then(|p| self.buf.get(p..p + 8))
+            .and_then(|p| p.checked_add(8).and_then(|end| self.buf.get(p..end)))
             .and_then(|s| s.try_into().ok())
             .map_or(default, i64::from_le_bytes)
     }
 
     fn read_table(&self, field_idx: usize) -> Option<FlatTable<'a>> {
         let p = self.field_offset(field_idx)?;
-        let rel = u32::from_le_bytes(self.buf.get(p..p + 4)?.try_into().ok()?) as usize;
+        let rel = u32::from_le_bytes(self.buf.get(p..p.checked_add(4)?)?.try_into().ok()?) as usize;
         Self::from_offset(self.buf, p.checked_add(rel)?)
     }
 
     fn read_str(&self, field_idx: usize) -> Option<&'a str> {
         let p = self.field_offset(field_idx)?;
-        let rel = u32::from_le_bytes(self.buf.get(p..p + 4)?.try_into().ok()?) as usize;
+        let rel = u32::from_le_bytes(self.buf.get(p..p.checked_add(4)?)?.try_into().ok()?) as usize;
         let sp = p.checked_add(rel)?;
-        let len = u32::from_le_bytes(self.buf.get(sp..sp + 4)?.try_into().ok()?) as usize;
-        let slice = self.buf.get(sp + 4..sp + 4 + len)?;
+        let data_start = sp.checked_add(4)?;
+        let len = u32::from_le_bytes(self.buf.get(sp..data_start)?.try_into().ok()?) as usize;
+        let data_end = data_start.checked_add(len)?;
+        let slice = self.buf.get(data_start..data_end)?;
         std::str::from_utf8(slice).ok()
     }
 
     fn read_vec_offsets(&self, field_idx: usize) -> Option<Vec<usize>> {
         let p = self.field_offset(field_idx)?;
-        let rel = u32::from_le_bytes(self.buf.get(p..p + 4)?.try_into().ok()?) as usize;
+        let rel = u32::from_le_bytes(self.buf.get(p..p.checked_add(4)?)?.try_into().ok()?) as usize;
         let vp = p.checked_add(rel)?;
-        let count = u32::from_le_bytes(self.buf.get(vp..vp + 4)?.try_into().ok()?) as usize;
+        let start = vp.checked_add(4)?;
+        let count = u32::from_le_bytes(self.buf.get(vp..start)?.try_into().ok()?) as usize;
+        let total_bytes = count.checked_mul(4)?;
+        if start.checked_add(total_bytes)? > self.buf.len() {
+            return None;
+        }
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
-            let elem_pos = vp + 4 + i * 4;
+            let elem_pos = start + i * 4;
             let elem_rel =
                 u32::from_le_bytes(self.buf.get(elem_pos..elem_pos + 4)?.try_into().ok()?) as usize;
             out.push(elem_pos.checked_add(elem_rel)?);
@@ -401,11 +420,11 @@ impl<'a> FlatTable<'a> {
 
     fn read_struct_vec(&self, field_idx: usize, elem_size: usize) -> Option<(usize, usize)> {
         let p = self.field_offset(field_idx)?;
-        let rel = u32::from_le_bytes(self.buf.get(p..p + 4)?.try_into().ok()?) as usize;
+        let rel = u32::from_le_bytes(self.buf.get(p..p.checked_add(4)?)?.try_into().ok()?) as usize;
         let vp = p.checked_add(rel)?;
-        let count = u32::from_le_bytes(self.buf.get(vp..vp + 4)?.try_into().ok()?) as usize;
-        let start = vp + 4;
-        if start + count.checked_mul(elem_size)? > self.buf.len() {
+        let start = vp.checked_add(4)?;
+        let count = u32::from_le_bytes(self.buf.get(vp..start)?.try_into().ok()?) as usize;
+        if start.checked_add(count.checked_mul(elem_size)?)? > self.buf.len() {
             return None;
         }
         Some((start, count))
@@ -444,6 +463,7 @@ fn parse_arrow_schema(header: FlatTable<'_>) -> Option<Vec<ArrowFieldMeta>> {
         cols.push(ArrowFieldMeta {
             kind: (type_id == 3).then(|| classify_arrow_field(name)).flatten(),
             is_f32,
+            buf_count: arrow_type_buffer_count(type_id)?,
         });
     }
     Some(cols)
@@ -463,11 +483,11 @@ pub fn parse_arrow_ipc_bytes(bytes: &[u8]) -> Result<Catalog, CatalogError> {
     let mut schema: Option<Vec<ArrowFieldMeta>> = None;
     let mut objects = Vec::new();
 
-    while cursor + 8 <= bytes.len() {
+    while bytes.len().saturating_sub(cursor) >= 8 {
         let marker = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap());
         let meta_len = if marker == ARROW_CONTINUATION {
             cursor += 4;
-            if cursor + 4 > bytes.len() {
+            if bytes.len().saturating_sub(cursor) < 4 {
                 break;
             }
             let len = i32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap());
@@ -482,31 +502,47 @@ pub fn parse_arrow_ipc_bytes(bytes: &[u8]) -> Result<Catalog, CatalogError> {
             break;
         }
         let meta_len_u = meta_len as usize;
-        if cursor + meta_len_u > bytes.len() {
+        if meta_len_u < 4 {
             return Err(CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()));
         }
-        let meta_slice = &bytes[cursor..cursor + meta_len_u];
-        cursor += meta_len_u;
+        let meta_end = cursor
+            .checked_add(meta_len_u)
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
+        let meta_slice = &bytes[cursor..meta_end];
+        cursor = meta_end;
 
         let root_off = u32::from_le_bytes(meta_slice[0..4].try_into().unwrap()) as usize;
         let msg = FlatTable::from_offset(meta_slice, root_off)
             .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
         let header_type = msg.read_u8(1, 0);
-        let body_len = usize::try_from(msg.read_i64(3, 0).max(0))
-            .map_err(|_| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
-        if cursor + body_len > bytes.len() {
+        let raw_body_len = msg.read_i64(3, 0);
+        if raw_body_len < 0 {
             return Err(CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()));
         }
-        let body = &bytes[cursor..cursor + body_len];
-        cursor += body_len;
+        let body_len = usize::try_from(raw_body_len)
+            .map_err(|_| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
+        let body_end = cursor
+            .checked_add(body_len)
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
+        let body = &bytes[cursor..body_end];
+        cursor = body_end;
 
         if header_type == 1 {
-            schema = parse_arrow_schema(msg);
+            schema = Some(
+                parse_arrow_schema(msg)
+                    .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?,
+            );
         } else if header_type == 3
             && let Some(cols) = schema.as_ref()
             && let Some(rb) = msg.read_table(2)
         {
-            let row_count = usize::try_from(rb.read_i64(0, 0).max(0))
+            let raw_row_count = rb.read_i64(0, 0);
+            if raw_row_count < 0 {
+                return Err(CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()));
+            }
+            let row_count = usize::try_from(raw_row_count)
                 .map_err(|_| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
             let (nodes_start, nodes_count) = rb
                 .read_struct_vec(1, 16)
@@ -522,16 +558,38 @@ pub fn parse_arrow_ipc_bytes(bytes: &[u8]) -> Result<Catalog, CatalogError> {
             let mut z_col = None;
             let mut mag_col = None;
 
-            for (col_idx, field) in cols.iter().enumerate() {
-                // Standard Arrow primitive array layout emits 2 buffers per column: [validity, data].
-                let data_buf_idx = col_idx * 2 + 1;
-                if data_buf_idx >= bufs_count {
-                    break;
-                }
-                let bp = bufs_start + data_buf_idx * 16;
-                let off = i64::from_le_bytes(rb.buf[bp..bp + 8].try_into().unwrap()) as usize;
-                let len = i64::from_le_bytes(rb.buf[bp + 8..bp + 16].try_into().unwrap()) as usize;
+            let mut next_buf_idx = 0usize;
+            for field in cols {
+                let col_buf_start = next_buf_idx;
+                next_buf_idx = next_buf_idx
+                    .checked_add(field.buf_count)
+                    .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
                 let Some(kind) = field.kind else { continue };
+                // Fixed-width primitive columns always store [validity, data] at +1.
+                let data_buf_idx = col_buf_start
+                    .checked_add(1)
+                    .filter(|&idx| field.buf_count >= 2 && idx < bufs_count)
+                    .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
+                let bp = data_buf_idx
+                    .checked_mul(16)
+                    .and_then(|o| bufs_start.checked_add(o))
+                    .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
+                let bp_end = bp
+                    .checked_add(16)
+                    .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
+                let buf_entry = rb
+                    .buf
+                    .get(bp..bp_end)
+                    .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
+                let raw_off = i64::from_le_bytes(buf_entry[0..8].try_into().unwrap());
+                let raw_len = i64::from_le_bytes(buf_entry[8..16].try_into().unwrap());
+                if raw_off < 0 || raw_len < 0 {
+                    return Err(CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()));
+                }
+                let off = usize::try_from(raw_off)
+                    .map_err(|_| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
+                let len = usize::try_from(raw_len)
+                    .map_err(|_| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
                 let spec = (off, len, field.is_f32, kind);
                 match kind {
                     ArrowColKind::RaDeg | ArrowColKind::RaRad => ra_col = Some(spec),
@@ -545,15 +603,33 @@ pub fn parse_arrow_ipc_bytes(bytes: &[u8]) -> Result<Catalog, CatalogError> {
                 return Err(CatalogError::MissingColumn("RA/Dec/z".to_string()));
             };
 
+            // Reject forged row_count before reserving memory.
+            for spec in [rc, dc, zc] {
+                let width = if spec.2 { 4usize } else { 8usize };
+                let needed = row_count
+                    .checked_mul(width)
+                    .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
+                let end = spec
+                    .0
+                    .checked_add(needed)
+                    .ok_or_else(|| CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()))?;
+                if needed > spec.1 || end > body.len() {
+                    return Err(CatalogError::InvalidFormat(FORMAT_NAME_ARROW.to_string()));
+                }
+            }
+
             let read_arrow_f64 =
                 |spec: (usize, usize, bool, ArrowColKind), idx: usize| -> Option<f64> {
                     let (off, len, is_f32, _) = spec;
-                    let width = if is_f32 { 4 } else { 8 };
-                    let pos = idx * width;
-                    if pos + width > len || off + pos + width > body.len() {
+                    let width = if is_f32 { 4usize } else { 8usize };
+                    let pos = idx.checked_mul(width)?;
+                    let pos_end = pos.checked_add(width)?;
+                    if pos_end > len {
                         return None;
                     }
-                    let slice = &body[off + pos..off + pos + width];
+                    let start = off.checked_add(pos)?;
+                    let end = start.checked_add(width)?;
+                    let slice = body.get(start..end)?;
                     Some(if is_f32 {
                         f32::from_le_bytes(slice.try_into().ok()?) as f64
                     } else {

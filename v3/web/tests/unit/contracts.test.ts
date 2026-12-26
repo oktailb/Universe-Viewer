@@ -1497,4 +1497,58 @@ describe("Frontend contracts", () => {
     expect(errCalls).toBe(1);
     resetSimbadCache();
   });
+
+  it("fails over when a mirror returns HTTP 200 XML or plain-text error lacking an RA header", async () => {
+    resetVizierFallbackState();
+    const origFetch = globalThis.fetch;
+    let callIdx = 0;
+    globalThis.fetch = (async () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Response(
+          '<?xml version="1.0"?><VOTABLE><INFO name="QUERY_STATUS" value="ERROR">busy</INFO></VOTABLE>',
+          { status: 200 },
+        );
+      }
+      if (callIdx === 2) {
+        return new Response("Maximum execution time exceeded\nPlease retry later\n", {
+          status: 200,
+        });
+      }
+      return new Response(
+        [
+          "Source\tRA_ICRS\tDE_ICRS\tPlx\tGmag\tBP-RP",
+          "\tdeg\tdeg\tmas\tmag\tmag",
+          "------\t-------\t-------\t---\t---\t---",
+          "1\t100.0\t10.0\t5.0\t8.0\t0.6",
+        ].join("\n"),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    try {
+      let loaded = 0;
+      const res = await fetchOnlineCatalogChunked(
+        {
+          ...DEFAULT_ONLINE_QUERY_PARAMS,
+          source: "gaia_dr3_stars",
+          zMin: 1,
+          zMax: 500,
+          limit: 50,
+          sliceSize: 50,
+          delayMs: 0,
+        },
+        {
+          onSliceCsv: (csv) => {
+            loaded = csv.trim().split("\n").length - 1;
+            return loaded;
+          },
+        },
+      );
+      expect(callIdx).toBe(3);
+      expect(res.loadedObjects).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+      resetVizierFallbackState();
+    }
+  });
 });

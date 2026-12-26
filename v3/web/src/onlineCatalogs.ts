@@ -1235,6 +1235,37 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+const RA_HEADER_ALIASES: ReadonlySet<string> = new Set([
+  "ra",
+  "ra_deg",
+  "ra_rad",
+  "_raj2000",
+  "raj2000",
+  "ra_icrs",
+  "raicrs",
+]);
+
+function hasValidCatalogHeader(decoded: string): boolean {
+  const firstLine = decoded
+    .split(/\r?\n/)
+    .map((l) => l.trim().replace(/^\uFEFF/, ""))
+    .find((l) => l.length > 0 && !l.startsWith("#"));
+  if (!firstLine) {
+    return true;
+  }
+  const delim = firstLine.includes("\t")
+    ? "\t"
+    : firstLine.includes(",")
+      ? ","
+      : firstLine.includes(";")
+        ? ";"
+        : /\s+/;
+  const cols = firstLine
+    .split(delim)
+    .map((c) => c.trim().replace(/^"|"$/g, "").toLowerCase());
+  return cols.some((c) => RA_HEADER_ALIASES.has(c));
+}
+
 async function fetchSliceCsv(
   spec: OnlineQuerySpec,
   timeoutMs: number,
@@ -1287,7 +1318,13 @@ async function fetchSliceCsv(
     }
     const rawBody = await res.text();
     const trimmed = rawBody.trimStart();
-    if (trimmed.startsWith("<!") || trimmed.startsWith("<html") || trimmed.startsWith("<VOTABLE")) {
+    const lowerHead = trimmed.slice(0, 64).toLowerCase();
+    if (
+      lowerHead.startsWith("<!") ||
+      lowerHead.startsWith("<html") ||
+      lowerHead.startsWith("<?xml") ||
+      lowerHead.startsWith("<votable")
+    ) {
       console.warn("[onlineCatalogs] Unexpected non-CSV response", {
         mirror: cand.label,
         url: cand.url,
@@ -1295,13 +1332,23 @@ async function fetchSliceCsv(
         snippet: trimmed.slice(0, 400),
       });
       throw new OnlineCatalogError(
-        spec.requiresDevProxy && !trimmed.startsWith("<VOTABLE")
+        spec.requiresDevProxy && lowerHead.startsWith("<!")
           ? "error.online.proxy_unavailable"
           : "error.online.http",
         { status: res.status },
       );
     }
-    return cand.format === "asu_tsv" ? normalizeAsuTsv(rawBody) : rawBody;
+    const decoded = cand.format === "asu_tsv" ? normalizeAsuTsv(rawBody) : rawBody;
+    if (!hasValidCatalogHeader(decoded)) {
+      console.warn("[onlineCatalogs] Response missing RA column header, failing over", {
+        mirror: cand.label,
+        url: cand.url,
+        status: res.status,
+        snippet: trimmed.slice(0, 400),
+      });
+      throw new OnlineCatalogError("error.online.http", { status: res.status });
+    }
+    return decoded;
   };
 
   if (candidates && candidates.length > 0 && sourceId) {

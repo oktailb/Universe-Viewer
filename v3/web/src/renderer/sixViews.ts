@@ -1031,8 +1031,18 @@ export class SixViewsGridRenderer {
   setScalars(scalarsA: Float32Array, scalarsB: Float32Array): void {
     this.scalarsA = scalarsA;
     this.scalarsB = scalarsB;
-    this.boundsA = computeScalarBounds(scalarsA, this.appearance.scale, this.appearance.colorBy);
-    this.boundsB = computeScalarBounds(scalarsB, this.appearance.scale, this.appearance.colorBy);
+    this.boundsA = computeScalarBounds(
+      scalarsA,
+      this.appearance.scale,
+      this.appearance.colorBy,
+      this.appearance.colormap,
+    );
+    this.boundsB = computeScalarBounds(
+      scalarsB,
+      this.appearance.scale,
+      this.appearance.colorBy,
+      this.appearance.colormap,
+    );
     this.sceneDirty = true;
     this.render();
   }
@@ -1042,8 +1052,18 @@ export class SixViewsGridRenderer {
       this.lutRgba = buildColormapLutRgba(appearance.colormap);
     }
     this.appearance = { ...appearance };
-    this.boundsA = computeScalarBounds(this.scalarsA, appearance.scale, appearance.colorBy);
-    this.boundsB = computeScalarBounds(this.scalarsB, appearance.scale, appearance.colorBy);
+    this.boundsA = computeScalarBounds(
+      this.scalarsA,
+      appearance.scale,
+      appearance.colorBy,
+      appearance.colormap,
+    );
+    this.boundsB = computeScalarBounds(
+      this.scalarsB,
+      appearance.scale,
+      appearance.colorBy,
+      appearance.colormap,
+    );
     this.sceneDirty = true;
     this.render();
   }

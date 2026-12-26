@@ -959,4 +959,13 @@ describe("Frontend contracts", () => {
     );
     expect(rounded.sql).toContain("SELECT TOP 125 ");
   });
+
+  it("anchors doppler redshift colormap symmetrically around z=0 neutral white", () => {
+    const bounds = computeScalarBounds(new Float32Array([0.0, 0.4, 1.2]), "log", "redshift", "doppler");
+    expect(bounds.useLog).toBe(false);
+    expect(bounds.min).toBeCloseTo(-bounds.max, 6);
+    expect(normalizeScalarToT(0, bounds)).toBeCloseTo(0.5, 6);
+    const lut = buildColormapLutRgba("doppler", 257);
+    expect(sampleLutRgbBytes(lut, 0.5)).toEqual([241, 245, 249]);
+  });
 });

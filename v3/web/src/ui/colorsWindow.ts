@@ -37,6 +37,7 @@ const COLORMAP_OPTIONS: readonly { value: ColormapPreset; labelKey: string }[] =
   { value: "viridis", labelKey: "ui.colors.palette.viridis" },
   { value: "plasma", labelKey: "ui.colors.palette.plasma" },
   { value: "thermal", labelKey: "ui.colors.palette.thermal" },
+  { value: "doppler", labelKey: "ui.colors.palette.doppler" },
 ];
 
 const SCALE_OPTIONS: readonly { value: ColorScaleMode; labelKey: string }[] = [
@@ -407,9 +408,18 @@ export function mountColorsWindow(
     legendUnit.textContent = unitForColorBy(nextAppearance.colorBy);
     legendRight.textContent = formatBoundValue(rightVal, nextAppearance.colorBy);
     const missing = Math.max(0, bounds.totalCount - bounds.validCount);
+    const notes: string[] = [];
+    if (nextAppearance.colorBy === "ab_diff") {
+      notes.push(t("ui.colors.legend.ab_diff_formula"));
+    } else if (nextAppearance.colormap === "doppler" && nextAppearance.colorBy === "redshift") {
+      notes.push(t("ui.colors.legend.doppler_note"));
+    }
     if (missing > 0) {
+      notes.push(t("ui.colors.legend.missing", { missing }));
+    }
+    if (notes.length > 0) {
       legendNote.hidden = false;
-      legendNote.textContent = t("ui.colors.legend.missing", { missing });
+      legendNote.textContent = notes.join(" · ");
     } else {
       legendNote.hidden = true;
     }

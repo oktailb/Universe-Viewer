@@ -1074,14 +1074,28 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       }
     }
     if (Number.isFinite(min) && Number.isFinite(max)) {
-      const bounds: ScalarBounds = {
-        min,
-        max: max <= min ? min + 1e-3 : max,
-        validCount,
-        totalCount,
-        useLog: this.appearance.scale === "log",
-        invert,
-      };
+      const isDopplerZ =
+        this.appearance.colormap === "doppler" && this.appearance.colorBy === "redshift";
+      const bounds: ScalarBounds = isDopplerZ
+        ? (() => {
+            const maxAbs = Math.max(Math.abs(min), Math.abs(max), 1e-6);
+            return {
+              min: -maxAbs,
+              max: maxAbs,
+              validCount,
+              totalCount,
+              useLog: false,
+              invert: false,
+            };
+          })()
+        : {
+            min,
+            max: max <= min ? min + 1e-3 : max,
+            validCount,
+            totalCount,
+            useLog: this.appearance.scale === "log",
+            invert,
+          };
       if (slot === "A") this.boundsA = bounds;
       else this.boundsB = bounds;
     } else {
@@ -1203,7 +1217,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   setScalarsA(scalars: Float32Array): void {
     this.scalarsA = scalars;
-    this.boundsA = computeScalarBounds(scalars, this.appearance.scale, this.appearance.colorBy);
+    this.boundsA = computeScalarBounds(
+      scalars,
+      this.appearance.scale,
+      this.appearance.colorBy,
+      this.appearance.colormap,
+    );
     this.syncDisplaySlot("A");
     this.scalarSelA = extractSelectedScalars(this.scalarsA, this.selectionMask);
     this.uploadBuffer(this.bufScalarSelA, this.scalarSelA);
@@ -1212,7 +1231,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   setScalarsB(scalars: Float32Array): void {
     this.scalarsB = scalars;
-    this.boundsB = computeScalarBounds(scalars, this.appearance.scale, this.appearance.colorBy);
+    this.boundsB = computeScalarBounds(
+      scalars,
+      this.appearance.scale,
+      this.appearance.colorBy,
+      this.appearance.colormap,
+    );
     this.syncDisplaySlot("B");
     this.scalarSelB = extractSelectedScalars(this.scalarsB, this.selectionMask);
     this.uploadBuffer(this.bufScalarSelB, this.scalarSelB);
@@ -1226,8 +1250,18 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.lutRgba = buildColormapLutRgba(appearance.colormap);
       this.uploadLutTexture();
     }
-    this.boundsA = computeScalarBounds(this.scalarsA, appearance.scale, appearance.colorBy);
-    this.boundsB = computeScalarBounds(this.scalarsB, appearance.scale, appearance.colorBy);
+    this.boundsA = computeScalarBounds(
+      this.scalarsA,
+      appearance.scale,
+      appearance.colorBy,
+      appearance.colormap,
+    );
+    this.boundsB = computeScalarBounds(
+      this.scalarsB,
+      appearance.scale,
+      appearance.colorBy,
+      appearance.colormap,
+    );
     this.recomputeGpuTileBounds("A");
     this.recomputeGpuTileBounds("B");
     this.render();

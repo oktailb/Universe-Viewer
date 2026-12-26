@@ -848,7 +848,7 @@ export async function bootstrap(): Promise<void> {
             }
             sixViews.setScalars(cachedScalarsA, abEnabled ? cachedScalarsB : cachedScalarsA);
             colorsController?.updateLegend(
-              computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy),
+              computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy, appearance.colormap),
               appearance,
             );
           }
@@ -966,7 +966,7 @@ export async function bootstrap(): Promise<void> {
           }
           sixViews.setScalars(cachedScalarsA, abEnabled ? cachedScalarsB : cachedScalarsA);
           colorsController?.updateLegend(
-            computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy),
+            computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy, appearance.colormap),
             appearance,
           );
         }
@@ -1794,7 +1794,7 @@ export async function bootstrap(): Promise<void> {
           const legendBounds =
             session?.isTiledMode() && activeViewMode !== "six"
               ? (renderer.getGpuScalarBounds?.("A") ?? null)
-              : computeScalarBounds(cachedScalarsA, nextAppearance.scale, nextAppearance.colorBy);
+              : computeScalarBounds(cachedScalarsA, nextAppearance.scale, nextAppearance.colorBy, nextAppearance.colormap);
           colorsController?.updateLegend(legendBounds, nextAppearance);
         },
       },
@@ -2168,7 +2168,7 @@ export async function bootstrap(): Promise<void> {
     if (appearance.colorBy === "solid" || cachedScalarsA.length === 0) {
       return null;
     }
-    const bounds = computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy);
+    const bounds = computeScalarBounds(cachedScalarsA, appearance.scale, appearance.colorBy, appearance.colormap);
     const minVal = bounds.invert ? bounds.max : bounds.min;
     const maxVal = bounds.invert ? bounds.min : bounds.max;
     const fmt = (v: number): string =>

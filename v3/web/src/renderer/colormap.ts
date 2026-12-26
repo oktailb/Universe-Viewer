@@ -11,7 +11,7 @@ export type ColorByMode =
   | "abs_magnitude"
   | "ab_diff";
 
-export type ColormapPreset = "spectrum" | "viridis" | "plasma" | "thermal";
+export type ColormapPreset = "spectrum" | "viridis" | "plasma" | "thermal" | "doppler";
 export type ColorScaleMode = "linear" | "log";
 
 export interface RenderAppearance {
@@ -40,7 +40,13 @@ const VALID_COLOR_BY: ReadonlySet<string> = new Set([
   "abs_magnitude",
   "ab_diff",
 ]);
-const VALID_COLORMAPS: ReadonlySet<string> = new Set(["spectrum", "viridis", "plasma", "thermal"]);
+const VALID_COLORMAPS: ReadonlySet<string> = new Set([
+  "spectrum",
+  "viridis",
+  "plasma",
+  "thermal",
+  "doppler",
+]);
 const VALID_SCALES: ReadonlySet<string> = new Set(["linear", "log"]);
 
 /** Validates and clamps arbitrary deserialized appearance data against safe UI bounds. */
@@ -126,6 +132,13 @@ const COLORMAP_STOPS: Record<ColormapPreset, readonly (readonly [number, number,
     [250, 204, 21],
     [254, 249, 195],
   ],
+  doppler: [
+    [37, 99, 235],
+    [96, 165, 250],
+    [241, 245, 249],
+    [245, 158, 11],
+    [220, 38, 38],
+  ],
 };
 
 function sampleStops(
@@ -176,6 +189,7 @@ export function computeScalarBounds(
   scalars: Float32Array,
   scale: ColorScaleMode,
   colorBy: ColorByMode,
+  preset?: ColormapPreset,
 ): ScalarBounds {
   const totalCount = scalars.length;
   const invert = colorBy === "magnitude" || colorBy === "abs_magnitude";
@@ -213,6 +227,21 @@ export function computeScalarBounds(
   }
   if (max - min < MIN_SPAN_EPSILON) {
     max = min + MIN_SPAN_EPSILON;
+  }
+
+  if (preset === "doppler" && colorBy === "redshift") {
+    const maxAbs = Math.max(Math.abs(min), Math.abs(max), MIN_SPAN_EPSILON);
+    return {
+      min: -maxAbs,
+      max: maxAbs,
+      validCount:
+        stride === 1
+          ? validCount
+          : Math.round((validCount / Math.ceil(totalCount / stride)) * totalCount),
+      totalCount,
+      useLog: false,
+      invert: false,
+    };
   }
 
   const useLog = scale === "log" && min > 0 && max > min;

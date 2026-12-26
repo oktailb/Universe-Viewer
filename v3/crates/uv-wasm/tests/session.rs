@@ -1587,3 +1587,60 @@ fn session_manages_tiled_registry_clipping_lru_and_slot_reprojection() {
     assert!(!cleared.tiled_mode);
     assert_eq!(cleared.resident_objects, 0);
 }
+
+#[test]
+fn session_auto_switches_to_galactic_pc_mode_for_parallax_catalogs() {
+    let mut session = UniverseSession::new();
+    let gaia_csv = "\
+Source,RA_ICRS,DE_ICRS,Plx,Gmag,BP-RP
+sgr_ref,266.4051,-28.93617,0.12228,14.2,1.35
+sirius,101.287,-16.716,379.21,-1.44,0.01
+";
+    let count = session
+        .load_catalog_key(gaia_csv, "csv")
+        .expect("stellar parallax CSV should load");
+    assert_eq!(count, 2);
+    assert_eq!(session.spatial_mode_key(), "galactic_pc");
+
+    let pos = session
+        .compute_positions_projected_xyz_key("A", "orthogonal")
+        .expect("galactic positions should succeed");
+    assert_eq!(pos.len(), 6);
+    // Sgr A* direction sits along +X at ~8178 pc.
+    assert!((pos[0] - 8178.0).abs() < 20.0, "X={}", pos[0]);
+    assert!(pos[1].abs() < 20.0, "Y={}", pos[1]);
+    assert!(pos[2].abs() < 20.0, "Z={}", pos[2]);
+
+    let colors = session
+        .compute_object_scalars_key("A", "color_index")
+        .expect("color_index scalars");
+    assert!((colors[0] - 1.35).abs() < 1e-5);
+    assert!((colors[1] - 0.01).abs() < 1e-5);
+
+    let dists = session
+        .compute_object_scalars_key("A", "distance")
+        .expect("stellar distance scalars");
+    assert!((dists[1] - (1000.0 / 379.21) as f32).abs() < 0.01);
+
+    let abs_mag = session
+        .compute_object_scalars_key("A", "abs_magnitude")
+        .expect("stellar absolute magnitude");
+    // Sirius M_G ≈ -1.44 - 5 * log10(2.637 / 10) ≈ +1.45
+    assert!((abs_mag[1] - 1.45).abs() < 0.05, "M_G={}", abs_mag[1]);
+
+    let info = session.object_info_key(0).expect("stellar object info");
+    assert_eq!(info.id.as_deref(), Some("sgr_ref"));
+    assert!(info.comoving_distance_mpc.is_none());
+    assert!((info.distance_pc.unwrap() - 8178.0).abs() < 20.0);
+    assert!(info.galactic_l_deg.is_some());
+    assert!(info.galactic_b_deg.is_some());
+
+    let earth = session
+        .earth_marker_key("A", 0.0, 0.0, 0.0, "orthogonal")
+        .expect("earth marker in galactic mode");
+    assert_eq!(earth.xyz, [0.0, 0.0, 0.0]);
+    assert_eq!(
+        session.set_spatial_mode_key("bogus").unwrap_err(),
+        "error.wasm.invalid_spatial_mode"
+    );
+}

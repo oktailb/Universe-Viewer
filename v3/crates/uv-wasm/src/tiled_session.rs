@@ -11,9 +11,9 @@ use crate::tile_registry::{TileGpuDescriptor, TileRegistryStats, ensure_tile_slo
 use crate::{
     CatalogObjectInfo, ERR_INVALID_OBJECT_INDEX, ERR_INVALID_SCALAR_METRIC, ERR_INVALID_SLOT,
     PERCENT_FACTOR, RADIAL_ANGULAR, SCALAR_METRIC_AB_DIFF, SCALAR_METRIC_ABS_MAGNITUDE,
-    SCALAR_METRIC_DISTANCE, SCALAR_METRIC_MAGNITUDE, SCALAR_METRIC_REDSHIFT, SLOT_A, SLOT_B,
-    STRIDE_XYZ, STRIDE_XYZT, TileGpuPayloadMeta, UniverseSession, parse_format_key,
-    parse_projection_3d, project_embedded_six_views,
+    SCALAR_METRIC_COLOR_INDEX, SCALAR_METRIC_DISTANCE, SCALAR_METRIC_MAGNITUDE,
+    SCALAR_METRIC_REDSHIFT, SLOT_A, SLOT_B, STRIDE_XYZ, STRIDE_XYZT, TileGpuPayloadMeta,
+    UniverseSession, parse_format_key, parse_projection_3d, project_embedded_six_views,
 };
 
 impl UniverseSession {
@@ -223,6 +223,11 @@ impl UniverseSession {
                     .objects
                     .iter()
                     .map(|o| o.magnitude.map_or(f32::NAN, |m| m as f32))
+                    .collect(),
+                SCALAR_METRIC_COLOR_INDEX => tile
+                    .objects
+                    .iter()
+                    .map(|o| o.color_index.map_or(f32::NAN, |c| c as f32))
                     .collect(),
                 SCALAR_METRIC_ABS_MAGNITUDE => {
                     let tile_cat = Catalog {
@@ -485,6 +490,20 @@ impl UniverseSession {
                         global_idx += 1;
                         if take {
                             out.push(obj.magnitude.map_or(f32::NAN, |m| m as f32));
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            SCALAR_METRIC_COLOR_INDEX => {
+                let mut out = Vec::with_capacity(est_pts);
+                let mut global_idx = 0usize;
+                for tile in self.tile_registry.tiles.values() {
+                    for obj in &tile.objects {
+                        let take = global_idx.is_multiple_of(stride);
+                        global_idx += 1;
+                        if take {
+                            out.push(obj.color_index.map_or(f32::NAN, |c| c as f32));
                         }
                     }
                 }

@@ -10,12 +10,25 @@ use uv_core::geometry::CompactTopologyConfig;
 use crate::types::digest_id_128;
 use crate::{
     ERR_NO_CATALOG, ERR_SERIALIZE, FORMAT_ARROW, FORMAT_FITS, FORMAT_UVCOL, SLOT_A,
-    TOPO_FLAT_TORUS, TOPO_NONE, TOPO_POINCARE_S3, UniverseSession, parse_format_key,
+    SPATIAL_COSMOLOGY, SPATIAL_GALACTIC_PC, TOPO_FLAT_TORUS, TOPO_NONE, TOPO_POINCARE_S3,
+    UniverseSession, parse_format_key,
 };
+
+fn detect_spatial_mode(catalog: &Catalog) -> &'static str {
+    if !catalog.objects.is_empty()
+        && catalog.objects.iter().any(|o| o.parallax_mas.is_some())
+        && catalog.objects.iter().all(|o| o.redshift == 0.0)
+    {
+        SPATIAL_GALACTIC_PC
+    } else {
+        SPATIAL_COSMOLOGY
+    }
+}
 
 impl UniverseSession {
     pub(super) fn store_catalog(&mut self, catalog: Catalog) -> usize {
         let count = catalog.objects.len();
+        self.spatial_mode = detect_spatial_mode(&catalog).to_string();
         self.tile_registry.clear();
         self.catalog = Some(catalog);
         self.invalidate_all_caches();
@@ -26,6 +39,7 @@ impl UniverseSession {
         if let Some(existing) = self.catalog.as_mut() {
             existing.objects.append(&mut incoming.objects);
             let total = existing.objects.len();
+            self.spatial_mode = detect_spatial_mode(existing).to_string();
             self.invalidate_all_caches();
             return total;
         }
@@ -53,6 +67,7 @@ impl UniverseSession {
         }
         existing.objects.shrink_to_fit();
         let total = existing.objects.len();
+        self.spatial_mode = detect_spatial_mode(existing).to_string();
         self.invalidate_all_caches();
         total
     }

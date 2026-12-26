@@ -106,6 +106,10 @@ const SCALAR_METRIC_DISTANCE: &str = "distance";
 const SCALAR_METRIC_MAGNITUDE: &str = "magnitude";
 const SCALAR_METRIC_ABS_MAGNITUDE: &str = "abs_magnitude";
 const SCALAR_METRIC_AB_DIFF: &str = "ab_diff";
+const SCALAR_METRIC_COLOR_INDEX: &str = "color_index";
+/// Supported spatial coordinate modes (`"cosmology"` in Mpc vs `"galactic_pc"` in parsecs).
+const SPATIAL_COSMOLOGY: &str = "cosmology";
+const SPATIAL_GALACTIC_PC: &str = "galactic_pc";
 /// Distance-modulus conversion constants: $M = m - (5 \log_{10}(d_L/\text{Mpc}) + 25)$.
 const DISTANCE_MODULUS_FACTOR: f64 = 5.0;
 const DISTANCE_MODULUS_OFFSET_MPC: f64 = 25.0;
@@ -123,6 +127,7 @@ const ERR_UNKNOWN_MODEL: &str = "error.wasm.unknown_model";
 const ERR_UNKNOWN_FORMAT: &str = "error.wasm.unknown_format";
 const ERR_INVALID_PROJECTION: &str = "error.wasm.invalid_projection";
 const ERR_INVALID_RADIAL_MODE: &str = "error.wasm.invalid_radial_mode";
+const ERR_INVALID_SPATIAL_MODE: &str = "error.wasm.invalid_spatial_mode";
 const ERR_INVALID_TOPOLOGY_MODE: &str = "error.wasm.invalid_topology_mode";
 const ERR_INVALID_SCALAR_METRIC: &str = "error.wasm.invalid_scalar_metric";
 const ERR_INVALID_OBJECT_INDEX: &str = "error.wasm.invalid_object_index";
@@ -249,6 +254,7 @@ pub struct UniverseSession {
     slot_a_id: String,
     slot_b_id: String,
     radial_mode: String,
+    spatial_mode: String,
     topology: CompactTopologyConfig,
     catalog: Option<Catalog>,
     random_catalog: Option<Catalog>,
@@ -491,6 +497,40 @@ impl UniverseSession {
         f: impl FnOnce(&[Vec4]) -> R,
     ) -> Result<R, &'static str> {
         if self.slot_cache(slot)?.borrow().embedded_4d.is_none() {
+            if self.spatial_mode == SPATIAL_GALACTIC_PC {
+                let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
+                let mut pts = Vec::with_capacity(catalog.objects.len());
+                let mut dists = Vec::with_capacity(catalog.objects.len());
+                for obj in &catalog.objects {
+                    if let Some(d_pc) = obj
+                        .parallax_mas
+                        .and_then(uv_core::galactic::parallax_mas_to_pc)
+                    {
+                        let [x, y, z] =
+                            uv_core::galactic::star_cartesian_pc(obj.ra_rad, obj.dec_rad, d_pc);
+                        pts.push(Vec4 { x, y, z, t: 0.0 });
+                        dists.push(d_pc);
+                    } else {
+                        pts.push(Vec4 {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                            t: 0.0,
+                        });
+                        dists.push(f64::NAN);
+                    }
+                }
+                let mut cache = self.slot_cache(slot)?.borrow_mut();
+                cache.distances_mpc = Some(dists);
+                cache.embedded_4d = Some(pts);
+                drop(cache);
+                let guard = self.slot_cache(slot)?.borrow();
+                let pts = guard
+                    .embedded_4d
+                    .as_deref()
+                    .expect("galactic positions populated above");
+                return Ok(f(pts));
+            }
             self.ensure_slot_distances(slot)?;
             let model = self.slot_model(slot)?;
             let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
@@ -598,6 +638,26 @@ impl UniverseSession {
     /// Returns the active radial embedding convention (`"comoving"` or `"angular_diameter"`).
     pub fn radial_mode_key(&self) -> &str {
         &self.radial_mode
+    }
+
+    /// Sets the active spatial coordinate mode (`"cosmology"` Mpc or `"galactic_pc"` parsecs).
+    pub fn set_spatial_mode_key(&mut self, mode: &str) -> Result<(), &'static str> {
+        let normalized = match mode.trim().to_ascii_lowercase().as_str() {
+            SPATIAL_COSMOLOGY => SPATIAL_COSMOLOGY,
+            SPATIAL_GALACTIC_PC => SPATIAL_GALACTIC_PC,
+            _ => return Err(ERR_INVALID_SPATIAL_MODE),
+        };
+        if self.spatial_mode == normalized {
+            return Ok(());
+        }
+        self.spatial_mode = normalized.to_string();
+        self.invalidate_all_caches();
+        Ok(())
+    }
+
+    /// Returns the active spatial coordinate mode (`"cosmology"` or `"galactic_pc"`).
+    pub fn spatial_mode_key(&self) -> &str {
+        &self.spatial_mode
     }
 
     /// Lists metadata (`id`, `name_key`, `description_key`) for all registered models.
@@ -884,6 +944,17 @@ impl UniverseSession {
         projection: &str,
     ) -> Result<Vec<f32>, &'static str> {
         let mode = parse_projection_3d(projection)?;
+        if self.spatial_mode == SPATIAL_GALACTIC_PC {
+            return self.with_slot_embedded(slot, |embedded| {
+                let mut out = Vec::with_capacity(embedded.len() * STRIDE_XYZ);
+                for p in embedded {
+                    out.push(p.x as f32);
+                    out.push(p.y as f32);
+                    out.push(p.z as f32);
+                }
+                out
+            });
+        }
         let model = self.slot_model(slot)?;
         let signature = model.metric_signature();
         let r0 = model.curvature_radius();
@@ -946,6 +1017,17 @@ impl UniverseSession {
                 Ok(catalog.objects.iter().map(|o| o.redshift as f32).collect())
             }
             SCALAR_METRIC_DISTANCE => {
+                if self.spatial_mode == SPATIAL_GALACTIC_PC {
+                    return Ok(catalog
+                        .objects
+                        .iter()
+                        .map(|o| {
+                            o.parallax_mas
+                                .and_then(uv_core::galactic::parallax_mas_to_pc)
+                                .map_or(f32::NAN, |d| d as f32)
+                        })
+                        .collect());
+                }
                 self.ensure_slot_distances(slot)?;
                 let cache = self.slot_cache(slot)?.borrow();
                 let dist = cache
@@ -959,7 +1041,31 @@ impl UniverseSession {
                 .iter()
                 .map(|o| o.magnitude.map_or(f32::NAN, |m| m as f32))
                 .collect()),
-            SCALAR_METRIC_ABS_MAGNITUDE => self.compute_abs_magnitudes(slot, catalog),
+            SCALAR_METRIC_COLOR_INDEX => Ok(catalog
+                .objects
+                .iter()
+                .map(|o| o.color_index.map_or(f32::NAN, |c| c as f32))
+                .collect()),
+            SCALAR_METRIC_ABS_MAGNITUDE => {
+                if self.spatial_mode == SPATIAL_GALACTIC_PC {
+                    return Ok(catalog
+                        .objects
+                        .iter()
+                        .map(|o| {
+                            o.magnitude
+                                .zip(
+                                    o.parallax_mas
+                                        .and_then(uv_core::galactic::parallax_mas_to_pc),
+                                )
+                                .and_then(|(m, d)| {
+                                    uv_core::galactic::absolute_magnitude_from_pc(m, d)
+                                })
+                                .map_or(f32::NAN, |v| v as f32)
+                        })
+                        .collect());
+                }
+                self.compute_abs_magnitudes(slot, catalog)
+            }
             SCALAR_METRIC_AB_DIFF => {
                 self.ensure_slot_distances(SLOT_A)?;
                 self.ensure_slot_distances(SLOT_B)?;
@@ -1147,6 +1253,7 @@ impl UniverseSession {
             slot_a_id: DEFAULT_MODEL_A_ID.to_string(),
             slot_b_id: DEFAULT_MODEL_B_ID.to_string(),
             radial_mode: RADIAL_COMOVING.to_string(),
+            spatial_mode: SPATIAL_COSMOLOGY.to_string(),
             topology: CompactTopologyConfig::None,
             catalog: None,
             random_catalog: None,
@@ -1594,6 +1701,16 @@ impl UniverseSession {
     /// Returns the active radial embedding convention (`"comoving"` or `"angular_diameter"`).
     pub fn get_radial_mode(&self) -> String {
         self.radial_mode.clone()
+    }
+
+    /// Sets the active spatial coordinate mode (`"cosmology"` Mpc or `"galactic_pc"` parsecs).
+    pub fn set_spatial_mode(&mut self, mode: &str) -> Result<(), JsValue> {
+        self.set_spatial_mode_key(mode).map_err(JsValue::from_str)
+    }
+
+    /// Returns the active spatial coordinate mode (`"cosmology"` or `"galactic_pc"`).
+    pub fn get_spatial_mode(&self) -> String {
+        self.spatial_mode.clone()
     }
 
     /// Returns per-object lookback times $t_L(z)$ (Julian Gyr, `Float32Array`) for epoch slicing.

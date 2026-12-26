@@ -186,6 +186,21 @@ pub struct CatalogObjectInfo {
     pub cosmic_age_gyr: Option<f64>,
     /// Physical transverse angular scale $D_A(z) \times 1000 \times \pi / 648000$ in $\mathrm{kpc}/\mathrm{arcsec}$.
     pub kpc_per_arcsec: Option<f64>,
+    /// Optional trigonometric parallax $\varpi$ (mas) for stellar catalogs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallax_mas: Option<f64>,
+    /// Optional heliocentric distance $d = 1000 / \varpi$ (pc) for stellar catalogs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance_pc: Option<f64>,
+    /// Optional photometric color index (`BP-RP` or `B-V`, mag).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_index: Option<f64>,
+    /// Optional Galactic longitude $l \in [0, 360)$ (deg) for stellar catalogs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub galactic_l_deg: Option<f64>,
+    /// Optional Galactic latitude $b \in [-90, 90]$ (deg) for stellar catalogs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub galactic_b_deg: Option<f64>,
 }
 
 /// Comoving geodesic measurement between two catalog objects.

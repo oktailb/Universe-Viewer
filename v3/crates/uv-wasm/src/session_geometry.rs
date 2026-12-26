@@ -2,6 +2,7 @@
 
 use uv_core::catalog::CatalogObject;
 use uv_core::diagnostics::compute_present_age_gyr;
+use uv_core::galactic::{equatorial_to_galactic, parallax_mas_to_pc};
 use uv_core::geometry::{
     Hypercube4D, MetricSignature, ObserverFrame, ProjectionBasis, Vec4, project_4d_to_3d,
 };
@@ -21,27 +22,43 @@ pub(crate) fn build_object_info(
     obj: &uv_core::catalog::CatalogObject,
     index: usize,
 ) -> Result<CatalogObjectInfo, &'static str> {
-    let obs = match model.observables_at(obj.redshift) {
-        Ok(obs) => Some(obs),
-        Err(ModelError::InvalidDomain) => None,
-        Err(err) => return Err(err.i18n_key()),
+    let is_stellar = obj.parallax_mas.is_some() && obj.redshift == 0.0;
+    let distance_pc = obj.parallax_mas.and_then(parallax_mas_to_pc);
+    let (galactic_l_deg, galactic_b_deg) = if obj.parallax_mas.is_some() {
+        let (l_rad, b_rad) = equatorial_to_galactic(obj.ra_rad, obj.dec_rad);
+        (
+            Some(l_rad.to_degrees().rem_euclid(360.0)),
+            Some(b_rad.to_degrees()),
+        )
+    } else {
+        (None, None)
     };
-    let d_c = obs.as_ref().and_then(|o| o.comoving_distance_mpc);
-    let d_a = obs.as_ref().and_then(|o| o.angular_diameter_distance_mpc);
-    let t_l = obs.as_ref().and_then(|o| o.lookback_time_gyr);
-    let t_0 = if t_l.is_some() {
-        match compute_present_age_gyr(model) {
-            Ok(age) => age,
+    let (d_c, d_a, t_l, cosmic_age_gyr, kpc_per_arcsec) = if is_stellar {
+        (None, None, None, None, None)
+    } else {
+        let obs = match model.observables_at(obj.redshift) {
+            Ok(obs) => Some(obs),
             Err(ModelError::InvalidDomain) => None,
             Err(err) => return Err(err.i18n_key()),
-        }
-    } else {
-        None
+        };
+        let d_c = obs.as_ref().and_then(|o| o.comoving_distance_mpc);
+        let d_a = obs.as_ref().and_then(|o| o.angular_diameter_distance_mpc);
+        let t_l = obs.as_ref().and_then(|o| o.lookback_time_gyr);
+        let t_0 = if t_l.is_some() {
+            match compute_present_age_gyr(model) {
+                Ok(age) => age,
+                Err(ModelError::InvalidDomain) => None,
+                Err(err) => return Err(err.i18n_key()),
+            }
+        } else {
+            None
+        };
+        let cosmic_age_gyr = t_0.and_then(|age0| t_l.map(|tl| (age0 - tl).max(0.0)));
+        let kpc_per_arcsec = d_a
+            .filter(|&da| da.is_finite() && da > 0.0)
+            .map(|da| (da * KPC_PER_MPC) / ARCSEC_PER_RAD);
+        (d_c, d_a, t_l, cosmic_age_gyr, kpc_per_arcsec)
     };
-    let cosmic_age_gyr = t_0.and_then(|age0| t_l.map(|tl| (age0 - tl).max(0.0)));
-    let kpc_per_arcsec = d_a
-        .filter(|&da| da.is_finite() && da > 0.0)
-        .map(|da| (da * KPC_PER_MPC) / ARCSEC_PER_RAD);
     Ok(CatalogObjectInfo {
         index,
         id: obj.id.clone(),
@@ -54,6 +71,11 @@ pub(crate) fn build_object_info(
         lookback_time_gyr: t_l,
         cosmic_age_gyr,
         kpc_per_arcsec,
+        parallax_mas: obj.parallax_mas,
+        distance_pc,
+        color_index: obj.color_index,
+        galactic_l_deg,
+        galactic_b_deg,
     })
 }
 
@@ -449,6 +471,12 @@ impl UniverseSession {
         projection: &str,
     ) -> Result<EarthMarker, &'static str> {
         let mode = parse_projection_3d(projection)?;
+        if self.spatial_mode == crate::SPATIAL_GALACTIC_PC {
+            return Ok(EarthMarker {
+                xyz: [0.0, 0.0, 0.0],
+                proj_xyzt: [0.0, 0.0, 0.0, 0.0],
+            });
+        }
         let model = self.slot_model(slot)?;
         let signature = model.metric_signature();
         let r0 = model.curvature_radius();

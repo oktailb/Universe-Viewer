@@ -1316,6 +1316,51 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("color-legend")).toContainText("O/B");
     await expect(page.getByTestId("color-legend")).toContainText("K/M");
 
+    // Regression: changing point size or opacity must not reset scalar bounds to [0, 1].
+    const readCanvasColorSpread = async (): Promise<{ blue: number; warm: number }> => {
+      const buf = await page.getByTestId("uv-viewport").screenshot();
+      const dataUrl = `data:image/png;base64,${buf.toString("base64")}`;
+      return page.evaluate(async (url) => {
+        const img = new Image();
+        await new Promise<void>((res, rej) => {
+          img.onload = () => res();
+          img.onerror = () => rej(new Error("png load failed"));
+          img.src = url;
+        });
+        const off = document.createElement("canvas");
+        off.width = img.width;
+        off.height = img.height;
+        const ctx = off.getContext("2d")!;
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0, 0, off.width, off.height).data;
+        let blue = 0;
+        let warm = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          if (r + g + b < 80) continue;
+          if (b > r + 15) blue += 1;
+          if (r > b + 15) warm += 1;
+        }
+        return { blue, warm };
+      }, dataUrl);
+    };
+    await page.getByTestId("color-by-select").selectOption("magnitude");
+    await page.getByTestId("colormap-select").selectOption("spectrum");
+    await page.getByTestId("point-size-input").fill("6");
+    await page.getByTestId("point-size-input").dispatchEvent("input");
+    await page.getByTestId("point-opacity-input").fill("0.9");
+    await page.getByTestId("point-opacity-input").dispatchEvent("input");
+    // Close the colors floating window so it does not cover the starfield screenshot.
+    await page.getByTestId("colors-window").locator(".floating-close").click();
+    await expect
+      .poll(async () => readCanvasColorSpread())
+      .toEqual(expect.objectContaining({ blue: expect.any(Number), warm: expect.any(Number) }));
+    const spread = await readCanvasColorSpread();
+    expect(spread.blue).toBeGreaterThan(0);
+    expect(spread.warm).toBeGreaterThan(0);
+
     // 4. Diagramme Hertzsprung–Russell (M vs BP-RP) dans la fenêtre Graphes.
     await page.getByTestId("diagnostics-toggle").click();
     await page.getByTestId("diagnostics-kind-select").selectOption("hr_diagram");

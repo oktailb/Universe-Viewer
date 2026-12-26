@@ -31,6 +31,7 @@ import {
   DEFAULT_CAMERA_DISTANCE_MPC,
   MAX_CAMERA_DISTANCE_MPC,
   MIN_CAMERA_DISTANCE_MPC,
+  WebGl2CosmographyRenderer,
   buildMvpMatrix,
   buildObserverMvpMatrix,
   computeClipPlanes,
@@ -1330,5 +1331,45 @@ describe("Frontend contracts", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("preserves standard-catalog scalar bounds when setAppearance updates opacity or point size", () => {
+    const renderer = new WebGl2CosmographyRenderer();
+    renderer.setPositionsA(new Float32Array([0, 0, 0, 500, 0, 0, -500, 0, 0]));
+    // Apparent magnitudes well outside [0, 1] would collapse to one extreme color if reset.
+    renderer.setScalarsA(new Float32Array([2.0, 6.0, 10.0]));
+    renderer.setAppearance({
+      colorBy: "magnitude",
+      colormap: "spectrum",
+      scale: "linear",
+      pointSizePx: 3.0,
+      opacity: 0.9,
+      additive: false,
+    });
+    const meta = {
+      title: "Test",
+      modelSummary: "A",
+      paramsSummary: "H0=70",
+      frameSummary: "0",
+      objectCountSummary: "3",
+    };
+    const svgBefore = renderer.captureSvgDocument(meta);
+    renderer.setAppearance({
+      colorBy: "magnitude",
+      colormap: "spectrum",
+      scale: "linear",
+      pointSizePx: 5.2,
+      opacity: 0.4,
+      additive: false,
+    });
+    const svgAfter = renderer.captureSvgDocument(meta);
+    expect(svgBefore).not.toBeNull();
+    expect(svgAfter).not.toBeNull();
+    const extractFills = (svg: string): string[] =>
+      Array.from(svg.matchAll(/<circle[^>]*fill="(#[0-9a-f]{6})"/gi), (m) => m[1].toLowerCase());
+    const fillsBefore = new Set(extractFills(svgBefore!));
+    const fillsAfter = new Set(extractFills(svgAfter!));
+    expect(fillsBefore.size).toBeGreaterThanOrEqual(3);
+    expect(fillsAfter).toEqual(fillsBefore);
   });
 });

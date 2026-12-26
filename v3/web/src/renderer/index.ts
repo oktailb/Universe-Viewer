@@ -1170,6 +1170,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   private recomputeGpuTileBounds(slot: "A" | "B"): void {
     const map = slot === "A" ? this.gpuTilesA : this.gpuTilesB;
+    const hasStdCloud = (slot === "A" ? this.posA : this.posB).length > 0;
+    if (map.size === 0 && hasStdCloud) {
+      return;
+    }
     const invert =
       this.appearance.colorBy === "magnitude" || this.appearance.colorBy === "abs_magnitude";
     const emptyBounds: ScalarBounds = {
@@ -1389,8 +1393,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       appearance.colorBy,
       appearance.colormap,
     );
-    this.recomputeGpuTileBounds("A");
-    this.recomputeGpuTileBounds("B");
+    if (this.gpuTilesA.size > 0) {
+      this.recomputeGpuTileBounds("A");
+    }
+    if (this.gpuTilesB.size > 0) {
+      this.recomputeGpuTileBounds("B");
+    }
     this.render();
   }
 

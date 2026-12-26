@@ -1136,6 +1136,12 @@ describe("Frontend contracts", () => {
       if (url.startsWith("/api/tap-proxy/vizier-cfa")) {
         throw new TypeError("Failed to fetch");
       }
+      if (url.startsWith("/api/tap-proxy/vizier-idia")) {
+        return new Response(
+          "#INFO\tError=The database is not currently reachable.\n#INFO\tQUERY_STATUS=ERROR\n",
+          { status: 200 },
+        );
+      }
       if (url.startsWith("/api/tap-proxy/vizier-naoj")) {
         return new Response(
           "# comment\nHIP\tRAICRS\tDEICRS\tPlx\tVmag\tB-V\n\tdeg\tdeg\tmas\tmag\tmag\n---\t---\t---\t---\t---\t---\n1\t10\t10\t20\t5\t0.2\n",
@@ -1168,7 +1174,8 @@ describe("Frontend contracts", () => {
       );
       expect(res.loadedObjects).toBe(1);
       expect(seenUrls[0]).toContain("/api/tap-proxy/vizier-cfa");
-      expect(seenUrls[1]).toContain("/api/tap-proxy/vizier-naoj");
+      expect(seenUrls[1]).toContain("/api/tap-proxy/vizier-idia");
+      expect(seenUrls.some((u) => u.includes("/api/tap-proxy/vizier-naoj"))).toBe(true);
       expect(normalizeAsuTsv("# c\nA\tB\n\tdeg\n---\t---\n1\t2\n")).toBe("A\tB\n1\t2");
 
       const ariAll = buildStellarMirrorCandidates(
@@ -1204,7 +1211,7 @@ describe("Frontend contracts", () => {
       const path = await import("node:path");
       const viteSrc = fs.readFileSync(path.resolve(process.cwd(), "vite.config.ts"), "utf8");
       const keys = Array.from(viteSrc.matchAll(/"(\/api\/tap-proxy\/[^"]+)":/g), (m) => m[1]);
-      expect(keys.length).toBeGreaterThanOrEqual(7);
+      expect(keys.length).toBeGreaterThanOrEqual(11);
       for (let i = 0; i < keys.length; i += 1) {
         for (let j = i + 1; j < keys.length; j += 1) {
           expect(keys[j].startsWith(keys[i])).toBe(false);
@@ -1516,12 +1523,7 @@ describe("Frontend contracts", () => {
         });
       }
       return new Response(
-        [
-          "Source\tRA_ICRS\tDE_ICRS\tPlx\tGmag\tBP-RP",
-          "\tdeg\tdeg\tmas\tmag\tmag",
-          "------\t-------\t-------\t---\t---\t---",
-          "1\t100.0\t10.0\t5.0\t8.0\t0.6",
-        ].join("\n"),
+        "id,ra,dec,plx,mag,color_index\n1,100.0,10.0,5.0,8.0,0.6\n",
         { status: 200 },
       );
     }) as unknown as typeof fetch;

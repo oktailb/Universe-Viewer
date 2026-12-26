@@ -143,8 +143,12 @@ export const STELLAR_MIRROR_OPTIONS: readonly {
   { id: "auto", label: "Auto" },
   { id: "esa-gaia", label: "ESA Gaia Archive", gaiaOnly: true },
   { id: "ari-heidelberg", label: "ARI Heidelberg", gaiaOnly: true },
+  { id: "gaia-aip", label: "AIP Potsdam (Gaia)", gaiaOnly: true },
   { id: "vizier-cfa", label: "CfA Harvard (VizieR)" },
-  { id: "vizier-naoj", label: "NAOJ Japon (VizieR)" },
+  { id: "vizier-idia", label: "IDIA Afrique du Sud (VizieR)" },
+  { id: "vizier-iucaa", label: "IUCAA Inde (VizieR)" },
+  { id: "vizier-china", label: "China-VO (VizieR)" },
+  { id: "vizier-naoj", label: "NAOJ Japon HTTP (VizieR)" },
   { id: "vizier-cds-http", label: "CDS Strasbourg (HTTP)" },
   { id: "vizier-cds-https", label: "CDS Strasbourg (HTTPS)" },
 ];
@@ -275,9 +279,13 @@ const VIZIER_TAP_ENDPOINT = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync
 const VIZIER_TAP_HTTP_ENDPOINT = "http://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
 const VIZIER_PROXY_ENDPOINT = "/api/tap-proxy/vizier";
 const VIZIER_CFA_PROXY_ENDPOINT = "/api/tap-proxy/vizier-cfa";
+const VIZIER_IDIA_PROXY_ENDPOINT = "/api/tap-proxy/vizier-idia";
+const VIZIER_IUCAA_PROXY_ENDPOINT = "/api/tap-proxy/vizier-iucaa";
+const VIZIER_CHINA_PROXY_ENDPOINT = "/api/tap-proxy/vizier-china";
 const VIZIER_NAOJ_PROXY_ENDPOINT = "/api/tap-proxy/vizier-naoj";
 const GAIA_PROXY_ENDPOINT = "/api/tap-proxy/gaia";
 const GAIA_ARI_PROXY_ENDPOINT = "/api/tap-proxy/gaia-ari";
+const GAIA_AIP_PROXY_ENDPOINT = "/api/tap-proxy/gaia-aip";
 const DATALAB_PROXY_ENDPOINT = "/api/tap-proxy/datalab";
 const SIMBAD_PROXY_ENDPOINT = "/api/tap-proxy/simbad";
 const SPEED_OF_LIGHT_KM_S = "299792.458";
@@ -435,10 +443,22 @@ export function buildStellarMirrorCandidates(
           ),
           format: "csv",
         },
+        {
+          label: "gaia-aip",
+          url: buildGaiaTapUrl(
+            GAIA_AIP_PROXY_ENDPOINT,
+            "gaiadr3.gaia_source",
+            "bp_rp",
+          ),
+          format: "csv",
+        },
       );
     }
     candidates.push(
       { label: "vizier-cfa", url: buildAsuUrl(VIZIER_CFA_PROXY_ENDPOINT), format: "asu_tsv" },
+      { label: "vizier-idia", url: buildAsuUrl(VIZIER_IDIA_PROXY_ENDPOINT), format: "asu_tsv" },
+      { label: "vizier-iucaa", url: buildAsuUrl(VIZIER_IUCAA_PROXY_ENDPOINT), format: "asu_tsv" },
+      { label: "vizier-china", url: buildAsuUrl(VIZIER_CHINA_PROXY_ENDPOINT), format: "asu_tsv" },
       { label: "vizier-naoj", url: buildAsuUrl(VIZIER_NAOJ_PROXY_ENDPOINT), format: "asu_tsv" },
     );
     const cdsHttp = resolveVizierFallbackUrl(primaryUrl, { isDev: true });
@@ -1337,6 +1357,15 @@ async function fetchSliceCsv(
           : "error.online.http",
         { status: res.status },
       );
+    }
+    if (/#INFO\s+QUERY_STATUS=ERROR\b/i.test(rawBody)) {
+      console.warn("[onlineCatalogs] Mirror reported QUERY_STATUS=ERROR", {
+        mirror: cand.label,
+        url: cand.url,
+        status: res.status,
+        snippet: trimmed.slice(0, 600),
+      });
+      throw new OnlineCatalogError("error.online.http", { status: res.status });
     }
     const decoded = cand.format === "asu_tsv" ? normalizeAsuTsv(rawBody) : rawBody;
     if (!hasValidCatalogHeader(decoded)) {

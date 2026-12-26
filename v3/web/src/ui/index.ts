@@ -581,6 +581,27 @@ export class DomUniverseUiController implements UniverseUiController {
 
     centerRow.append(centerOriginBtn, centerEarthBtn, centerSelBtn);
 
+    const placeLabel = document.createElement("label");
+    this.bindText(placeLabel, "ui.view.place_label");
+    const placeRow = document.createElement("div");
+    placeRow.className = "selection-actions";
+
+    const placeOriginBtn = document.createElement("button");
+    placeOriginBtn.type = "button";
+    placeOriginBtn.className = "header-btn";
+    placeOriginBtn.dataset.testid = "place-origin-btn";
+    this.bindText(placeOriginBtn, "ui.view.place_origin");
+    placeOriginBtn.addEventListener("click", () => this.callbacks.onPlaceCameraOrigin?.());
+
+    const placeEarthBtn = document.createElement("button");
+    placeEarthBtn.type = "button";
+    placeEarthBtn.className = "header-btn";
+    placeEarthBtn.dataset.testid = "place-earth-btn";
+    this.bindText(placeEarthBtn, "ui.view.place_earth");
+    placeEarthBtn.addEventListener("click", () => this.callbacks.onPlaceCameraEarth?.());
+
+    placeRow.append(placeOriginBtn, placeEarthBtn);
+
     viewGroup.append(
       viewModeLabel,
       viewModeSelect,
@@ -591,6 +612,8 @@ export class DomUniverseUiController implements UniverseUiController {
       localizeRow,
       centerLabel,
       centerRow,
+      placeLabel,
+      placeRow,
       isoRow,
       isoParamsEl,
     );

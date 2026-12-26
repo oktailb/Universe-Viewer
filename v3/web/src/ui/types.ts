@@ -169,6 +169,8 @@ export interface UiCallbacks {
   onLocalizeZoomToggle?: (enabled: boolean) => void;
   onCenterOrigin?: () => void;
   onCenterEarth?: () => void;
+  onPlaceCameraOrigin?: () => void;
+  onPlaceCameraEarth?: () => void;
   onCenterSelectionCamera?: () => void;
   onAngleUnitChange?: (unit: AngleUnit) => void;
   onZoomStepChange?: (step: number) => void;

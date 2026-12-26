@@ -27,6 +27,7 @@ import {
   MAX_CAMERA_DISTANCE_MPC,
   MIN_CAMERA_DISTANCE_MPC,
   buildMvpMatrix,
+  buildObserverMvpMatrix,
   computeClipPlanes,
   computeCrossfadeAlphas,
   computeTileLodStride,
@@ -996,5 +997,29 @@ describe("Frontend contracts", () => {
     expect(Array.from(mvpClose).every(Number.isFinite)).toBe(true);
     expect(Array.from(mvpFar).every(Number.isFinite)).toBe(true);
     expect(t("ui.camera.hud_zoom", { zoom: "2400", distance: "5.0" })).toContain("2400");
+  });
+
+  it("projects outward-looking points forward in first-person observer mode", () => {
+    const yaw = 0.4;
+    const pitch = 0.25;
+    const mvp = buildObserverMvpMatrix(yaw, pitch, 0, 10, 20, 30, 16 / 9);
+    const fx = Math.cos(pitch) * Math.cos(yaw);
+    const fy = Math.cos(pitch) * Math.sin(yaw);
+    const fz = Math.sin(pitch);
+
+    const project = (x: number, y: number, z: number) => {
+      const w = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+      const ndcX = (mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12]) / w;
+      const ndcY = (mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13]) / w;
+      return { w, ndcX, ndcY };
+    };
+
+    const ahead = project(10 + fx * 500, 20 + fy * 500, 30 + fz * 500);
+    expect(ahead.w).toBeGreaterThan(0);
+    expect(ahead.ndcX).toBeCloseTo(0, 5);
+    expect(ahead.ndcY).toBeCloseTo(0, 5);
+
+    const behind = project(10 - fx * 500, 20 - fy * 500, 30 - fz * 500);
+    expect(behind.w).toBeLessThan(0);
   });
 });

@@ -49,10 +49,16 @@ import {
   compileShader,
 } from "./shaders.js";
 import {
+  FAR_CLIP_MPC,
   FOV_Y_RAD,
+  MAX_OBSERVER_FOV_RAD,
+  MIN_OBSERVER_FOV_RAD,
+  OBSERVER_NEAR_CLIP_MPC,
   buildMvpMatrix,
+  buildObserverMvpMatrix,
   computeCameraBasis,
   computeClipPlanes,
+  computeObserverBasis,
   computeTileLodStride,
   extractFrustumPlanes,
   sphereIntersectsFrustum,
@@ -75,8 +81,10 @@ export {
 } from "./types.js";
 export {
   buildMvpMatrix,
+  buildObserverMvpMatrix,
   computeCameraBasis,
   computeClipPlanes,
+  computeObserverBasis,
   computeTileLodStride,
   extractFrustumPlanes,
   sphereIntersectsFrustum,
@@ -396,6 +404,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private onFrameDrag: FrameDragCallback | null = null;
   private onCameraChange: (() => void) | null = null;
   private distance = DEFAULT_CAMERA_DISTANCE_MPC;
+  private observerEyeMode = false;
+  private observerEyePos: [number, number, number] = [0, 0, 0];
+  private observerFovRad = FOV_Y_RAD;
   private dragging = false;
   private panDragging = false;
   private movedSinceDown = false;
@@ -439,6 +450,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       return;
     }
     if (this.panDragging) {
+      if (this.observerEyeMode) {
+        return;
+      }
       const viewHeightPx = Math.max(1, this.canvas?.clientHeight ?? 600);
       const worldPerPx = (2 * this.distance * Math.tan(FOV_Y_RAD / 2)) / viewHeightPx;
       const { rx, ry, rz, ux, uy, uz } = computeCameraBasis(
@@ -508,10 +522,17 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private readonly onWheel = (e: WheelEvent): void => {
     e.preventDefault();
     const factor = e.deltaY > 0 ? this.zoomStep : 1 / this.zoomStep;
-    this.distance = Math.max(
-      MIN_CAMERA_DISTANCE_MPC,
-      Math.min(MAX_CAMERA_DISTANCE_MPC, this.distance * factor),
-    );
+    if (this.observerEyeMode) {
+      this.observerFovRad = Math.max(
+        MIN_OBSERVER_FOV_RAD,
+        Math.min(MAX_OBSERVER_FOV_RAD, this.observerFovRad * factor),
+      );
+    } else {
+      this.distance = Math.max(
+        MIN_CAMERA_DISTANCE_MPC,
+        Math.min(MAX_CAMERA_DISTANCE_MPC, this.distance * factor),
+      );
+    }
     this.render();
     this.onCameraChange?.();
   };
@@ -528,6 +549,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   };
 
   resetView(): void {
+    this.observerEyeMode = false;
+    this.observerFovRad = FOV_Y_RAD;
     this.targetX = 0;
     this.targetY = 0;
     this.targetZ = 0;
@@ -537,6 +560,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   }
 
   focusTarget(target: readonly [number, number, number] | null): void {
+    this.observerEyeMode = false;
+    this.observerFovRad = FOV_Y_RAD;
     if (!target) {
       this.resetView();
       return;
@@ -550,14 +575,77 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.onCameraChange?.();
   }
 
+  setObserverEyeMode(enabled: boolean, eyePos?: readonly [number, number, number]): void {
+    this.observerEyeMode = enabled;
+    if (enabled && eyePos) {
+      this.observerEyePos = [
+        Number.isFinite(eyePos[0]) ? eyePos[0] : 0,
+        Number.isFinite(eyePos[1]) ? eyePos[1] : 0,
+        Number.isFinite(eyePos[2]) ? eyePos[2] : 0,
+      ];
+      this.observerFovRad = FOV_Y_RAD;
+    } else if (!enabled) {
+      this.observerFovRad = FOV_Y_RAD;
+    }
+    this.render();
+    this.onCameraChange?.();
+  }
+
+  getObserverEyeMode(): boolean {
+    return this.observerEyeMode;
+  }
+
+  private computeActiveMvp(aspect: number): Float32Array {
+    if (this.observerEyeMode) {
+      const far = Math.max(FAR_CLIP_MPC, this.distance * 4);
+      return buildObserverMvpMatrix(
+        this.yaw,
+        this.pitch,
+        this.roll,
+        this.observerEyePos[0],
+        this.observerEyePos[1],
+        this.observerEyePos[2],
+        aspect,
+        this.observerFovRad,
+        OBSERVER_NEAR_CLIP_MPC,
+        far,
+      );
+    }
+    const clip = computeClipPlanes(this.distance);
+    return buildMvpMatrix(
+      this.yaw,
+      this.pitch,
+      this.roll,
+      this.distance,
+      aspect,
+      this.targetX,
+      this.targetY,
+      this.targetZ,
+      clip.near,
+      clip.far,
+    );
+  }
+
   setOnCameraChange(cb: (() => void) | null): void {
     this.onCameraChange = cb;
   }
 
   getCameraFrustumState(): CameraFrustumSnapshot {
-    const { ex, ey, ez } = computeCameraBasis(this.yaw, this.pitch, this.roll, this.distance);
     const w = this.canvas?.width ?? 1280;
     const h = Math.max(1, this.canvas?.height ?? 720);
+    if (this.observerEyeMode) {
+      const { fx, fy, fz } = computeObserverBasis(this.yaw, this.pitch, this.roll);
+      const [ox, oy, oz] = this.observerEyePos;
+      const refDist = DEFAULT_CAMERA_DISTANCE_MPC;
+      return {
+        target: [ox + fx * refDist, oy + fy * refDist, oz + fz * refDist],
+        eye: [ox, oy, oz],
+        distance: refDist,
+        fovYRad: this.observerFovRad,
+        aspect: w / h,
+      };
+    }
+    const { ex, ey, ez } = computeCameraBasis(this.yaw, this.pitch, this.roll, this.distance);
     return {
       target: [this.targetX, this.targetY, this.targetZ],
       eye: [this.targetX + ex, this.targetY + ey, this.targetZ + ez],
@@ -567,11 +655,28 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     };
   }
 
-  getCameraViewState(): { distance: number; zoomFactor: number; target: [number, number, number] } {
+  getCameraViewState(): {
+    distance: number;
+    zoomFactor: number;
+    target: [number, number, number];
+    observerMode: boolean;
+    fovDeg: number;
+  } {
+    if (this.observerEyeMode) {
+      return {
+        distance: 0,
+        zoomFactor: Math.tan(FOV_Y_RAD / 2) / Math.tan(this.observerFovRad / 2),
+        target: [...this.observerEyePos],
+        observerMode: true,
+        fovDeg: this.observerFovRad * RAD_TO_DEG,
+      };
+    }
     return {
       distance: this.distance,
       zoomFactor: DEFAULT_CAMERA_DISTANCE_MPC / Math.max(MIN_CAMERA_DISTANCE_MPC, this.distance),
       target: [this.targetX, this.targetY, this.targetZ],
+      observerMode: false,
+      fovDeg: FOV_Y_RAD * RAD_TO_DEG,
     };
   }
 
@@ -1428,21 +1533,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
     const useGlMvp = this.gl !== null && this.program !== null;
     const aspect = vpWidth / Math.max(1, rect.height);
-    const clip = computeClipPlanes(this.distance);
-    const mvp = useGlMvp
-      ? buildMvpMatrix(
-          this.yaw,
-          this.pitch,
-          this.roll,
-          this.distance,
-          aspect,
-          this.targetX,
-          this.targetY,
-          this.targetZ,
-          clip.near,
-          clip.far,
-        )
-      : null;
+    const mvp = useGlMvp ? this.computeActiveMvp(aspect) : null;
     const basis = mvp
       ? null
       : computeCameraBasis(this.yaw, this.pitch, this.roll, this.distance);
@@ -1542,19 +1633,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const aspect = width / Math.max(1, height);
-    const clip = computeClipPlanes(this.distance);
-    const mvp = buildMvpMatrix(
-      this.yaw,
-      this.pitch,
-      this.roll,
-      this.distance,
-      aspect,
-      this.targetX,
-      this.targetY,
-      this.targetZ,
-      clip.near,
-      clip.far,
-    );
+    const mvp = this.computeActiveMvp(aspect);
     const pointPx = Math.max(0.5, this.appearance.pointSizePx) * this.currentDpr;
     const baseAlpha = Math.max(0.02, Math.min(1, this.appearance.opacity));
     const useScalar = this.appearance.colorBy !== "solid";
@@ -1665,9 +1744,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       if (!isolated && (this.gpuTilesA.size > 0 || this.gpuTilesB.size > 0) && this.instProgram && this.quadBuf) {
         const planes = extractFrustumPlanes(mvp);
         const camBasis = computeCameraBasis(this.yaw, this.pitch, this.roll, this.distance);
-        const camX = camBasis.ex + this.targetX;
-        const camY = camBasis.ey + this.targetY;
-        const camZ = camBasis.ez + this.targetZ;
+        const camX = this.observerEyeMode ? this.observerEyePos[0] : camBasis.ex + this.targetX;
+        const camY = this.observerEyeMode ? this.observerEyePos[1] : camBasis.ey + this.targetY;
+        const camZ = this.observerEyeMode ? this.observerEyePos[2] : camBasis.ez + this.targetZ;
 
         let totalTilePoints = 0;
         for (const t of this.gpuTilesA.values()) totalTilePoints += t.pointCount;
@@ -2342,19 +2421,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       pAlphaB: number,
       panelBg: string,
     ): void => {
-      const clip = computeClipPlanes(this.distance);
-      const mvp = buildMvpMatrix(
-        this.yaw,
-        this.pitch,
-        this.roll,
-        this.distance,
-        pw / Math.max(1, ph),
-        this.targetX,
-        this.targetY,
-        this.targetZ,
-        clip.near,
-        clip.far,
-      );
+      const mvp = this.computeActiveMvp(pw / Math.max(1, ph));
       const projectPt = (x: number, y: number, z: number): [number, number, number] | null => {
         const w = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
         if (w <= 0) return null;

@@ -277,7 +277,12 @@ export async function bootstrap(): Promise<void> {
       view.distance < 100
         ? view.distance.toFixed(1)
         : Math.round(view.distance).toLocaleString(activeLocale());
-    cameraHudEl.textContent = t("ui.camera.hud_zoom", { zoom: factorStr, distance: distStr });
+    cameraHudEl.textContent = view.observerMode
+      ? t("ui.camera.hud_observer", {
+          zoom: factorStr,
+          fov: view.fovDeg.toFixed(1),
+        })
+      : t("ui.camera.hud_zoom", { zoom: factorStr, distance: distStr });
   };
   let activeViewMode: ViewMode = "morph";
   let frameDeg: ObserverFrameDeg = { ...INITIAL_OBSERVER_FRAME_DEG };
@@ -1649,6 +1654,37 @@ export async function bootstrap(): Promise<void> {
         } else {
           renderer.focusTarget(marker.xyz);
         }
+      });
+    },
+    onPlaceCameraOrigin: () => {
+      if (activeViewMode === "six") {
+        activeViewMode = "morph";
+        if (canvas) canvas.hidden = false;
+        if (sixViewsRoot) sixViewsRoot.hidden = true;
+        ui?.setProjection3dVisible(true);
+        ui?.setViewState(activeViewMode, projection3dMode, currentMorph, isoParams);
+        renderer.setViewMode(activeViewMode);
+      }
+      renderer.setObserverEyeMode(true, [0, 0, 0]);
+      updateCameraHud();
+    },
+    onPlaceCameraEarth: () => {
+      void updateEarthMarkers(
+        frameDeg.raDeg * DEG_TO_RAD,
+        frameDeg.decDeg * DEG_TO_RAD,
+        frameDeg.betaDeg * DEG_TO_RAD,
+      ).then(() => {
+        const marker = abEnabled && currentMorph > 0.5 ? earthMarkerB : earthMarkerA;
+        if (activeViewMode === "six") {
+          activeViewMode = "morph";
+          if (canvas) canvas.hidden = false;
+          if (sixViewsRoot) sixViewsRoot.hidden = true;
+          ui?.setProjection3dVisible(true);
+          ui?.setViewState(activeViewMode, projection3dMode, currentMorph, isoParams);
+          renderer.setViewMode(activeViewMode);
+        }
+        renderer.setObserverEyeMode(true, marker.xyz);
+        updateCameraHud();
       });
     },
     onCenterSelectionCamera: () => {

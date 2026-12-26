@@ -1279,8 +1279,13 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("online-source-select").selectOption("hipparcos_stars");
     await expect(onlineWin).toContainText("Distance min (pc)");
     await expect(onlineWin).toContainText("Distance max (pc)");
+    const mirrorSelect = page.getByTestId("online-mirror-select");
+    await expect(mirrorSelect).toBeVisible();
+    await expect(mirrorSelect).toContainText("CfA Harvard");
+    await expect(mirrorSelect).toContainText("NAOJ");
     await expect(page.getByTestId("online-stream-btn")).toBeDisabled();
     await page.getByTestId("online-source-select").selectOption("gaia_dr3_stars");
+    await expect(mirrorSelect).toContainText("ARI Heidelberg");
     await expect(page.getByTestId("online-static-gaia-note")).toBeHidden();
     await onlineWin.locator(".floating-close").click();
 

@@ -11,6 +11,7 @@ import { formatErrorMessage, inferCatalogFormat } from "../../src/main.js";
 import {
   buildOnlineQueryPlan,
   buildOnlineQuerySpec,
+  buildStellarMirrorCandidates,
   buildTileQuerySpec,
   computeOnlineFiltersHash,
   isStellarSource,
@@ -1151,6 +1152,31 @@ describe("Frontend contracts", () => {
       expect(seenUrls[0]).toContain("/api/tap-proxy/vizier-cfa");
       expect(seenUrls[1]).toContain("/api/tap-proxy/vizier-naoj");
       expect(normalizeAsuTsv("# c\nA\tB\n\tdeg\n---\t---\n1\t2\n")).toBe("A\tB\n1\t2");
+
+      const ariAll = buildStellarMirrorCandidates(
+        { ...DEFAULT_ONLINE_QUERY_PARAMS, source: "gaia_dr3_stars", zMin: 1, zMax: 500 },
+        { kind: "z", lo: 1, hi: 500, inclusiveEnd: true },
+        500,
+        primary,
+        true,
+      );
+      const ariCand = ariAll.find((c) => c.label === "ari-heidelberg");
+      expect(ariCand?.url).toContain("phot_bp_mean_mag");
+      const filtered = buildStellarMirrorCandidates(
+        {
+          ...DEFAULT_ONLINE_QUERY_PARAMS,
+          source: "gaia_dr3_stars",
+          zMin: 1,
+          zMax: 500,
+          mirror: "vizier-naoj",
+        },
+        { kind: "z", lo: 1, hi: 500, inclusiveEnd: true },
+        500,
+        primary,
+        true,
+      );
+      expect(filtered).toHaveLength(1);
+      expect(filtered[0].label).toBe("vizier-naoj");
     } finally {
       globalThis.fetch = origFetch;
       resetVizierFallbackState();

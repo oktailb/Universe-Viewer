@@ -9,6 +9,7 @@ import {
   MIN_SLICE_SIZE,
   ONLINE_CATALOG_SOURCES,
   OnlineCatalogError,
+  STELLAR_MIRROR_OPTIONS,
   fetchOnlineCatalogChunked,
   isStellarSource,
   type ChunkProgressEvent,
@@ -69,6 +70,36 @@ export function mountOnlineCatalogWindow(
   staticGaiaNote.dataset.testid = "online-static-gaia-note";
   bindText(staticGaiaNote, "ui.online.static_gaia_note");
   staticGaiaNote.hidden = true;
+
+  const mirrorWrap = document.createElement("label");
+  mirrorWrap.className = "online-field";
+  mirrorWrap.hidden = true;
+  const mirrorCap = document.createElement("span");
+  bindText(mirrorCap, "ui.online.mirror.label");
+  const mirrorSelect = document.createElement("select");
+  mirrorSelect.dataset.testid = "online-mirror-select";
+  mirrorWrap.append(mirrorCap, mirrorSelect);
+
+  const syncMirrorOptions = (srcId: OnlineSourceId): void => {
+    const stellar = isStellarSource(srcId);
+    mirrorWrap.hidden = !stellar;
+    if (!stellar) return;
+    const prev = mirrorSelect.value || "auto";
+    mirrorSelect.replaceChildren();
+    const isGaia = srcId === "gaia_dr3_stars";
+    for (const m of STELLAR_MIRROR_OPTIONS) {
+      if (m.gaiaOnly && !isGaia) continue;
+      if (!isDevServer && m.id !== "auto" && m.id !== "vizier-cds-https" && m.id !== "vizier-cds-http") {
+        continue;
+      }
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = m.id === "auto" ? t("ui.online.mirror.auto") : m.label;
+      mirrorSelect.append(opt);
+    }
+    const stillExists = Array.from(mirrorSelect.options).some((o) => o.value === prev);
+    mirrorSelect.value = stillExists ? prev : "auto";
+  };
 
   const sourceLabel = document.createElement("label");
   bindText(sourceLabel, "ui.online.source");
@@ -146,7 +177,7 @@ export function mountOnlineCatalogWindow(
       zMaxInput.removeAttribute("max");
       if (applyDefaults && !lastWasStellar) {
         zMinInput.value = "1";
-        zMaxInput.value = srcId === "hipparcos_stars" ? "1000" : "5000";
+        zMaxInput.value = srcId === "hipparcos_stars" ? "1000" : "500";
       } else if (applyDefaults && srcId === "hipparcos_stars" && Number(zMaxInput.value) > 2000) {
         zMaxInput.value = "1000";
       }
@@ -162,9 +193,13 @@ export function mountOnlineCatalogWindow(
         zMaxInput.value = String(DEFAULT_ONLINE_QUERY_PARAMS.zMax);
       }
     }
+    syncMirrorOptions(srcId);
     lastWasStellar = stellar;
     const streamEl = container.querySelector<HTMLButtonElement>("[data-testid='online-stream-btn']");
-    if (streamEl) streamEl.disabled = stellar;
+    if (streamEl) {
+      streamEl.disabled = stellar;
+      streamEl.title = stellar ? t("ui.online.stream_stellar_disabled") : "";
+    }
   };
   sourceSelect.addEventListener("change", () => syncSourceUnits(true));
   i18nUpdaters.push(() => syncSourceUnits(false));
@@ -317,6 +352,7 @@ export function mountOnlineCatalogWindow(
     timeoutSec: Number(timeoutInput.value),
     sliceMode: sliceModeSelect.value as SliceStrategy,
     hipsBaseUrl: hipsInput.value.trim(),
+    mirror: mirrorSelect.value || "auto",
   });
 
   const applyTileStreamStatus = (tileStatus: TileSchedulerStatus | null): void => {
@@ -434,6 +470,7 @@ export function mountOnlineCatalogWindow(
           timeoutSec: Number(timeoutInput.value),
           sliceMode: sliceModeSelect.value as SliceStrategy,
           hipsBaseUrl: hipsInput.value.trim(),
+          mirror: mirrorSelect.value || "auto",
         };
 
     const existingCount = callbacks.getLoadedCount();
@@ -462,15 +499,16 @@ export function mountOnlineCatalogWindow(
     status.textContent = t("ui.online.fetching");
 
     const updateProgress = (ev: ChunkProgressEvent): void => {
+      const mirrorTag = ev.mirror ? ` [${ev.mirror}]` : "";
       if (ev.phase === "fetching") {
         const pct = Math.min(99, Math.round(((ev.sliceIndex - 0.5) / ev.totalSlices) * 100));
         progressEl.value = Math.max(progressEl.value, pct);
-        status.textContent = t("ui.online.progress.fetching", {
+        status.textContent = `${t("ui.online.progress.fetching", {
           slice: ev.sliceIndex,
           total: ev.totalSlices,
           loaded: ev.loadedObjects,
           target: ev.targetObjects,
-        });
+        })}${mirrorTag}`;
       } else if (ev.phase === "waiting") {
         const pct = Math.min(99, Math.round((ev.sliceIndex / ev.totalSlices) * 100));
         progressEl.value = Math.max(progressEl.value, pct);
@@ -568,6 +606,7 @@ export function mountOnlineCatalogWindow(
     note,
     sourceLabel,
     sourceSelect,
+    mirrorWrap,
     staticGaiaNote,
     grid,
     settingsDetails,

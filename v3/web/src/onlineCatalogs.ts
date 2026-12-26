@@ -130,7 +130,22 @@ export interface OnlineQueryParams {
   timeoutSec?: number;
   sliceMode?: SliceStrategy;
   hipsBaseUrl?: string;
+  mirror?: string;
 }
+
+export const STELLAR_MIRROR_OPTIONS: readonly {
+  id: string;
+  label: string;
+  gaiaOnly?: boolean;
+}[] = [
+  { id: "auto", label: "Auto" },
+  { id: "esa-gaia", label: "ESA Gaia Archive", gaiaOnly: true },
+  { id: "ari-heidelberg", label: "ARI Heidelberg", gaiaOnly: true },
+  { id: "vizier-cfa", label: "CfA Harvard (VizieR)" },
+  { id: "vizier-naoj", label: "NAOJ Japon (VizieR)" },
+  { id: "vizier-cds-http", label: "CDS Strasbourg (HTTP)" },
+  { id: "vizier-cds-https", label: "CDS Strasbourg (HTTPS)" },
+];
 
 export const DEFAULT_SLICE_SIZE = 5000;
 export const DEFAULT_SLICE_DELAY_MS = 350;
@@ -151,6 +166,7 @@ export const DEFAULT_ONLINE_QUERY_PARAMS: Required<OnlineQueryParams> = {
   timeoutSec: DEFAULT_SLICE_TIMEOUT_SEC,
   sliceMode: "auto",
   hipsBaseUrl: "",
+  mirror: "auto",
 };
 
 export interface OnlineQuerySpec {
@@ -168,6 +184,7 @@ export interface ChunkProgressEvent {
   loadedObjects: number;
   targetObjects: number;
   phase: "fetching" | "waiting" | "done" | "cancelled";
+  mirror?: string;
 }
 
 export interface ChunkFetchResult {
@@ -261,7 +278,7 @@ const GAIA_ARI_PROXY_ENDPOINT = "/api/tap-proxy/gaia-ari";
 const DATALAB_PROXY_ENDPOINT = "/api/tap-proxy/datalab";
 const SIMBAD_PROXY_ENDPOINT = "/api/tap-proxy/simbad";
 const SPEED_OF_LIGHT_KM_S = "299792.458";
-const MIRROR_PROBE_TIMEOUT_MS = 8_000;
+const MIRROR_PROBE_TIMEOUT_MS = 15_000;
 
 export interface MirrorCandidate {
   label: string;
@@ -372,7 +389,7 @@ export function buildStellarMirrorCandidates(
     return `${proxyBase}?${parts.join("&")}`;
   };
 
-  const buildGaiaTapUrl = (endpoint: string, table: string): string => {
+  const buildGaiaTapUrl = (endpoint: string, table: string, colorExpr: string): string => {
     const coneClause =
       params.radiusDeg < FULL_SKY_RADIUS_DEG
         ? ` AND CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', ${raStr}, ${params.decDeg.toFixed(5)}, ${params.radiusDeg.toFixed(4)})) = 1`
@@ -387,7 +404,7 @@ export function buildStellarMirrorCandidates(
           : ` AND ra >= ${formatRangeBound(range.lo, 5, 7)} AND ra < ${formatRangeBound(range.hi, 5, 7)}`
         : "";
     const sql =
-      `SELECT TOP ${topLimit} source_id AS id, ra, dec, parallax AS plx, phot_g_mean_mag AS mag, bp_rp AS color_index ` +
+      `SELECT TOP ${topLimit} source_id AS id, ra, dec, parallax AS plx, phot_g_mean_mag AS mag, ${colorExpr} AS color_index ` +
       `FROM ${table} WHERE parallax IS NOT NULL AND ${plxClause}${coneClause}${raClause}`;
     return `${endpoint}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(sql)}`;
   };
@@ -398,12 +415,16 @@ export function buildStellarMirrorCandidates(
       candidates.push(
         {
           label: "esa-gaia",
-          url: buildGaiaTapUrl(GAIA_PROXY_ENDPOINT, "gaiadr3.gaia_source"),
+          url: buildGaiaTapUrl(GAIA_PROXY_ENDPOINT, "gaiadr3.gaia_source", "bp_rp"),
           format: "csv",
         },
         {
           label: "ari-heidelberg",
-          url: buildGaiaTapUrl(GAIA_ARI_PROXY_ENDPOINT, "gaiadr3.gaia_source_lite"),
+          url: buildGaiaTapUrl(
+            GAIA_ARI_PROXY_ENDPOINT,
+            "gaiadr3.gaia_source_lite",
+            "(phot_bp_mean_mag - phot_rp_mean_mag)",
+          ),
           format: "csv",
         },
       );
@@ -418,6 +439,13 @@ export function buildStellarMirrorCandidates(
     }
   }
   candidates.push({ label: "vizier-cds-https", url: primaryUrl, format: "csv" });
+  const chosenMirror = (params.mirror ?? "auto").trim();
+  if (chosenMirror && chosenMirror !== "auto") {
+    const exact = candidates.filter((c) => c.label === chosenMirror);
+    if (exact.length > 0) {
+      return exact;
+    }
+  }
   return candidates;
 }
 
@@ -594,6 +622,7 @@ function normalizeParams(raw: OnlineQueryParams): Required<OnlineQueryParams> {
     timeoutSec: raw.timeoutSec ?? DEFAULT_SLICE_TIMEOUT_SEC,
     sliceMode: raw.sliceMode ?? "auto",
     hipsBaseUrl: (raw.hipsBaseUrl ?? "").trim(),
+    mirror: (raw.mirror ?? "auto").trim() || "auto",
   };
   if (
     !Number.isFinite(normalized.raDeg) ||
@@ -1199,6 +1228,7 @@ async function fetchSliceCsv(
   userSignal?: AbortSignal,
   candidates?: MirrorCandidate[],
   sourceId?: OnlineSourceId,
+  onMirrorAttempt?: (mirrorLabel: string) => void,
 ): Promise<string> {
   const attemptFetch = async (url: string, reqTimeoutMs = timeoutMs): Promise<Response> => {
     const { signal, isTimedOut, cleanup } = createSliceSignal(reqTimeoutMs, userSignal);
@@ -1227,6 +1257,16 @@ async function fetchSliceCsv(
     cand: MirrorCandidate,
   ): Promise<string> => {
     if (!res.ok) {
+      const errSnippet = await res
+        .text()
+        .then((txt) => txt.trim().slice(0, 400))
+        .catch(() => "");
+      console.warn("[onlineCatalogs] HTTP error from mirror", {
+        mirror: cand.label,
+        status: res.status,
+        url: cand.url,
+        snippet: errSnippet,
+      });
       if (spec.requiresDevProxy && (res.status === 404 || res.status === 405)) {
         throw new OnlineCatalogError("error.online.proxy_unavailable");
       }
@@ -1262,6 +1302,7 @@ async function fetchSliceCsv(
     let lastErr: unknown = null;
     for (let i = 0; i < ordered.length; i += 1) {
       const cand = ordered[i];
+      onMirrorAttempt?.(cand.label);
       const hasMore = i < ordered.length - 1;
       const candTimeout = hasMore ? Math.min(timeoutMs, MIRROR_PROBE_TIMEOUT_MS) : timeoutMs;
       try {
@@ -1311,10 +1352,20 @@ async function fetchSliceCsvWithRetry(
   userSignal?: AbortSignal,
   candidates?: MirrorCandidate[],
   sourceId?: OnlineSourceId,
+  onMirrorAttempt?: (mirrorLabel: string) => void,
 ): Promise<string> {
-  for (let attempt = 0; attempt <= MAX_SLICE_RETRIES; attempt += 1) {
+  // Multi-mirror failover already tries every server once; avoid repeating the entire chain 4x.
+  const maxRetries = candidates && candidates.length > 1 ? 0 : MAX_SLICE_RETRIES;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
-      return await fetchSliceCsv(spec, timeoutMs, userSignal, candidates, sourceId);
+      return await fetchSliceCsv(
+        spec,
+        timeoutMs,
+        userSignal,
+        candidates,
+        sourceId,
+        onMirrorAttempt,
+      );
     } catch (err) {
       if (userSignal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
         throw err;
@@ -1326,7 +1377,7 @@ async function fetchSliceCsvWithRetry(
           (err.key === "error.online.http" &&
             typeof err.params?.status === "number" &&
             RETRYABLE_HTTP_STATUS.has(err.params.status)));
-      if (!isRetryable || attempt >= MAX_SLICE_RETRIES) {
+      if (!isRetryable || attempt >= maxRetries) {
         throw err;
       }
       const waitMs = Math.min(
@@ -1450,6 +1501,16 @@ export async function fetchOnlineCatalogChunked(
         signal,
         stellarMirrors,
         isStellarSource(params.source) ? params.source : undefined,
+        (mirrorLabel) => {
+          handlers.onProgress?.({
+            sliceIndex: displaySliceIndex,
+            totalSlices: dynamicTotalSlices,
+            loadedObjects,
+            targetObjects: params.limit,
+            phase: "fetching",
+            mirror: mirrorLabel,
+          });
+        },
       );
       const rowCount = countCsvDataRows(csv);
       // If the query hit the full sliceSize cap and the range can still be split, discard this

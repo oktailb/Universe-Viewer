@@ -10,6 +10,7 @@ import {
   ONLINE_CATALOG_SOURCES,
   OnlineCatalogError,
   fetchOnlineCatalogChunked,
+  isStellarSource,
   type ChunkProgressEvent,
   type OnlineQueryParams,
   type OnlineSourceId,
@@ -128,6 +129,45 @@ export function mountOnlineCatalogWindow(
   );
   const zMinInput = makeNumberField(grid, "ui.online.z_min", "online-zmin-input", DEFAULT_ONLINE_QUERY_PARAMS.zMin, "0.05", "0", "20");
   const zMaxInput = makeNumberField(grid, "ui.online.z_max", "online-zmax-input", DEFAULT_ONLINE_QUERY_PARAMS.zMax, "0.1", "0.05", "20");
+  const zMinCap = zMinInput.previousElementSibling as HTMLElement | null;
+  const zMaxCap = zMaxInput.previousElementSibling as HTMLElement | null;
+  let lastWasStellar = false;
+  const syncSourceUnits = (applyDefaults: boolean): void => {
+    const srcId = sourceSelect.value as OnlineSourceId;
+    const stellar = isStellarSource(srcId);
+    if (zMinCap) zMinCap.textContent = t(stellar ? "ui.online.d_min_pc" : "ui.online.z_min");
+    if (zMaxCap) zMaxCap.textContent = t(stellar ? "ui.online.d_max_pc" : "ui.online.z_max");
+    if (stellar) {
+      zMinInput.step = "1";
+      zMinInput.min = "0.1";
+      zMinInput.removeAttribute("max");
+      zMaxInput.step = "10";
+      zMaxInput.min = "1";
+      zMaxInput.removeAttribute("max");
+      if (applyDefaults && !lastWasStellar) {
+        zMinInput.value = "1";
+        zMaxInput.value = srcId === "hipparcos_stars" ? "1000" : "5000";
+      } else if (applyDefaults && srcId === "hipparcos_stars" && Number(zMaxInput.value) > 2000) {
+        zMaxInput.value = "1000";
+      }
+    } else {
+      zMinInput.step = "0.05";
+      zMinInput.min = "0";
+      zMinInput.max = "20";
+      zMaxInput.step = "0.1";
+      zMaxInput.min = "0.05";
+      zMaxInput.max = "20";
+      if (applyDefaults && lastWasStellar) {
+        zMinInput.value = String(DEFAULT_ONLINE_QUERY_PARAMS.zMin);
+        zMaxInput.value = String(DEFAULT_ONLINE_QUERY_PARAMS.zMax);
+      }
+    }
+    lastWasStellar = stellar;
+    const streamEl = container.querySelector<HTMLButtonElement>("[data-testid='online-stream-btn']");
+    if (streamEl) streamEl.disabled = stellar;
+  };
+  sourceSelect.addEventListener("change", () => syncSourceUnits(true));
+  i18nUpdaters.push(() => syncSourceUnits(false));
 
   // Expandable server & chunking settings (slice size, breathing delay, timeout, strategy).
   const settingsDetails = document.createElement("details");

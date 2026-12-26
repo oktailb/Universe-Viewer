@@ -19,8 +19,15 @@ export type OnlineSourceId =
   | "desi_dr1_galaxy"
   | "desi_dr1_qso"
   | "simbad_extragal"
-  | "gaia_qso";
+  | "gaia_qso"
+  | "hipparcos_stars"
+  | "gaia_dr3_stars";
 export type SliceStrategy = "auto" | "sky" | "redshift";
+
+/** Returns `true` when `source` serves heliocentric stellar parallaxes (`Plx` in mas). */
+export function isStellarSource(source: OnlineSourceId): boolean {
+  return source === "hipparcos_stars" || source === "gaia_dr3_stars";
+}
 
 export interface OnlineSourceMeta {
   id: OnlineSourceId;
@@ -94,6 +101,18 @@ export const ONLINE_CATALOG_SOURCES: readonly OnlineSourceMeta[] = [
     id: "gaia_qso",
     labelKey: "ui.online.source.gaia_qso",
     requiresDevProxy: true,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "hipparcos_stars",
+    labelKey: "ui.online.source.hipparcos_stars",
+    requiresDevProxy: false,
+    serverMaxSlice: 50000,
+  },
+  {
+    id: "gaia_dr3_stars",
+    labelKey: "ui.online.source.gaia_dr3_stars",
+    requiresDevProxy: false,
     serverMaxSlice: 50000,
   },
 ];
@@ -243,7 +262,9 @@ type VizierSourceId =
   | "glade_plus"
   | "twomrs_galaxy"
   | "sixdfgs_galaxy"
-  | "twodfgrs_galaxy";
+  | "twodfgrs_galaxy"
+  | "hipparcos_stars"
+  | "gaia_dr3_stars";
 
 type ProxyTapSourceId = "desi_dr1_galaxy" | "desi_dr1_qso" | "simbad_extragal";
 
@@ -256,6 +277,7 @@ interface AdqlTableSpec {
   zExpr: string;
   extraWhere: string;
   requiresDevProxy: boolean;
+  isParallax?: boolean;
 }
 
 const ADQL_TABLE_SPECS: Readonly<Record<VizierSourceId | ProxyTapSourceId, AdqlTableSpec>> = {
@@ -338,6 +360,29 @@ const ADQL_TABLE_SPECS: Readonly<Record<VizierSourceId | ProxyTapSourceId, AdqlT
     zExpr: "rvz_redshift",
     extraWhere: "",
     requiresDevProxy: true,
+  },
+  hipparcos_stars: {
+    endpoint: VIZIER_TAP_ENDPOINT,
+    table: '"I/239/hip_main"',
+    selectCols: 'HIP AS id, RAICRS AS ra, DEICRS AS dec, Plx, Vmag AS mag, "B-V" AS color_index',
+    raCol: "RAICRS",
+    decCol: "DEICRS",
+    zExpr: "Plx",
+    extraWhere: " AND Plx > 0",
+    requiresDevProxy: false,
+    isParallax: true,
+  },
+  gaia_dr3_stars: {
+    endpoint: VIZIER_TAP_ENDPOINT,
+    table: '"I/355/gaiadr3"',
+    selectCols:
+      'Source AS id, RA_ICRS AS ra, DE_ICRS AS dec, Plx, Gmag AS mag, "BP-RP" AS color_index',
+    raCol: "RA_ICRS",
+    decCol: "DE_ICRS",
+    zExpr: "Plx",
+    extraWhere: " AND Plx > 0",
+    requiresDevProxy: false,
+    isParallax: true,
   },
 };
 const FULL_SKY_RADIUS_DEG = 180;
@@ -597,12 +642,23 @@ function buildRangeSliceSpec(
       params.radiusDeg < FULL_SKY_RADIUS_DEG
         ? ` AND CONTAINS(POINT('ICRS', ${spec.raCol}, ${spec.decCol}), CIRCLE('ICRS', ${raStr}, ${decStr}, ${radiusStr})) = 1`
         : "";
-    const zClause = useHalfOpenZ
-      ? `${spec.zExpr} >= ${zLoStr} AND ${spec.zExpr} < ${zHiStr}`
-      : `${spec.zExpr} BETWEEN ${zLoStr} AND ${zHiStr}`;
+    let rangeClause: string;
+    if (spec.isParallax) {
+      const dLo = Math.max(0.01, zLo);
+      const dHi = Math.max(dLo + 0.01, zHi);
+      const plxLoStr = formatRangeBound(1000 / dHi, 5, 8);
+      const plxHiStr = formatRangeBound(1000 / dLo, 5, 8);
+      rangeClause = useHalfOpenZ
+        ? `Plx >= ${plxLoStr} AND Plx < ${plxHiStr}`
+        : `Plx BETWEEN ${plxLoStr} AND ${plxHiStr}`;
+    } else {
+      rangeClause = useHalfOpenZ
+        ? `${spec.zExpr} >= ${zLoStr} AND ${spec.zExpr} < ${zHiStr}`
+        : `${spec.zExpr} BETWEEN ${zLoStr} AND ${zHiStr}`;
+    }
     const sql =
       `SELECT TOP ${topLimit} ${spec.selectCols} FROM ${spec.table} ` +
-      `WHERE ${spec.zExpr} IS NOT NULL AND ${zClause}${spec.extraWhere}${coneClause}${extraSql}`;
+      `WHERE ${spec.zExpr} IS NOT NULL AND ${rangeClause}${spec.extraWhere}${coneClause}${extraSql}`;
     return {
       url: `${spec.endpoint}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(sql)}`,
       sql,

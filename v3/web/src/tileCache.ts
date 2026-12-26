@@ -66,6 +66,8 @@ export const SOURCE_FRESHNESS_POLICIES: Readonly<Record<OnlineSourceId, SourceFr
   desi_dr1_qso: { releaseTag: "DESI-DR1", ttlMs: LONG_TTL_MS, versionCheckIntervalMs: 7 * DAY_MS, isFrozenRelease: true },
   simbad_extragal: { releaseTag: "SIMBAD-live", ttlMs: SHORT_TTL_MS, versionCheckIntervalMs: 2 * HOUR_MS, isFrozenRelease: false },
   gaia_qso: { releaseTag: "Gaia-DR3", ttlMs: LONG_TTL_MS, versionCheckIntervalMs: 7 * DAY_MS, isFrozenRelease: true },
+  hipparcos_stars: { releaseTag: "Hipparcos-1997", ttlMs: LONG_TTL_MS, versionCheckIntervalMs: 7 * DAY_MS, isFrozenRelease: true },
+  gaia_dr3_stars: { releaseTag: "Gaia-DR3", ttlMs: LONG_TTL_MS, versionCheckIntervalMs: 7 * DAY_MS, isFrozenRelease: true },
 };
 
 export function getSourceFreshnessPolicy(sourceId: string): SourceFreshnessPolicy {

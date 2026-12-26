@@ -13,6 +13,7 @@ import {
   buildOnlineQuerySpec,
   buildTileQuerySpec,
   computeOnlineFiltersHash,
+  isStellarSource,
   DEFAULT_ONLINE_QUERY_PARAMS,
   extractSyncStateFromText,
   fetchHttpByteRange,
@@ -1021,5 +1022,33 @@ describe("Frontend contracts", () => {
 
     const behind = project(10 - fx * 500, 20 - fy * 500, 30 - fz * 500);
     expect(behind.w).toBeLessThan(0);
+  });
+
+  it("builds direct-CORS VizieR parallax queries for Hipparcos and Gaia DR3 stars", () => {
+    expect(isStellarSource("hipparcos_stars")).toBe(true);
+    expect(isStellarSource("gaia_dr3_stars")).toBe(true);
+    expect(isStellarSource("sdss_galaxy")).toBe(false);
+
+    const hipSpec = buildOnlineQuerySpec({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "hipparcos_stars",
+      zMin: 10,
+      zMax: 500,
+    });
+    expect(hipSpec.requiresDevProxy).toBe(false);
+    expect(hipSpec.url).toContain("tapvizier.cds.unistra.fr");
+    expect(hipSpec.sql).toContain('"I/239/hip_main"');
+    expect(hipSpec.sql).toContain("Plx BETWEEN 2.00000 AND 100.00000");
+
+    const gaiaSpec = buildOnlineQuerySpec({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "gaia_dr3_stars",
+      zMin: 100,
+      zMax: 5000,
+    });
+    expect(gaiaSpec.requiresDevProxy).toBe(false);
+    expect(gaiaSpec.sql).toContain('"I/355/gaiadr3"');
+    expect(gaiaSpec.sql).toContain("Plx BETWEEN 0.20000 AND 10.00000");
+    expect(gaiaSpec.sql).toContain('"BP-RP" AS color_index');
   });
 });

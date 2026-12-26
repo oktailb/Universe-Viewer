@@ -160,14 +160,33 @@ export function mountOnlineCatalogWindow(
   );
   const zMinInput = makeNumberField(grid, "ui.online.z_min", "online-zmin-input", DEFAULT_ONLINE_QUERY_PARAMS.zMin, "0.05", "0", "20");
   const zMaxInput = makeNumberField(grid, "ui.online.z_max", "online-zmax-input", DEFAULT_ONLINE_QUERY_PARAMS.zMax, "0.1", "0.05", "20");
+  const magMaxWrap = document.createElement("label");
+  magMaxWrap.className = "online-field";
+  magMaxWrap.hidden = true;
+  const magMaxCap = document.createElement("span");
+  bindText(magMaxCap, "ui.online.mag_max");
+  const magMaxInput = document.createElement("input");
+  magMaxInput.type = "number";
+  magMaxInput.step = "0.5";
+  magMaxInput.placeholder = "ex. 10.5";
+  magMaxInput.dataset.testid = "online-mag-max-input";
+  magMaxWrap.append(magMaxCap, magMaxInput);
+  grid.append(magMaxWrap);
   const zMinCap = zMinInput.previousElementSibling as HTMLElement | null;
   const zMaxCap = zMaxInput.previousElementSibling as HTMLElement | null;
+  const readMagMax = (): number => {
+    const raw = magMaxInput.value.trim();
+    if (!raw) return 99;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : 99;
+  };
   let lastWasStellar = false;
   const syncSourceUnits = (applyDefaults: boolean): void => {
     const srcId = sourceSelect.value as OnlineSourceId;
     const stellar = isStellarSource(srcId);
     if (zMinCap) zMinCap.textContent = t(stellar ? "ui.online.d_min_pc" : "ui.online.z_min");
     if (zMaxCap) zMaxCap.textContent = t(stellar ? "ui.online.d_max_pc" : "ui.online.z_max");
+    magMaxWrap.hidden = !stellar;
     if (stellar) {
       zMinInput.step = "1";
       zMinInput.min = "0.1";
@@ -178,8 +197,12 @@ export function mountOnlineCatalogWindow(
       if (applyDefaults && !lastWasStellar) {
         zMinInput.value = "1";
         zMaxInput.value = srcId === "hipparcos_stars" ? "1000" : "500";
-      } else if (applyDefaults && srcId === "hipparcos_stars" && Number(zMaxInput.value) > 2000) {
-        zMaxInput.value = "1000";
+        magMaxInput.value = srcId === "gaia_dr3_stars" ? "10.5" : "";
+      } else if (applyDefaults && srcId === "hipparcos_stars") {
+        if (Number(zMaxInput.value) > 2000) zMaxInput.value = "1000";
+        magMaxInput.value = "";
+      } else if (applyDefaults && srcId === "gaia_dr3_stars" && !magMaxInput.value.trim()) {
+        magMaxInput.value = "10.5";
       }
     } else {
       zMinInput.step = "0.05";
@@ -353,6 +376,7 @@ export function mountOnlineCatalogWindow(
     sliceMode: sliceModeSelect.value as SliceStrategy,
     hipsBaseUrl: hipsInput.value.trim(),
     mirror: mirrorSelect.value || "auto",
+    magMax: readMagMax(),
   });
 
   const applyTileStreamStatus = (tileStatus: TileSchedulerStatus | null): void => {
@@ -471,6 +495,7 @@ export function mountOnlineCatalogWindow(
           sliceMode: sliceModeSelect.value as SliceStrategy,
           hipsBaseUrl: hipsInput.value.trim(),
           mirror: mirrorSelect.value || "auto",
+          magMax: readMagMax(),
         };
 
     const existingCount = callbacks.getLoadedCount();

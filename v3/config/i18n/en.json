@@ -449,6 +449,7 @@
     "ui.online.z_max": "z max",
     "ui.online.d_min_pc": "Distance min (pc)",
     "ui.online.d_max_pc": "Distance max (pc)",
+    "ui.online.mag_max": "Max magnitude (empty = all)",
     "ui.online.limit": "Total max objects",
     "ui.online.settings.title": "Slice size, delays & strategy settings",
     "ui.online.slice_size": "Slice size (≤ 50,000)",

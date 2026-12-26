@@ -449,6 +449,7 @@
     "ui.online.z_max": "z max",
     "ui.online.d_min_pc": "Distanz min (pc)",
     "ui.online.d_max_pc": "Distanz max (pc)",
+    "ui.online.mag_max": "Max. Helligkeit (leer = alle)",
     "ui.online.limit": "Max. Objekte gesamt",
     "ui.online.settings.title": "Blockgröße, Pausen & Strategie",
     "ui.online.slice_size": "Blockgröße (≤ 50.000)",

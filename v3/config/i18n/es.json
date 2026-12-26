@@ -449,6 +449,7 @@
     "ui.online.z_max": "z máx",
     "ui.online.d_min_pc": "Distancia mín (pc)",
     "ui.online.d_max_pc": "Distancia máx (pc)",
+    "ui.online.mag_max": "Magnitud máx (vacío = todo)",
     "ui.online.limit": "Máx objetos total",
     "ui.online.settings.title": "Ajustes de bloques, pausas y estrategia",
     "ui.online.slice_size": "Tamaño por bloque (≤ 50 000)",

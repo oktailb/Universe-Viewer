@@ -1154,7 +1154,7 @@ describe("Frontend contracts", () => {
       expect(normalizeAsuTsv("# c\nA\tB\n\tdeg\n---\t---\n1\t2\n")).toBe("A\tB\n1\t2");
 
       const ariAll = buildStellarMirrorCandidates(
-        { ...DEFAULT_ONLINE_QUERY_PARAMS, source: "gaia_dr3_stars", zMin: 1, zMax: 500 },
+        { ...DEFAULT_ONLINE_QUERY_PARAMS, source: "gaia_dr3_stars", zMin: 1, zMax: 500, magMax: 10.5 },
         { kind: "z", lo: 1, hi: 500, inclusiveEnd: true },
         500,
         primary,
@@ -1162,6 +1162,9 @@ describe("Frontend contracts", () => {
       );
       const ariCand = ariAll.find((c) => c.label === "ari-heidelberg");
       expect(ariCand?.url).toContain("phot_bp_mean_mag");
+      expect(decodeURIComponent(ariCand?.url ?? "")).toContain("phot_g_mean_mag <= 10.50");
+      const cfaCand = ariAll.find((c) => c.label === "vizier-cfa");
+      expect(cfaCand?.url).toContain("Gmag=..10.50");
       const filtered = buildStellarMirrorCandidates(
         {
           ...DEFAULT_ONLINE_QUERY_PARAMS,

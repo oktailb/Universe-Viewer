@@ -449,6 +449,7 @@
     "ui.online.z_max": "z max",
     "ui.online.d_min_pc": "Distance min (pc)",
     "ui.online.d_max_pc": "Distance max (pc)",
+    "ui.online.mag_max": "Magnitude max (vide = tout)",
     "ui.online.limit": "Max objets total",
     "ui.online.settings.title": "Réglages tranches, pauses & stratégie",
     "ui.online.slice_size": "Taille par tranche (≤ 50 000)",

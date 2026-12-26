@@ -131,6 +131,8 @@ export interface OnlineQueryParams {
   sliceMode?: SliceStrategy;
   hipsBaseUrl?: string;
   mirror?: string;
+  /** Optional upper apparent magnitude cutoff (e.g. `10.5` for gap-free Gaia DR3 cones; `>= 30` = disabled). */
+  magMax?: number;
 }
 
 export const STELLAR_MIRROR_OPTIONS: readonly {
@@ -167,6 +169,7 @@ export const DEFAULT_ONLINE_QUERY_PARAMS: Required<OnlineQueryParams> = {
   sliceMode: "auto",
   hipsBaseUrl: "",
   mirror: "auto",
+  magMax: 99,
 };
 
 export interface OnlineQuerySpec {
@@ -382,6 +385,10 @@ export function buildStellarMirrorCandidates(
       parts.push(`-c=${raStr}${decSign}${decAbsStr}`, `-c.rd=${params.radiusDeg.toFixed(4)}`);
     }
     parts.push(`Plx=${plxLoStr}..${plxHiStr}`);
+    if (params.magMax < 30) {
+      const magCol = isGaia ? "Gmag" : "Vmag";
+      parts.push(`${magCol}=..${params.magMax.toFixed(2)}`);
+    }
     if (range.kind === "ra") {
       const raCol = isGaia ? "RA_ICRS" : "RAICRS";
       parts.push(`${raCol}=${formatRangeBound(range.lo, 5, 7)}..${formatRangeBound(range.hi, 5, 7)}`);
@@ -403,9 +410,10 @@ export function buildStellarMirrorCandidates(
           ? ` AND ra >= ${formatRangeBound(range.lo, 5, 7)} AND ra <= ${formatRangeBound(range.hi, 5, 7)}`
           : ` AND ra >= ${formatRangeBound(range.lo, 5, 7)} AND ra < ${formatRangeBound(range.hi, 5, 7)}`
         : "";
+    const magClause = params.magMax < 30 ? ` AND phot_g_mean_mag <= ${params.magMax.toFixed(2)}` : "";
     const sql =
       `SELECT TOP ${topLimit} source_id AS id, ra, dec, parallax AS plx, phot_g_mean_mag AS mag, ${colorExpr} AS color_index ` +
-      `FROM ${table} WHERE parallax IS NOT NULL AND ${plxClause}${coneClause}${raClause}`;
+      `FROM ${table} WHERE parallax IS NOT NULL AND ${plxClause}${magClause}${coneClause}${raClause}`;
     return `${endpoint}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(sql)}`;
   };
 
@@ -623,6 +631,7 @@ function normalizeParams(raw: OnlineQueryParams): Required<OnlineQueryParams> {
     sliceMode: raw.sliceMode ?? "auto",
     hipsBaseUrl: (raw.hipsBaseUrl ?? "").trim(),
     mirror: (raw.mirror ?? "auto").trim() || "auto",
+    magMax: typeof raw.magMax === "number" && Number.isFinite(raw.magMax) ? raw.magMax : 99,
   };
   if (
     !Number.isFinite(normalized.raDeg) ||
@@ -855,9 +864,13 @@ function buildRangeSliceSpec(
         ? `${spec.zExpr} >= ${zLoStr} AND ${spec.zExpr} < ${zHiStr}`
         : `${spec.zExpr} BETWEEN ${zLoStr} AND ${zHiStr}`;
     }
+    const magClause =
+      spec.isParallax && params.magMax < 30
+        ? ` AND ${params.source === "gaia_dr3_stars" ? "Gmag" : "Vmag"} <= ${params.magMax.toFixed(2)}`
+        : "";
     const sql =
       `SELECT TOP ${topLimit} ${spec.selectCols} FROM ${spec.table} ` +
-      `WHERE ${spec.zExpr} IS NOT NULL AND ${rangeClause}${spec.extraWhere}${coneClause}${extraSql}`;
+      `WHERE ${spec.zExpr} IS NOT NULL AND ${rangeClause}${magClause}${spec.extraWhere}${coneClause}${extraSql}`;
     return {
       url: `${spec.endpoint}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(sql)}`,
       sql,

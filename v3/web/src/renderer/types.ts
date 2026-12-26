@@ -106,6 +106,8 @@ export interface CosmographyRenderer {
   setPositionsB(positions: Float32Array): void;
   setScalarsA(scalars: Float32Array): void;
   setScalarsB(scalars: Float32Array): void;
+  setMagnitudesA?(mags: Float32Array): void;
+  setMagnitudesB?(mags: Float32Array): void;
   upsertGpuTile?(
     slot: "A" | "B",
     tileId: string,

@@ -352,6 +352,7 @@
     "ui.colors.point_size": "Point size",
     "ui.colors.opacity": "Opacity",
     "ui.colors.additive": "Additive blending (density)",
+    "ui.colors.size_by_mag": "Scale point size by magnitude (brighter = larger)",
     "ui.colors.legend.none_available": "No magnitudes in this catalog (neutral tint).",
     "ui.colors.legend.missing": "{missing} obj. without value in neutral gray",
     "ui.colors.legend.ab_diff_formula": "|d_B − d_A| / d_A (active comoving d_C or angular d_A)",

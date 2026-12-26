@@ -297,6 +297,18 @@ export function mountColorsWindow(
   additiveRow.append(additiveBox, additiveLbl);
   body.append(additiveRow);
 
+  // Magnitude-scaled point sizing checkbox
+  const sizeByMagRow = document.createElement("label");
+  sizeByMagRow.className = "checkbox-row";
+  const sizeByMagBox = document.createElement("input");
+  sizeByMagBox.type = "checkbox";
+  sizeByMagBox.checked = Boolean(appearance.sizeByMagnitude);
+  sizeByMagBox.dataset.testid = "size-by-mag-toggle";
+  const sizeByMagLbl = document.createElement("span");
+  bindText(sizeByMagLbl, "ui.colors.size_by_mag");
+  sizeByMagRow.append(sizeByMagBox, sizeByMagLbl);
+  body.append(sizeByMagRow);
+
   // Live gradient legend box
   const legendBox = document.createElement("div");
   legendBox.className = "color-legend-box";
@@ -336,6 +348,7 @@ export function mountColorsWindow(
     sizeInput.value = String(appearance.pointSizePx);
     opacityInput.value = String(appearance.opacity);
     additiveBox.checked = appearance.additive;
+    sizeByMagBox.checked = Boolean(appearance.sizeByMagnitude);
     syncControlReadouts();
   };
 
@@ -367,6 +380,10 @@ export function mountColorsWindow(
   });
   additiveBox.addEventListener("change", () => {
     appearance.additive = additiveBox.checked;
+    emitAppearance();
+  });
+  sizeByMagBox.addEventListener("change", () => {
+    appearance.sizeByMagnitude = sizeByMagBox.checked;
     emitAppearance();
   });
 

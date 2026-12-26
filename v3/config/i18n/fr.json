@@ -352,6 +352,7 @@
     "ui.colors.point_size": "Taille des points",
     "ui.colors.opacity": "Opacité",
     "ui.colors.additive": "Accumulation additive (densité)",
+    "ui.colors.size_by_mag": "Taille selon la magnitude (brillantes plus grosses)",
     "ui.colors.legend.none_available": "Aucune magnitude dans ce catalogue (teinte neutre).",
     "ui.colors.legend.missing": "{missing} obj. sans valeur en gris neutre",
     "ui.colors.legend.ab_diff_formula": "|d_B − d_A| / d_A (d_C comobile ou d_A angulaire actif)",

@@ -28,6 +28,7 @@ export interface RenderAppearance {
   pointSizePx: number;
   opacity: number;
   additive: boolean;
+  sizeByMagnitude?: boolean;
 }
 
 export const DEFAULT_RENDER_APPEARANCE: RenderAppearance = {
@@ -37,6 +38,7 @@ export const DEFAULT_RENDER_APPEARANCE: RenderAppearance = {
   pointSizePx: 2.6,
   opacity: 0.85,
   additive: false,
+  sizeByMagnitude: false,
 };
 
 const VALID_COLOR_BY: ReadonlySet<string> = new Set([
@@ -86,6 +88,10 @@ export function sanitizeRenderAppearance(raw: unknown): RenderAppearance {
       : DEFAULT_RENDER_APPEARANCE.opacity;
   const additive =
     typeof obj.additive === "boolean" ? obj.additive : DEFAULT_RENDER_APPEARANCE.additive;
+  const sizeByMagnitude =
+    typeof obj.sizeByMagnitude === "boolean"
+      ? obj.sizeByMagnitude
+      : DEFAULT_RENDER_APPEARANCE.sizeByMagnitude;
   return {
     colorBy,
     colormap,
@@ -93,7 +99,18 @@ export function sanitizeRenderAppearance(raw: unknown): RenderAppearance {
     pointSizePx: pt,
     opacity: op,
     additive,
+    sizeByMagnitude,
   };
+}
+
+/** Computes a point-size multiplier from apparent magnitude (brighter -> larger). */
+export function computeMagnitudeSizeMultiplier(mag: number, bounds: ScalarBounds): number {
+  if (!Number.isFinite(mag) || bounds.validCount === 0) {
+    return 1;
+  }
+  const span = Math.max(bounds.max - bounds.min, 0.5);
+  const b = Math.max(0, Math.min(1, (bounds.max - mag) / span));
+  return 0.45 + 1.85 * b * b;
 }
 
 export interface ScalarBounds {

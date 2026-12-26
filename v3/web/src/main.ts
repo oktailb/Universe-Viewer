@@ -419,6 +419,7 @@ export async function bootstrap(): Promise<void> {
   let dirtySixBasis = true;
   let dirtyScalarsA = false;
   let dirtyScalarsB = false;
+  let dirtyMags = false;
   let dirtyLookback = true;
   let dirtySelection = false;
   let lastAgeKey = "";
@@ -428,6 +429,7 @@ export async function bootstrap(): Promise<void> {
   let cached4dB: Float32Array = new Float32Array(0);
   let cachedScalarsA: Float32Array = new Float32Array(0);
   let cachedScalarsB: Float32Array = new Float32Array(0);
+  let cachedMagsA: Float32Array = new Float32Array(0);
   let cachedLookbackA: Float32Array = new Float32Array(0);
   let cachedPresentAgeA: number | null = null;
   let cachedBasisA: Float32Array = new Float32Array(10);
@@ -956,6 +958,10 @@ export async function bootstrap(): Promise<void> {
         dirtySixB = false;
         dirtyScalarsA = false;
         dirtyScalarsB = false;
+        dirtyMags = false;
+        cachedMagsA = new Float32Array(0);
+        renderer.setMagnitudesA?.(cachedMagsA);
+        renderer.setMagnitudesB?.(cachedMagsA);
       } else if (tiledMode) {
         domainStatusA = null;
         domainStatusB = null;
@@ -1091,6 +1097,12 @@ export async function bootstrap(): Promise<void> {
         }
         if (epochSlice.enabled || dirtyLookback) {
           await syncEpochSliceFilter();
+        }
+        if (appearance.sizeByMagnitude && (dirtyMags || cachedMagsA.length !== count)) {
+          cachedMagsA = await session.computeObjectScalarsF32("A", "magnitude");
+          renderer.setMagnitudesA?.(cachedMagsA);
+          renderer.setMagnitudesB?.(cachedMagsA);
+          dirtyMags = false;
         }
         if (appearance.colorBy !== "solid" && (dirtyScalarsA || (abEnabled && dirtyScalarsB))) {
           const metric = appearance.colorBy;
@@ -1329,6 +1341,7 @@ export async function bootstrap(): Promise<void> {
             ...appearance,
             colorBy: "color_index",
             colormap: "stellar_bv",
+            sizeByMagnitude: true,
           });
         }
       });
@@ -1337,6 +1350,7 @@ export async function bootstrap(): Promise<void> {
       dirtyScalarsA = true;
       dirtyScalarsB = true;
     }
+    dirtyMags = true;
     scheduleRefresh();
   };
 
@@ -2032,9 +2046,14 @@ export async function bootstrap(): Promise<void> {
         },
         onAppearanceChange: (nextAppearance: RenderAppearance) => {
           const prevColorBy = appearance.colorBy;
+          const prevSizeByMag = Boolean(appearance.sizeByMagnitude);
           appearance = nextAppearance;
           renderer.setAppearance(nextAppearance);
           sixViews.setAppearance(nextAppearance);
+          if (nextAppearance.sizeByMagnitude && (!prevSizeByMag || cachedMagsA.length === 0)) {
+            dirtyMags = true;
+            scheduleRefresh();
+          }
           if (nextAppearance.colorBy === "solid") {
             colorsController?.updateLegend(null, nextAppearance);
             return;

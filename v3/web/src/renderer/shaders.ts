@@ -7,14 +7,24 @@ precision highp float;
 
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in float a_scalar;
+layout(location = 2) in float a_mag;
 
 uniform mat4 u_mvp;
 uniform float u_pointSize;
+uniform int u_sizeByMag;
+uniform float u_magMin;
+uniform float u_magMax;
 out float v_scalar;
 
 void main() {
   gl_Position = u_mvp * vec4(a_pos, 1.0);
-  gl_PointSize = u_pointSize;
+  if (u_sizeByMag == 1 && !isnan(a_mag) && !isinf(a_mag)) {
+    float span = max(u_magMax - u_magMin, 0.5);
+    float b = clamp((u_magMax - a_mag) / span, 0.0, 1.0);
+    gl_PointSize = max(1.0, u_pointSize * (0.45 + 1.85 * b * b));
+  } else {
+    gl_PointSize = u_pointSize;
+  }
   v_scalar = a_scalar;
 }
 `;

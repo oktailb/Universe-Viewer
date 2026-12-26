@@ -49,6 +49,7 @@ import {
   MISSING_SCALAR_RGB,
   buildColormapGradientCss,
   buildColormapLutRgba,
+  computeMagnitudeSizeMultiplier,
   computeScalarBounds,
   normalizeScalarToT,
   sampleLutRgbBytes,
@@ -219,6 +220,7 @@ describe("Frontend contracts", () => {
       pointSizePx: 6.0,
       opacity: 0.05,
       additive: true,
+      sizeByMagnitude: false,
     });
 
     const hash = encodeSceneHash({
@@ -1397,5 +1399,35 @@ describe("Frontend contracts", () => {
     expect(estimateSpectralInfo(-0.2)?.spectralClass).toBe("B");
     expect(estimateSpectralInfo(1.6)?.spectralClass).toBe("M");
     expect(estimateSpectralInfo(Number.NaN)).toBeNull();
+  });
+
+  it("scales point sizes by apparent magnitude (brighter stars larger than faint ones)", () => {
+    const renderer = new WebGl2CosmographyRenderer();
+    renderer.setPositionsA(new Float32Array([-300, 0, 0, 300, 0, 0]));
+    renderer.setMagnitudesA(new Float32Array([0.0, 12.0]));
+    const bounds = computeScalarBounds(new Float32Array([0.0, 12.0]), "linear", "magnitude");
+    expect(computeMagnitudeSizeMultiplier(0.0, bounds)).toBeGreaterThan(
+      computeMagnitudeSizeMultiplier(12.0, bounds),
+    );
+    renderer.setAppearance({
+      colorBy: "solid",
+      colormap: "spectrum",
+      scale: "linear",
+      pointSizePx: 3.0,
+      opacity: 0.9,
+      additive: false,
+      sizeByMagnitude: true,
+    });
+    const svg = renderer.captureSvgDocument({
+      title: "Mag",
+      modelSummary: "A",
+      paramsSummary: "H0=70",
+      frameSummary: "0",
+      objectCountSummary: "2",
+    });
+    expect(svg).not.toBeNull();
+    const radii = Array.from(svg!.matchAll(/<circle[^>]*r="([0-9.]+)"/g), (m) => Number(m[1]));
+    expect(radii.length).toBe(2);
+    expect(radii[0]).toBeGreaterThan(radii[1] * 2);
   });
 });

@@ -352,6 +352,7 @@
     "ui.colors.point_size": "Punktgröße",
     "ui.colors.opacity": "Deckkraft",
     "ui.colors.additive": "Additive Mischung (Dichte)",
+    "ui.colors.size_by_mag": "Punktgröße nach Helligkeit (heller = größer)",
     "ui.colors.legend.none_available": "Keine Magnituden in diesem Katalog (neutraler Ton).",
     "ui.colors.legend.missing": "{missing} Obj. ohne Wert in Neutralgrau",
     "ui.colors.legend.ab_diff_formula": "|d_B − d_A| / d_A (aktives komovendes d_C oder d_A)",

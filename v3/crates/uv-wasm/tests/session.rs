@@ -1553,6 +1553,24 @@ fn session_manages_tiled_registry_clipping_lru_and_slot_reprojection() {
     assert_eq!(scalars0.len(), 3);
     assert!(meta0.bounding_sphere[3] > 0.0);
 
+    let tile_obj = session
+        .tile_object_info_key("A", &key0.canonical_id(), 0)
+        .expect("tile object info failed");
+    assert_eq!(tile_obj.index, 0);
+    assert!(tile_obj.comoving_distance_mpc.is_some());
+    assert_eq!(
+        session
+            .tile_object_info_key("A", "missing_tile", 0)
+            .unwrap_err(),
+        "error.tile.invalid_key"
+    );
+    assert_eq!(
+        session
+            .tile_object_info_key("A", &key0.canonical_id(), 99)
+            .unwrap_err(),
+        "error.wasm.invalid_object_index"
+    );
+
     // Hypercube selection must work on active resident tiles even after diagnostic catalog replacement or clear.
     let tiled_sel = session
         .select_hypercube_key(

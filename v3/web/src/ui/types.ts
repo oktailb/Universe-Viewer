@@ -167,6 +167,7 @@ export interface UiCallbacks {
   onOmegaPlaneParamsChange?: (params: OmegaPlaneParams) => void;
   onEarthMarkerToggle?: (visible: boolean) => void;
   onLocalizeZoomToggle?: (enabled: boolean) => void;
+  onHoverInfoToggle?: (enabled: boolean) => void;
   onCenterOrigin?: () => void;
   onCenterEarth?: () => void;
   onPlaceCameraOrigin?: () => void;

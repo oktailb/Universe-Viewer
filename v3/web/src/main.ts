@@ -169,6 +169,78 @@ export async function bootstrap(): Promise<void> {
     "[data-testid='domain-warning-banner']",
   );
   const cameraHudEl = document.querySelector<HTMLElement>("[data-testid='camera-hud']");
+  const hoverTooltipEl = document.querySelector<HTMLElement>(
+    "[data-testid='object-hover-tooltip']",
+  );
+  let hoverInfoEnabled = false;
+  let hoverSeq = 0;
+  const hideHoverTooltip = (): void => {
+    hoverSeq += 1;
+    if (hoverTooltipEl) {
+      hoverTooltipEl.hidden = true;
+    }
+  };
+  const showHoverTooltip = (
+    info: CatalogObjectInfoDto,
+    clientX: number,
+    clientY: number,
+  ): void => {
+    if (!hoverTooltipEl || !hoverInfoEnabled || activeViewMode === "six") {
+      return;
+    }
+    const title = document.createElement("div");
+    title.className = "object-hover-title";
+    title.textContent = info.id?.trim() || t("ui.hover.object", { index: info.index });
+
+    const frag = document.createDocumentFragment();
+    frag.append(title);
+    const appendRow = (label: string, value: string): void => {
+      const row = document.createElement("div");
+      row.className = "object-hover-row";
+      const k = document.createElement("span");
+      k.textContent = label;
+      const v = document.createElement("span");
+      v.textContent = value;
+      row.append(k, v);
+      frag.append(row);
+    };
+    appendRow(
+      t("ui.hover.ra_dec"),
+      `${info.ra_deg.toFixed(3)}°, ${info.dec_deg.toFixed(3)}°`,
+    );
+    appendRow(t("ui.hover.redshift"), info.redshift.toFixed(4));
+    const dist =
+      radialMode === "angular_diameter"
+        ? info.angular_diameter_distance_mpc
+        : info.comoving_distance_mpc;
+    if (typeof dist === "number" && Number.isFinite(dist)) {
+      appendRow(
+        t(radialMode === "angular_diameter" ? "ui.hover.distance_da" : "ui.hover.distance_dc"),
+        `${dist.toFixed(1)} Mpc`,
+      );
+    }
+    if (typeof info.lookback_time_gyr === "number" && Number.isFinite(info.lookback_time_gyr)) {
+      appendRow(t("ui.hover.lookback"), `${info.lookback_time_gyr.toFixed(2)} Gyr`);
+    }
+    if (typeof info.magnitude === "number" && Number.isFinite(info.magnitude)) {
+      appendRow(t("ui.hover.mag"), info.magnitude.toFixed(2));
+    }
+
+    hoverTooltipEl.replaceChildren(frag);
+    hoverTooltipEl.hidden = false;
+    const rect = hoverTooltipEl.getBoundingClientRect();
+    const pad = 14;
+    const left = Math.max(
+      8,
+      Math.min(window.innerWidth - rect.width - 8, clientX + pad),
+    );
+    const top = Math.max(
+      8,
+      Math.min(window.innerHeight - rect.height - 8, clientY + pad),
+    );
+    hoverTooltipEl.style.left = `${left}px`;
+    hoverTooltipEl.style.top = `${top}px`;
+  };
   const appTitleEl = document.getElementById("app-title");
   const onlineWindowEl = document.querySelector<HTMLElement>(
     "[data-testid='online-catalog-window']",
@@ -1529,6 +1601,9 @@ export async function bootstrap(): Promise<void> {
       ui?.setProjection3dVisible(!isSix);
       renderer.setViewMode(mode);
       updateCameraHud();
+      if (isSix) {
+        hideHoverTooltip();
+      }
       if (isSix && appearance.colorBy !== "solid" && cachedScalarsA.length !== activeObjectCount()) {
         dirtyScalarsA = true;
         dirtyScalarsB = abEnabled;
@@ -1634,6 +1709,13 @@ export async function bootstrap(): Promise<void> {
     },
     onLocalizeZoomToggle: (enabled: boolean) => {
       sixViews.setLocalizeZoom(enabled);
+    },
+    onHoverInfoToggle: (enabled: boolean) => {
+      hoverInfoEnabled = enabled;
+      renderer.setHoverPickEnabled(enabled);
+      if (!enabled) {
+        hideHoverTooltip();
+      }
     },
     onCenterOrigin: () => {
       if (activeViewMode === "six") {
@@ -1789,6 +1871,25 @@ export async function bootstrap(): Promise<void> {
   });
 
   renderer.setOnObjectPick((index) => handleRulerPick(index));
+  renderer.setOnObjectHover((hit, clientX, clientY) => {
+    if (!hit || !hoverInfoEnabled || !session || activeViewMode === "six") {
+      hideHoverTooltip();
+      return;
+    }
+    const seq = ++hoverSeq;
+    const req =
+      hit.kind === "tile"
+        ? session.getTileObjectInfo("A", hit.tileId, hit.index)
+        : session.getObjectInfo(hit.index);
+    void req
+      .then((info) => {
+        if (seq !== hoverSeq) return;
+        showHoverTooltip(info, clientX, clientY);
+      })
+      .catch(() => {
+        if (seq === hoverSeq) hideHoverTooltip();
+      });
+  });
 
   if (sixViewsRoot) {
     sixViews.mount(

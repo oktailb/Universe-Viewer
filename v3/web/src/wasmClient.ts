@@ -167,6 +167,11 @@ export interface WasmSessionHandle {
   ): { xyz: [number, number, number]; proj_xyzt: [number, number, number, number] };
   compute_omega_plane_curves(omMax: number, samples: number): OmegaPlaneCurvesDto;
   get_object_info(index: number): CatalogObjectInfoDto;
+  get_tile_object_info?(
+    slot: string,
+    canonicalId: string,
+    objIndex: number,
+  ): CatalogObjectInfoDto;
   measure_geodesic(
     indexA: number,
     indexB: number,
@@ -882,6 +887,14 @@ export class WasmSessionClient {
 
   getObjectInfo(index: number): Promise<CatalogObjectInfoDto> {
     return this.rpc("get_object_info", [index]);
+  }
+
+  getTileObjectInfo(
+    slot: ModelSlot,
+    canonicalId: string,
+    objIndex: number,
+  ): Promise<CatalogObjectInfoDto> {
+    return this.rpc("get_tile_object_info", [slot, canonicalId, objIndex]);
   }
 
   measureGeodesic(

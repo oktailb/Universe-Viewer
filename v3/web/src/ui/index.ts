@@ -551,6 +551,19 @@ export class DomUniverseUiController implements UniverseUiController {
     this.bindText(localizeText, "ui.view.localize_zoom");
     localizeRow.append(localizeCheckbox, localizeText);
 
+    const hoverRow = document.createElement("label");
+    hoverRow.className = "checkbox-row";
+    const hoverCheckbox = document.createElement("input");
+    hoverCheckbox.type = "checkbox";
+    hoverCheckbox.checked = false;
+    hoverCheckbox.dataset.testid = "hover-info-toggle";
+    hoverCheckbox.addEventListener("change", () => {
+      this.callbacks.onHoverInfoToggle?.(hoverCheckbox.checked);
+    });
+    const hoverText = document.createElement("span");
+    this.bindText(hoverText, "ui.view.hover_info");
+    hoverRow.append(hoverCheckbox, hoverText);
+
     const centerLabel = document.createElement("label");
     this.bindText(centerLabel, "ui.view.center_label");
     const centerRow = document.createElement("div");
@@ -610,6 +623,7 @@ export class DomUniverseUiController implements UniverseUiController {
       radialSelect,
       earthRow,
       localizeRow,
+      hoverRow,
       centerLabel,
       centerRow,
       placeLabel,

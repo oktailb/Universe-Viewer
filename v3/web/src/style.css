@@ -527,6 +527,42 @@ input[type="file"]::file-selector-button:hover {
   backdrop-filter: blur(4px);
 }
 
+.object-hover-tooltip {
+  position: fixed;
+  z-index: 120;
+  pointer-events: none;
+  min-width: 170px;
+  max-width: 260px;
+  padding: 0.45rem 0.62rem;
+  border-radius: 7px;
+  background: rgba(12, 17, 28, 0.92);
+  border: 1px solid rgba(94, 194, 247, 0.48);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  color: var(--text);
+  font-size: 0.72rem;
+  line-height: 1.38;
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(5px);
+}
+
+.object-hover-title {
+  font-weight: 600;
+  color: var(--accent);
+  margin-bottom: 0.2rem;
+  word-break: break-all;
+}
+
+.object-hover-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.65rem;
+  color: var(--muted);
+}
+
+.object-hover-row span:last-child {
+  color: var(--text);
+}
+
 .report-domain-warning {
   font-size: 0.82rem;
   color: #9f1239;

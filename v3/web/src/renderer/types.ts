@@ -71,6 +71,10 @@ export function hexToRgbaCss(hex: string, alpha: number): string {
 export type ViewMode = "morph" | "split" | "six";
 export type Projection3DMode = "orthogonal" | "stereographic" | "gnomonic";
 
+export type HoverHit =
+  | { kind: "catalog"; index: number }
+  | { kind: "tile"; tileId: string; index: number };
+
 export type FrameDragCallback = (
   dRaDeg: number,
   dDecDeg: number,
@@ -135,6 +139,10 @@ export interface CosmographyRenderer {
   setRulerMode(enabled: boolean): void;
   setRulerIndices(indexA: number | null, indexB: number | null): void;
   setOnObjectPick?(cb: ((index: number) => void) | null): void;
+  setHoverPickEnabled?(enabled: boolean): void;
+  setOnObjectHover?(
+    cb: ((hit: HoverHit | null, clientX: number, clientY: number) => void) | null,
+  ): void;
   setEarthMarkerVisible?(visible: boolean): void;
   setEarthPositions?(a: readonly [number, number, number], b: readonly [number, number, number]): void;
   focusTarget?(target: readonly [number, number, number] | null): void;

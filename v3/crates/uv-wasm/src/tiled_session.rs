@@ -6,13 +6,14 @@ use uv_core::catalog::{Catalog, parse_catalog};
 use uv_core::geometry::project_4d_to_3d;
 use uv_core::tiles::{CameraFrustumRequest, CameraTilePlan, CatalogTileKey, plan_camera_tiles};
 
+use crate::session_geometry::build_object_info;
 use crate::tile_registry::{TileGpuDescriptor, TileRegistryStats, ensure_tile_slot_cache};
 use crate::{
-    ERR_INVALID_SCALAR_METRIC, ERR_INVALID_SLOT, PERCENT_FACTOR, RADIAL_ANGULAR,
-    SCALAR_METRIC_AB_DIFF, SCALAR_METRIC_ABS_MAGNITUDE, SCALAR_METRIC_DISTANCE,
-    SCALAR_METRIC_MAGNITUDE, SCALAR_METRIC_REDSHIFT, SLOT_A, SLOT_B, STRIDE_XYZ, STRIDE_XYZT,
-    TileGpuPayloadMeta, UniverseSession, parse_format_key, parse_projection_3d,
-    project_embedded_six_views,
+    CatalogObjectInfo, ERR_INVALID_OBJECT_INDEX, ERR_INVALID_SCALAR_METRIC, ERR_INVALID_SLOT,
+    PERCENT_FACTOR, RADIAL_ANGULAR, SCALAR_METRIC_AB_DIFF, SCALAR_METRIC_ABS_MAGNITUDE,
+    SCALAR_METRIC_DISTANCE, SCALAR_METRIC_MAGNITUDE, SCALAR_METRIC_REDSHIFT, SLOT_A, SLOT_B,
+    STRIDE_XYZ, STRIDE_XYZT, TileGpuPayloadMeta, UniverseSession, parse_format_key,
+    parse_projection_3d, project_embedded_six_views,
 };
 
 impl UniverseSession {
@@ -103,6 +104,26 @@ impl UniverseSession {
     pub fn clear_tile_registry_key(&mut self) -> TileRegistryStats {
         self.tile_registry.clear();
         self.tile_registry_stats_key()
+    }
+
+    /// Returns object metadata and slot observables for an object inside a resident tile.
+    pub fn tile_object_info_key(
+        &self,
+        slot: &str,
+        canonical_id: &str,
+        obj_index: usize,
+    ) -> Result<CatalogObjectInfo, &'static str> {
+        let model = self.slot_model(slot)?;
+        let tile = self
+            .tile_registry
+            .tiles
+            .get(canonical_id)
+            .ok_or("error.tile.invalid_key")?;
+        let obj = tile
+            .objects
+            .get(obj_index)
+            .ok_or(ERR_INVALID_OBJECT_INDEX)?;
+        build_object_info(model, obj, obj_index)
     }
 
     /// Returns lightweight per-tile revision descriptors for GPU VBO delta synchronization.

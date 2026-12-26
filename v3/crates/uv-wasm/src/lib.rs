@@ -1791,6 +1791,19 @@ impl UniverseSession {
         serde_wasm_bindgen::to_value(&info).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 
+    /// Returns metadata and slot observables for an object inside a resident HEALPix tile.
+    pub fn get_tile_object_info(
+        &self,
+        slot: &str,
+        canonical_id: &str,
+        obj_index: usize,
+    ) -> Result<JsValue, JsValue> {
+        let info = self
+            .tile_object_info_key(slot, canonical_id, obj_index)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&info).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
     /// Measures exact comoving geodesic distance (Mpc) and angular separation between two objects.
     pub fn measure_geodesic(
         &self,

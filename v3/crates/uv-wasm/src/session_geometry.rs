@@ -15,6 +15,48 @@ use crate::{
     parse_projection_3d, project_embedded_six_views,
 };
 
+/// Builds [`CatalogObjectInfo`] for `obj` under `model` (shared between standard and tiled modes).
+pub(crate) fn build_object_info(
+    model: &dyn uv_core::model::CosmologyModel,
+    obj: &uv_core::catalog::CatalogObject,
+    index: usize,
+) -> Result<CatalogObjectInfo, &'static str> {
+    let obs = match model.observables_at(obj.redshift) {
+        Ok(obs) => Some(obs),
+        Err(ModelError::InvalidDomain) => None,
+        Err(err) => return Err(err.i18n_key()),
+    };
+    let d_c = obs.as_ref().and_then(|o| o.comoving_distance_mpc);
+    let d_a = obs.as_ref().and_then(|o| o.angular_diameter_distance_mpc);
+    let t_l = obs.as_ref().and_then(|o| o.lookback_time_gyr);
+    let t_0 = if t_l.is_some() {
+        match compute_present_age_gyr(model) {
+            Ok(age) => age,
+            Err(ModelError::InvalidDomain) => None,
+            Err(err) => return Err(err.i18n_key()),
+        }
+    } else {
+        None
+    };
+    let cosmic_age_gyr = t_0.and_then(|age0| t_l.map(|tl| (age0 - tl).max(0.0)));
+    let kpc_per_arcsec = d_a
+        .filter(|&da| da.is_finite() && da > 0.0)
+        .map(|da| (da * KPC_PER_MPC) / ARCSEC_PER_RAD);
+    Ok(CatalogObjectInfo {
+        index,
+        id: obj.id.clone(),
+        ra_deg: obj.ra_rad.to_degrees().rem_euclid(360.0),
+        dec_deg: obj.dec_rad.to_degrees(),
+        redshift: obj.redshift,
+        magnitude: obj.magnitude,
+        comoving_distance_mpc: d_c,
+        angular_diameter_distance_mpc: d_a,
+        lookback_time_gyr: t_l,
+        cosmic_age_gyr,
+        kpc_per_arcsec,
+    })
+}
+
 impl UniverseSession {
     fn with_isotropic_embedded<R>(
         &self,
@@ -446,40 +488,7 @@ impl UniverseSession {
         let catalog = self.catalog.as_ref().ok_or(ERR_NO_CATALOG)?;
         let obj = catalog.objects.get(index).ok_or(ERR_INVALID_OBJECT_INDEX)?;
         let model_a = self.slot_model(SLOT_A)?;
-        let obs = match model_a.observables_at(obj.redshift) {
-            Ok(obs) => Some(obs),
-            Err(ModelError::InvalidDomain) => None,
-            Err(err) => return Err(err.i18n_key()),
-        };
-        let d_c = obs.as_ref().and_then(|o| o.comoving_distance_mpc);
-        let d_a = obs.as_ref().and_then(|o| o.angular_diameter_distance_mpc);
-        let t_l = obs.as_ref().and_then(|o| o.lookback_time_gyr);
-        let t_0 = if t_l.is_some() {
-            match compute_present_age_gyr(model_a) {
-                Ok(age) => age,
-                Err(ModelError::InvalidDomain) => None,
-                Err(err) => return Err(err.i18n_key()),
-            }
-        } else {
-            None
-        };
-        let cosmic_age_gyr = t_0.and_then(|age0| t_l.map(|tl| (age0 - tl).max(0.0)));
-        let kpc_per_arcsec = d_a
-            .filter(|&da| da.is_finite() && da > 0.0)
-            .map(|da| (da * KPC_PER_MPC) / ARCSEC_PER_RAD);
-        Ok(CatalogObjectInfo {
-            index,
-            id: obj.id.clone(),
-            ra_deg: obj.ra_rad.to_degrees().rem_euclid(360.0),
-            dec_deg: obj.dec_rad.to_degrees(),
-            redshift: obj.redshift,
-            magnitude: obj.magnitude,
-            comoving_distance_mpc: d_c,
-            angular_diameter_distance_mpc: d_a,
-            lookback_time_gyr: t_l,
-            cosmic_age_gyr,
-            kpc_per_arcsec,
-        })
+        build_object_info(model_a, obj, index)
     }
 
     /// Measures the exact comoving geodesic distance (Mpc) and angular separation (deg)

@@ -37,6 +37,7 @@ import {
   type DisplayPalette,
   type FrameDragCallback,
   type GpuRenderStats,
+  type HoverHit,
   type Projection3DMode,
   type ViewMode,
 } from "./types.js";
@@ -76,6 +77,7 @@ export {
   type DisplayPalette,
   type FrameDragCallback,
   type GpuRenderStats,
+  type HoverHit,
   type Projection3DMode,
   type ViewMode,
 } from "./types.js";
@@ -383,6 +385,11 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private rulerMode = false;
   private rulerIndices: [number | null, number | null] = [null, null];
   private onObjectPick: ((index: number) => void) | null = null;
+  private hoverPickEnabled = false;
+  private onObjectHover:
+    | ((hit: HoverHit | null, clientX: number, clientY: number) => void)
+    | null = null;
+  private lastHoverTimeMs = 0;
   private earthVisible = false;
   private earthPosA: [number, number, number] = [0, 0, 0];
   private earthPosB: [number, number, number] = [0, 0, 0];
@@ -419,6 +426,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   private readonly onPointerDown = (e: PointerEvent): void => {
     this.dragging = true;
+    this.onObjectHover?.(null, 0, 0);
     this.panDragging = e.button === 2 || e.button === 1 || e.ctrlKey || e.metaKey;
     this.movedSinceDown = false;
     this.downClientX = e.clientX;
@@ -431,8 +439,20 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.canvas?.setPointerCapture(e.pointerId);
   };
 
+  private readonly onPointerLeave = (): void => {
+    this.onObjectHover?.(null, 0, 0);
+  };
+
   private readonly onPointerMove = (e: PointerEvent): void => {
     if (!this.dragging) {
+      if (this.hoverPickEnabled && this.onObjectHover) {
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        if (now - this.lastHoverTimeMs >= 80) {
+          this.lastHoverTimeMs = now;
+          const hit = this.pickHoverTargetAtClientPos(e.clientX, e.clientY);
+          this.onObjectHover(hit, e.clientX, e.clientY);
+        }
+      }
       return;
     }
     if (
@@ -684,6 +704,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.canvas = canvas;
     canvas.addEventListener("pointerdown", this.onPointerDown);
     canvas.addEventListener("pointermove", this.onPointerMove);
+    canvas.addEventListener("pointerleave", this.onPointerLeave);
     canvas.addEventListener("pointerup", this.onPointerUp);
     canvas.addEventListener("pointercancel", this.onPointerUp);
     canvas.addEventListener("wheel", this.onWheel, { passive: false });
@@ -1488,6 +1509,91 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   setOnObjectPick(cb: ((index: number) => void) | null): void {
     this.onObjectPick = cb;
+  }
+
+  setHoverPickEnabled(enabled: boolean): void {
+    this.hoverPickEnabled = enabled;
+    if (!enabled) {
+      this.onObjectHover?.(null, 0, 0);
+    }
+  }
+
+  setOnObjectHover(
+    cb: ((hit: HoverHit | null, clientX: number, clientY: number) => void) | null,
+  ): void {
+    this.onObjectHover = cb;
+  }
+
+  private pickHoverTargetAtClientPos(clientX: number, clientY: number): HoverHit | null {
+    const canvas = this.canvas;
+    if (!canvas) {
+      return null;
+    }
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return null;
+    }
+    const localX = clientX - rect.left;
+    const localY = clientY - rect.top;
+    const isSplit = this.viewMode === "split";
+    const rightHalf = isSplit && localX >= rect.width / 2;
+    const vpWidth = isSplit ? rect.width / 2 : rect.width;
+    const vpOriginX = rightHalf ? rect.width / 2 : 0;
+    const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
+    const useB = isSplit ? rightHalf : alphaB > alphaA;
+
+    const stdBuf = useB ? this.posB : this.posA;
+    if (stdBuf.length >= POSITION_STRIDE) {
+      const idx = this.pickObjectAtClientPos(clientX, clientY);
+      return idx !== null ? { kind: "catalog", index: idx } : null;
+    }
+
+    const tileMap = useB && this.gpuTilesB.size > 0 ? this.gpuTilesB : this.gpuTilesA;
+    if (tileMap.size === 0) {
+      return null;
+    }
+    const aspect = vpWidth / Math.max(1, rect.height);
+    const mvp = this.computeActiveMvp(aspect);
+    const planes = extractFrustumPlanes(mvp);
+    const camBasis = computeCameraBasis(this.yaw, this.pitch, this.roll, this.distance);
+    const camX = this.observerEyeMode ? this.observerEyePos[0] : camBasis.ex + this.targetX;
+    const camY = this.observerEyeMode ? this.observerEyePos[1] : camBasis.ey + this.targetY;
+    const camZ = this.observerEyeMode ? this.observerEyePos[2] : camBasis.ez + this.targetZ;
+
+    let totalTilePoints = 0;
+    for (const t of tileMap.values()) totalTilePoints += t.pointCount;
+
+    let bestHit: HoverHit | null = null;
+    let bestDistSq = 12 * 12;
+    for (const tile of tileMap.values()) {
+      const count = Math.min(tile.pointCount, Math.floor(tile.positions.length / POSITION_STRIDE));
+      if (count <= 0) continue;
+      const [cx, cy, cz, rad] = tile.boundingSphere;
+      if (!sphereIntersectsFrustum(planes, cx, cy, cz, rad)) continue;
+      const distCam = Math.hypot(cx - camX, cy - camY, cz - camZ);
+      const stride = computeTileLodStride(count, distCam, this.distance, totalTilePoints);
+      const pos = tile.positions;
+      for (let i = 0; i < count; i += stride) {
+        const base = i * POSITION_STRIDE;
+        const x = pos[base];
+        const y = pos[base + 1];
+        const z = pos[base + 2];
+        const w = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+        if (w <= 0) continue;
+        const ndcX = (mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12]) / w;
+        const ndcY = (mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13]) / w;
+        const ndcZ = (mvp[2] * x + mvp[6] * y + mvp[10] * z + mvp[14]) / w;
+        if (ndcZ < -1 || ndcZ > 1 || ndcX < -1 || ndcX > 1 || ndcY < -1 || ndcY > 1) continue;
+        const sx = vpOriginX + ((ndcX + 1) * 0.5) * vpWidth;
+        const sy = ((1 - ndcY) * 0.5) * rect.height;
+        const d2 = (sx - localX) ** 2 + (sy - localY) ** 2;
+        if (d2 <= bestDistSq) {
+          bestDistSq = d2;
+          bestHit = { kind: "tile", tileId: tile.tileId, index: i };
+        }
+      }
+    }
+    return bestHit;
   }
 
   setEarthMarkerVisible(visible: boolean): void {
@@ -2670,6 +2776,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     if (this.canvas) {
       this.canvas.removeEventListener("pointerdown", this.onPointerDown);
       this.canvas.removeEventListener("pointermove", this.onPointerMove);
+      this.canvas.removeEventListener("pointerleave", this.onPointerLeave);
       this.canvas.removeEventListener("pointerup", this.onPointerUp);
       this.canvas.removeEventListener("pointercancel", this.onPointerUp);
       this.canvas.removeEventListener("wheel", this.onWheel);

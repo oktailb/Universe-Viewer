@@ -254,13 +254,61 @@ const SDSS_ENDPOINT = "https://skyserver.sdss.org/dr17/SkyServerWS/SearchTools/S
 const VIZIER_TAP_ENDPOINT = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
 const VIZIER_TAP_HTTP_ENDPOINT = "http://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
 const VIZIER_PROXY_ENDPOINT = "/api/tap-proxy/vizier";
+const VIZIER_CFA_PROXY_ENDPOINT = "/api/tap-proxy/vizier-cfa";
+const VIZIER_NAOJ_PROXY_ENDPOINT = "/api/tap-proxy/vizier-naoj";
 const GAIA_PROXY_ENDPOINT = "/api/tap-proxy/gaia";
+const GAIA_ARI_PROXY_ENDPOINT = "/api/tap-proxy/gaia-ari";
 const DATALAB_PROXY_ENDPOINT = "/api/tap-proxy/datalab";
 const SIMBAD_PROXY_ENDPOINT = "/api/tap-proxy/simbad";
 const SPEED_OF_LIGHT_KM_S = "299792.458";
+const MIRROR_PROBE_TIMEOUT_MS = 8_000;
 
-// Sticky session flag switched when HTTPS TAPVizieR is unreachable so follow-up slices skip waiting.
+export interface MirrorCandidate {
+  label: string;
+  url: string;
+  format: "csv" | "asu_tsv";
+}
+
+// Sticky session flags so follow-up slices go straight to the first mirror that answered.
 let vizierUseFallback = false;
+const activeStellarMirror = new Map<OnlineSourceId, string>();
+
+/** Strips `#` comments, the VizieR units row, and `---` separators from an `asu-tsv` response. */
+export function normalizeAsuTsv(raw: string): string {
+  const lines = raw.split(/\r?\n/);
+  const out: string[] = [];
+  let seenHeader = false;
+  let skippedUnits = false;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+    if (!seenHeader) {
+      out.push(trimmed);
+      seenHeader = true;
+      continue;
+    }
+    if (/^[-\s\t]+$/.test(trimmed)) {
+      skippedUnits = true;
+      continue;
+    }
+    // VizieR emits one units row immediately after the column header (e.g. "\tdeg\tdeg\tmas").
+    if (!skippedUnits) {
+      skippedUnits = true;
+      continue;
+    }
+    out.push(trimmed);
+  }
+  return out.length >= 2 ? out.join("\n") : out.join("\n");
+}
+
+function isViteDevEnv(): boolean {
+  return (
+    typeof import.meta !== "undefined" &&
+    Boolean((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV)
+  );
+}
 
 /** Computes a safe fallback URL when HTTPS TAPVizieR fails (dev proxy or `http:` origins only). */
 export function resolveVizierFallbackUrl(
@@ -271,10 +319,7 @@ export function resolveVizierFallbackUrl(
     return null;
   }
   const suffix = primaryUrl.slice(VIZIER_TAP_ENDPOINT.length);
-  const isDev =
-    options?.isDev ??
-    (typeof import.meta !== "undefined" &&
-      Boolean((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV));
+  const isDev = options?.isDev ?? isViteDevEnv();
   if (isDev) {
     return `${VIZIER_PROXY_ENDPOINT}${suffix}`;
   }
@@ -286,9 +331,100 @@ export function resolveVizierFallbackUrl(
   return null;
 }
 
-/** Resets the sticky TAPVizieR fallback state (useful in tests). */
+/** Builds ordered mirror candidates for stellar catalogs (ESA/ARI + CfA Harvard + NAOJ + CDS). */
+export function buildStellarMirrorCandidates(
+  params: Required<OnlineQueryParams>,
+  range: SliceRange,
+  topLimit: number,
+  primaryUrl: string,
+  isDev = isViteDevEnv(),
+): MirrorCandidate[] {
+  if (!isStellarSource(params.source)) {
+    return [{ label: "primary", url: primaryUrl, format: "csv" }];
+  }
+  const normRa = ((params.raDeg % 360) + 360) % 360;
+  const raStr = normRa.toFixed(5);
+  const decSign = params.decDeg >= 0 ? "%2B" : "-";
+  const decAbsStr = Math.abs(params.decDeg).toFixed(5);
+  const zLo = range.kind === "z" ? range.lo : params.zMin;
+  const zHi = range.kind === "z" ? range.hi : params.zMax;
+  const dLo = Math.max(0.01, zLo);
+  const dHi = Math.max(dLo + 0.01, zHi);
+  const plxLoStr = formatRangeBound(1000 / dHi, 5, 8);
+  const plxHiStr = formatRangeBound(1000 / dLo, 5, 8);
+  const useHalfOpen = range.kind === "z" && !range.inclusiveEnd;
+
+  const buildAsuUrl = (proxyBase: string): string => {
+    const isGaia = params.source === "gaia_dr3_stars";
+    const sourceTable = isGaia ? "I/355/gaiadr3" : "I/239/hip_main";
+    const cols = isGaia
+      ? ["-out=Source", "-out=RA_ICRS", "-out=DE_ICRS", "-out=Plx", "-out=Gmag", "-out=BP-RP"]
+      : ["-out=HIP", "-out=RAICRS", "-out=DEICRS", "-out=Plx", "-out=Vmag", "-out=B-V"];
+    const parts = [`-source=${sourceTable}`, ...cols, `-out.max=${topLimit}`];
+    if (params.radiusDeg < FULL_SKY_RADIUS_DEG) {
+      parts.push(`-c=${raStr}${decSign}${decAbsStr}`, `-c.rd=${params.radiusDeg.toFixed(4)}`);
+    }
+    parts.push(`Plx=${plxLoStr}..${plxHiStr}`);
+    if (range.kind === "ra") {
+      const raCol = isGaia ? "RA_ICRS" : "RAICRS";
+      parts.push(`${raCol}=${formatRangeBound(range.lo, 5, 7)}..${formatRangeBound(range.hi, 5, 7)}`);
+    }
+    return `${proxyBase}?${parts.join("&")}`;
+  };
+
+  const buildGaiaTapUrl = (endpoint: string, table: string): string => {
+    const coneClause =
+      params.radiusDeg < FULL_SKY_RADIUS_DEG
+        ? ` AND CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', ${raStr}, ${params.decDeg.toFixed(5)}, ${params.radiusDeg.toFixed(4)})) = 1`
+        : "";
+    const plxClause = useHalfOpen
+      ? `parallax >= ${plxLoStr} AND parallax < ${plxHiStr}`
+      : `parallax BETWEEN ${plxLoStr} AND ${plxHiStr}`;
+    const raClause =
+      range.kind === "ra"
+        ? range.inclusiveEnd
+          ? ` AND ra >= ${formatRangeBound(range.lo, 5, 7)} AND ra <= ${formatRangeBound(range.hi, 5, 7)}`
+          : ` AND ra >= ${formatRangeBound(range.lo, 5, 7)} AND ra < ${formatRangeBound(range.hi, 5, 7)}`
+        : "";
+    const sql =
+      `SELECT TOP ${topLimit} source_id AS id, ra, dec, parallax AS plx, phot_g_mean_mag AS mag, bp_rp AS color_index ` +
+      `FROM ${table} WHERE parallax IS NOT NULL AND ${plxClause}${coneClause}${raClause}`;
+    return `${endpoint}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(sql)}`;
+  };
+
+  const candidates: MirrorCandidate[] = [];
+  if (isDev) {
+    if (params.source === "gaia_dr3_stars") {
+      candidates.push(
+        {
+          label: "esa-gaia",
+          url: buildGaiaTapUrl(GAIA_PROXY_ENDPOINT, "gaiadr3.gaia_source"),
+          format: "csv",
+        },
+        {
+          label: "ari-heidelberg",
+          url: buildGaiaTapUrl(GAIA_ARI_PROXY_ENDPOINT, "gaiadr3.gaia_source_lite"),
+          format: "csv",
+        },
+      );
+    }
+    candidates.push(
+      { label: "vizier-cfa", url: buildAsuUrl(VIZIER_CFA_PROXY_ENDPOINT), format: "asu_tsv" },
+      { label: "vizier-naoj", url: buildAsuUrl(VIZIER_NAOJ_PROXY_ENDPOINT), format: "asu_tsv" },
+    );
+    const cdsHttp = resolveVizierFallbackUrl(primaryUrl, { isDev: true });
+    if (cdsHttp) {
+      candidates.push({ label: "vizier-cds-http", url: cdsHttp, format: "csv" });
+    }
+  }
+  candidates.push({ label: "vizier-cds-https", url: primaryUrl, format: "csv" });
+  return candidates;
+}
+
+/** Resets sticky mirror fallback states (useful in tests). */
 export function resetVizierFallbackState(): void {
   vizierUseFallback = false;
+  activeStellarMirror.clear();
 }
 
 type VizierSourceId =
@@ -1061,10 +1197,9 @@ async function fetchSliceCsv(
   spec: OnlineQuerySpec,
   timeoutMs: number,
   userSignal?: AbortSignal,
+  candidates?: MirrorCandidate[],
+  sourceId?: OnlineSourceId,
 ): Promise<string> {
-  const fallbackUrl = resolveVizierFallbackUrl(spec.url);
-  const activeUrl = vizierUseFallback && fallbackUrl ? fallbackUrl : spec.url;
-
   const attemptFetch = async (url: string, reqTimeoutMs = timeoutMs): Promise<Response> => {
     const { signal, isTimedOut, cleanup } = createSliceSignal(reqTimeoutMs, userSignal);
     try {
@@ -1087,6 +1222,67 @@ async function fetchSliceCsv(
     }
   };
 
+  const validateAndDecode = async (
+    res: Response,
+    cand: MirrorCandidate,
+  ): Promise<string> => {
+    if (!res.ok) {
+      if (spec.requiresDevProxy && (res.status === 404 || res.status === 405)) {
+        throw new OnlineCatalogError("error.online.proxy_unavailable");
+      }
+      throw new OnlineCatalogError("error.online.http", { status: res.status });
+    }
+    const rawBody = await res.text();
+    const trimmed = rawBody.trimStart();
+    if (trimmed.startsWith("<!") || trimmed.startsWith("<html") || trimmed.startsWith("<VOTABLE")) {
+      console.warn("[onlineCatalogs] Unexpected non-CSV response", {
+        mirror: cand.label,
+        url: cand.url,
+        status: res.status,
+        snippet: trimmed.slice(0, 400),
+      });
+      throw new OnlineCatalogError(
+        spec.requiresDevProxy && !trimmed.startsWith("<VOTABLE")
+          ? "error.online.proxy_unavailable"
+          : "error.online.http",
+        { status: res.status },
+      );
+    }
+    return cand.format === "asu_tsv" ? normalizeAsuTsv(rawBody) : rawBody;
+  };
+
+  if (candidates && candidates.length > 0 && sourceId) {
+    const stickyLabel = activeStellarMirror.get(sourceId);
+    const ordered = stickyLabel
+      ? [
+          ...candidates.filter((c) => c.label === stickyLabel),
+          ...candidates.filter((c) => c.label !== stickyLabel),
+        ]
+      : candidates;
+    let lastErr: unknown = null;
+    for (let i = 0; i < ordered.length; i += 1) {
+      const cand = ordered[i];
+      const hasMore = i < ordered.length - 1;
+      const candTimeout = hasMore ? Math.min(timeoutMs, MIRROR_PROBE_TIMEOUT_MS) : timeoutMs;
+      try {
+        const res = await attemptFetch(cand.url, candTimeout);
+        const decoded = await validateAndDecode(res, cand);
+        activeStellarMirror.set(sourceId, cand.label);
+        return decoded;
+      } catch (err) {
+        if (userSignal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          throw err;
+        }
+        console.warn(`[onlineCatalogs] Mirror ${cand.label} failed, trying next`, err);
+        lastErr = err;
+      }
+    }
+    throw lastErr ?? new OnlineCatalogError("error.online.network");
+  }
+
+  const fallbackUrl = resolveVizierFallbackUrl(spec.url);
+  const activeUrl = vizierUseFallback && fallbackUrl ? fallbackUrl : spec.url;
+
   let res: Response;
   try {
     const initialTimeoutMs =
@@ -1105,30 +1301,7 @@ async function fetchSliceCsv(
       throw err;
     }
   }
-
-  if (!res.ok) {
-    if (spec.requiresDevProxy && (res.status === 404 || res.status === 405)) {
-      throw new OnlineCatalogError("error.online.proxy_unavailable");
-    }
-    throw new OnlineCatalogError("error.online.http", { status: res.status });
-  }
-
-  const body = await res.text();
-  const trimmed = body.trimStart();
-  if (trimmed.startsWith("<!") || trimmed.startsWith("<html") || trimmed.startsWith("<VOTABLE")) {
-    console.warn("[onlineCatalogs] Unexpected non-CSV response", {
-      url: spec.url,
-      status: res.status,
-      snippet: trimmed.slice(0, 400),
-    });
-    throw new OnlineCatalogError(
-      spec.requiresDevProxy && !trimmed.startsWith("<VOTABLE")
-        ? "error.online.proxy_unavailable"
-        : "error.online.http",
-      { status: res.status },
-    );
-  }
-  return body;
+  return validateAndDecode(res, { label: "primary", url: activeUrl, format: "csv" });
 }
 
 async function fetchSliceCsvWithRetry(
@@ -1136,10 +1309,12 @@ async function fetchSliceCsvWithRetry(
   timeoutMs: number,
   delayMs: number,
   userSignal?: AbortSignal,
+  candidates?: MirrorCandidate[],
+  sourceId?: OnlineSourceId,
 ): Promise<string> {
   for (let attempt = 0; attempt <= MAX_SLICE_RETRIES; attempt += 1) {
     try {
-      return await fetchSliceCsv(spec, timeoutMs, userSignal);
+      return await fetchSliceCsv(spec, timeoutMs, userSignal, candidates, sourceId);
     } catch (err) {
       if (userSignal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
         throw err;
@@ -1265,7 +1440,17 @@ export async function fetchOnlineCatalogChunked(
 
     let saturatedSplit = false;
     try {
-      const csv = await fetchSliceCsvWithRetry(spec, timeoutMs, params.delayMs, signal);
+      const stellarMirrors = isStellarSource(params.source)
+        ? buildStellarMirrorCandidates(params, range, sliceLimit, spec.url)
+        : undefined;
+      const csv = await fetchSliceCsvWithRetry(
+        spec,
+        timeoutMs,
+        params.delayMs,
+        signal,
+        stellarMirrors,
+        isStellarSource(params.source) ? params.source : undefined,
+      );
       const rowCount = countCsvDataRows(csv);
       // If the query hit the full sliceSize cap and the range can still be split, discard this
       // truncated sample and bisect the interval so no objects in dense shells are skipped.

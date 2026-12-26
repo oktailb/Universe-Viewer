@@ -23,6 +23,11 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api\/tap-proxy\/gaia/, "/tap-server/tap/sync"),
       },
+      "/api/tap-proxy/gaia-ari": {
+        target: "https://gaia.ari.uni-heidelberg.de",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/tap-proxy\/gaia-ari/, "/tap/sync"),
+      },
       "/api/tap-proxy/datalab": {
         target: "https://datalab.noirlab.edu",
         changeOrigin: true,
@@ -37,6 +42,16 @@ export default defineConfig({
         target: "http://tapvizier.cds.unistra.fr",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api\/tap-proxy\/vizier/, "/TAPVizieR/tap/sync"),
+      },
+      "/api/tap-proxy/vizier-cfa": {
+        target: "https://vizier.cfa.harvard.edu",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/tap-proxy\/vizier-cfa/, "/viz-bin/asu-tsv"),
+      },
+      "/api/tap-proxy/vizier-naoj": {
+        target: "https://vizier.nao.ac.jp",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/tap-proxy\/vizier-naoj/, "/viz-bin/asu-tsv"),
       },
     },
   },

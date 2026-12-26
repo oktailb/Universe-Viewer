@@ -18,6 +18,7 @@ import {
   extractSyncStateFromText,
   fetchHttpByteRange,
   fetchOnlineCatalogChunked,
+  normalizeAsuTsv,
   resetVizierFallbackState,
   resolveVizierFallbackUrl,
   serializeSyncHeader,
@@ -1113,10 +1114,16 @@ describe("Frontend contracts", () => {
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
       seenUrls.push(url);
-      if (url.startsWith("https://tapvizier.cds.unistra.fr/")) {
+      if (url.startsWith("/api/tap-proxy/vizier-cfa")) {
         throw new TypeError("Failed to fetch");
       }
-      return new Response("id,ra,dec,plx,mag,color_index\n1,10,10,20,5,0.2\n", { status: 200 });
+      if (url.startsWith("/api/tap-proxy/vizier-naoj")) {
+        return new Response(
+          "# comment\nHIP\tRAICRS\tDEICRS\tPlx\tVmag\tB-V\n\tdeg\tdeg\tmas\tmag\tmag\n---\t---\t---\t---\t---\t---\n1\t10\t10\t20\t5\t0.2\n",
+          { status: 200 },
+        );
+      }
+      throw new TypeError("Failed to fetch");
     }) as unknown as typeof fetch;
 
     try {
@@ -1132,15 +1139,18 @@ describe("Frontend contracts", () => {
           delayMs: 0,
         },
         {
-          onSliceCsv: () => {
+          onSliceCsv: (csv) => {
+            expect(csv).not.toContain("deg\tdeg");
+            expect(csv).not.toContain("---");
             total += 1;
             return total;
           },
         },
       );
       expect(res.loadedObjects).toBe(1);
-      expect(seenUrls[0]).toContain("https://tapvizier.cds.unistra.fr/");
-      expect(seenUrls[1]).toContain("/api/tap-proxy/vizier");
+      expect(seenUrls[0]).toContain("/api/tap-proxy/vizier-cfa");
+      expect(seenUrls[1]).toContain("/api/tap-proxy/vizier-naoj");
+      expect(normalizeAsuTsv("# c\nA\tB\n\tdeg\n---\t---\n1\t2\n")).toBe("A\tB\n1\t2");
     } finally {
       globalThis.fetch = origFetch;
       resetVizierFallbackState();

@@ -7,7 +7,7 @@ export const MIN_OBSERVER_FOV_RAD = (10 * Math.PI) / 180;
 export const MAX_OBSERVER_FOV_RAD = (110 * Math.PI) / 180;
 export const NEAR_CLIP_MPC = 10;
 export const OBSERVER_NEAR_CLIP_MPC = 0.5;
-export const FAR_CLIP_MPC = 200000;
+export const FAR_CLIP_MPC = 500000;
 
 /** Computes dynamic near/far clip planes scaled to the camera distance. */
 export function computeClipPlanes(distance: number): { near: number; far: number } {

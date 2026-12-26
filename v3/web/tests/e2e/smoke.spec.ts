@@ -1287,6 +1287,9 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("online-source-select").selectOption("gaia_dr3_stars");
     await expect(mirrorSelect).toContainText("ARI Heidelberg");
     await expect(page.getByTestId("online-static-gaia-note")).toBeHidden();
+    await page.getByTestId("online-zmax-input").fill("100000");
+    await page.getByTestId("online-source-select").selectOption("hipparcos_stars");
+    await expect(page.getByTestId("online-zmax-input")).toHaveValue("100000");
     await onlineWin.locator(".floating-close").click();
 
     // 2. Import d'un mini-catalogue Gaia DR3 par parallaxe -> auto-bascule mode galactique pc/kpc.

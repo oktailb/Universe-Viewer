@@ -182,7 +182,7 @@ export class DiagnosticsWindow {
     rMaxInput.type = "number";
     rMaxInput.className = "param-number";
     rMaxInput.min = "0";
-    rMaxInput.max = "50000";
+    rMaxInput.max = "500000";
     rMaxInput.step = "100";
     rMaxInput.value = String(DEFAULT_CORR_RMAX_MPC);
     rMaxInput.dataset.testid = "diagnostics-rmax";

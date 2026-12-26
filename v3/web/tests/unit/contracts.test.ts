@@ -983,16 +983,16 @@ describe("Frontend contracts", () => {
 
   it("supports extended 100x closer and 5x farther zoom with dynamic clip planes", () => {
     expect(MIN_CAMERA_DISTANCE_MPC).toBe(5);
-    expect(MAX_CAMERA_DISTANCE_MPC).toBe(300000);
+    expect(MAX_CAMERA_DISTANCE_MPC).toBe(1000000);
     expect(DEFAULT_CAMERA_DISTANCE_MPC).toBe(12000);
 
     const closeClip = computeClipPlanes(MIN_CAMERA_DISTANCE_MPC);
     expect(closeClip.near).toBeCloseTo(0.1, 6);
-    expect(closeClip.far).toBeGreaterThanOrEqual(200000);
+    expect(closeClip.far).toBeGreaterThanOrEqual(500000);
 
     const midClip = computeClipPlanes(DEFAULT_CAMERA_DISTANCE_MPC);
     expect(midClip.near).toBe(10);
-    expect(midClip.far).toBe(200000);
+    expect(midClip.far).toBe(500000);
 
     const farClip = computeClipPlanes(MAX_CAMERA_DISTANCE_MPC);
     expect(farClip.near).toBe(10);
@@ -1003,6 +1003,14 @@ describe("Frontend contracts", () => {
     expect(Array.from(mvpClose).every(Number.isFinite)).toBe(true);
     expect(Array.from(mvpFar).every(Number.isFinite)).toBe(true);
     expect(t("ui.camera.hud_zoom", { zoom: "2400", distance: "5.0" })).toContain("2400");
+
+    const mwSpec = buildOnlineQuerySpec({
+      ...DEFAULT_ONLINE_QUERY_PARAMS,
+      source: "gaia_dr3_stars",
+      zMin: 1,
+      zMax: 100000,
+    });
+    expect(mwSpec.sql).toContain("0.01000");
   });
 
   it("projects outward-looking points forward in first-person observer mode", () => {

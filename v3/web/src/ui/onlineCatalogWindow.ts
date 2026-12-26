@@ -188,10 +188,10 @@ export function mountOnlineCatalogWindow(
     if (zMaxCap) zMaxCap.textContent = t(stellar ? "ui.online.d_max_pc" : "ui.online.z_max");
     magMaxWrap.hidden = !stellar;
     if (stellar) {
-      zMinInput.step = "1";
+      zMinInput.step = "any";
       zMinInput.min = "0.1";
       zMinInput.removeAttribute("max");
-      zMaxInput.step = "10";
+      zMaxInput.step = "any";
       zMaxInput.min = "1";
       zMaxInput.removeAttribute("max");
       if (applyDefaults && !lastWasStellar) {
@@ -199,7 +199,6 @@ export function mountOnlineCatalogWindow(
         zMaxInput.value = srcId === "hipparcos_stars" ? "1000" : "500";
         magMaxInput.value = srcId === "gaia_dr3_stars" ? "10.5" : "";
       } else if (applyDefaults && srcId === "hipparcos_stars") {
-        if (Number(zMaxInput.value) > 2000) zMaxInput.value = "1000";
         magMaxInput.value = "";
       } else if (applyDefaults && srcId === "gaia_dr3_stars" && !magMaxInput.value.trim()) {
         magMaxInput.value = "10.5";
@@ -426,6 +425,7 @@ export function mountOnlineCatalogWindow(
     }
     sourceSelect.value = state.params.source;
     syncStaticGaiaHint();
+    syncSourceUnits(false);
     raInput.value = String(state.params.raDeg);
     decInput.value = String(state.params.decDeg);
     radiusInput.value = String(state.params.radiusDeg);

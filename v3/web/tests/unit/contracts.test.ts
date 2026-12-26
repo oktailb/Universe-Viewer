@@ -10,6 +10,12 @@ import {
 import { formatErrorMessage, inferCatalogFormat } from "../../src/main.js";
 import { estimateSpectralInfo, resolveCommonObjectName } from "../../src/starNames.js";
 import {
+  buildSimbadQueryUrl,
+  lookupSimbadObject,
+  parseSimbadCsvResponse,
+  resetSimbadCache,
+} from "../../src/simbadLookup.js";
+import {
   buildOnlineQueryPlan,
   buildOnlineQuerySpec,
   buildStellarMirrorCandidates,
@@ -1429,5 +1435,66 @@ describe("Frontend contracts", () => {
     const radii = Array.from(svg!.matchAll(/<circle[^>]*r="([0-9.]+)"/g), (m) => Number(m[1]));
     expect(radii.length).toBe(2);
     expect(radii[0]).toBeGreaterThan(radii[1] * 2);
+  });
+
+  it("builds safe SIMBAD TAP queries, parses NAME aliases, caches hits, and cools down on errors", async () => {
+    resetSimbadCache();
+    const hip = buildSimbadQueryUrl({ id: "64486" }, true);
+    expect(hip?.key).toBe("id:HIP 64486");
+    expect(hip?.url).toContain("/api/tap-proxy/simbad?");
+    expect(decodeURIComponent(hip!.url)).toContain("id = 'HIP 64486'");
+
+    const gaia = buildSimbadQueryUrl({ id: "4057042608561795840" }, false);
+    expect(gaia?.key).toBe("id:Gaia DR3 4057042608561795840");
+    expect(gaia?.url).toContain("https://simbad.cds.unistra.fr/simbad/sim-tap/sync?");
+
+    const bad = buildSimbadQueryUrl({ id: "foo' OR 1=1 --" }, true);
+    expect(bad).toBeNull();
+
+    const cone = buildSimbadQueryUrl({ id: "unknown_x", raDeg: 180.5, decDeg: -12.25 }, true);
+    expect(cone?.key).toBe("pos:180.500,-12.250");
+    expect(decodeURIComponent(cone!.url)).toContain("CIRCLE('ICRS', 180.50000, -12.25000");
+
+    const parsed = parseSimbadCsvResponse(
+      [
+        "main_id,sp_type,otype,alias",
+        '"* alf Cep","A8Vn","*","HIP 105199"',
+        '"* alf Cep","A8Vn","*","NAME Alderamin"',
+        '"OTHER OBJ","M1","*","NAME Ignored"',
+      ].join("\n"),
+    );
+    expect(parsed).toEqual({
+      commonName: "Alderamin",
+      mainId: "* alf Cep",
+      spectralType: "A8Vn",
+      objectType: "*",
+      source: "simbad",
+    });
+
+    let calls = 0;
+    const mockFetch = (async () => {
+      calls += 1;
+      return new Response(
+        'main_id,sp_type,otype,alias\n"* alf Sco","M1.5Iab","*","NAME Antares"\n',
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    const first = await lookupSimbadObject({ id: "80763" }, { fetchFn: mockFetch, isDev: true });
+    const second = await lookupSimbadObject({ id: "HIP 80763" }, { fetchFn: mockFetch, isDev: true });
+    expect(first?.commonName).toBe("Antares");
+    expect(second?.commonName).toBe("Antares");
+    expect(calls).toBe(1);
+
+    resetSimbadCache();
+    let errCalls = 0;
+    const failFetch = (async () => {
+      errCalls += 1;
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    expect(await lookupSimbadObject({ id: "11767" }, { fetchFn: failFetch, isDev: true })).toBeNull();
+    // Circuit breaker must skip immediate retries while offline.
+    expect(await lookupSimbadObject({ id: "32349" }, { fetchFn: failFetch, isDev: true })).toBeNull();
+    expect(errCalls).toBe(1);
+    resetSimbadCache();
   });
 });

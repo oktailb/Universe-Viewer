@@ -225,6 +225,8 @@ def _read_and_free_bytes(lib: ctypes.CDLL, buf: _UvByteBufferC) -> bytes:
 
 def version() -> str:
     """Returns the native library version string."""
+    if _pyo3_ext is not None:
+        return str(_pyo3_ext.crate_version())
     lib = _load_ffi()
     return lib.uv_ffi_version().decode("utf-8")
 
@@ -400,6 +402,8 @@ def _bytes_ptr(data: bytes) -> Tuple[ctypes.Array[ctypes.c_uint8], ctypes.POINTE
 
 def parse_catalog_summary(data: bytes, fmt: str = "auto") -> dict:
     """Parses any supported catalog payload and returns `{name, count, z_min, z_max, has_magnitude}`."""
+    if _pyo3_ext is not None:
+        return dict(json.loads(_pyo3_ext.parse_catalog_summary_json(data, fmt)))
     lib = _load_ffi()
     _arr, ptr = _bytes_ptr(data)
     raw = _read_and_free_bytes(

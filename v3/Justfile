@@ -13,6 +13,11 @@ check:
 test:
     cargo test --workspace
 
+# Compiler uv-ffi et exécuter les tests Python (unittest)
+python:
+    cargo build -p uv-ffi
+    python3 -m unittest discover -s python/tests -v
+
 # Exécuter les tests TDD marqués #[ignore]
 test-tdd:
     cargo test --workspace -- --ignored

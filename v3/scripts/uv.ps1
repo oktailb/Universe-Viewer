@@ -5,6 +5,7 @@
     .\scripts\uv.ps1 check
     .\scripts\uv.ps1 test
     .\scripts\uv.ps1 test -Ignored
+    .\scripts\uv.ps1 python
     .\scripts\uv.ps1 mutants
     .\scripts\uv.ps1 dev
     .\scripts\uv.ps1 e2e
@@ -13,7 +14,7 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("help", "check", "test", "mutants", "wasm", "dev", "e2e", "astropy", "release")]
+    [ValidateSet("help", "check", "test", "python", "mutants", "wasm", "dev", "e2e", "astropy", "release")]
     [string]$Task = "help",
     [switch]$Ignored,
     [switch]$Release,
@@ -80,6 +81,7 @@ switch ($Task) {
 Universe Viewer V3 — Commandes disponibles (depuis v3/) :
   .\scripts\uv.ps1 check            Formatage, Clippy (-D warnings), tests Rust et check wasm32
   .\scripts\uv.ps1 test [-Ignored]  Tests Rust (-Ignored pour exécuter les tests TDD en attente)
+  .\scripts\uv.ps1 python           Compile uv-ffi et exécute les tests Python (unittest)
   .\scripts\uv.ps1 mutants          Lance cargo-mutants sur uv-core (.cargo/mutants.toml)
   .\scripts\uv.ps1 wasm [-Release]  Compile uv-wasm vers web/src/wasm
   .\scripts\uv.ps1 dev              Compile WASM (si wasm-pack dispo) et lance le serveur Vite
@@ -111,6 +113,16 @@ Universe Viewer V3 — Commandes disponibles (depuis v3/) :
             } else {
                 Invoke-Checked { cargo test --workspace }
             }
+        } finally { Pop-Location }
+    }
+
+    "python" {
+        Push-Location $V3Root
+        try {
+            Write-Host ">> cargo build -p uv-ffi" -ForegroundColor Cyan
+            Invoke-Checked { cargo build -p uv-ffi }
+            Write-Host ">> python -m unittest discover -s python/tests -v" -ForegroundColor Cyan
+            Invoke-Checked { python -m unittest discover -s python/tests -v }
         } finally { Pop-Location }
     }
 

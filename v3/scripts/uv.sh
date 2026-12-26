@@ -5,6 +5,7 @@
 # Usage (from anywhere):
 #   ./scripts/uv.sh check
 #   ./scripts/uv.sh test [--ignored]
+#   ./scripts/uv.sh python
 #   ./scripts/uv.sh mutants
 #   ./scripts/uv.sh wasm [--release]
 #   ./scripts/uv.sh dev
@@ -80,6 +81,7 @@ case "${TASK}" in
 Universe Viewer V3 — Available commands (from v3/):
   ./scripts/uv.sh check            Format check, Clippy (-D warnings), and Rust tests
   ./scripts/uv.sh test [--ignored] Run Rust tests (--ignored for full v3/data checks)
+  ./scripts/uv.sh python           Build uv-ffi and run Python bindings unit tests
   ./scripts/uv.sh mutants          Run cargo-mutants on uv-core using .cargo/mutants.toml
   ./scripts/uv.sh wasm [--release] Build uv-wasm into web/src/wasm
   ./scripts/uv.sh dev              Build WASM (if wasm-pack is installed) and start Vite dev server
@@ -108,6 +110,14 @@ EOF
     else
       cargo test --workspace
     fi
+    ;;
+
+  python)
+    cd "${V3_ROOT}"
+    echo ">> cargo build -p uv-ffi"
+    cargo build -p uv-ffi
+    echo ">> python3 -m unittest discover -s python/tests -v"
+    python3 -m unittest discover -s python/tests -v
     ;;
 
   mutants)

@@ -12,3 +12,4 @@ dependencies = []
 [tool.maturin]
 module-name = "universe_viewer._uv_core"
 python-source = "../../python"
+include = [{ path = "universe_viewer/__init__.py", format = ["sdist", "wheel"] }]

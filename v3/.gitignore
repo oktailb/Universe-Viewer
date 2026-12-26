@@ -1,5 +1,6 @@
 # Rust
 /target
+/crates/uv-py/target
 Cargo.lock
 
 # Release archive

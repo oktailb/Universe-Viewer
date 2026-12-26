@@ -8,7 +8,7 @@ use uv_core::columnar::{
     export_objects_arrow_ipc, export_objects_uvcol, is_columnar_magic, parse_columnar_bytes,
 };
 use uv_core::config::CustomModelConfig;
-use uv_core::model::{ModelError, ModelRegistry};
+use uv_core::model::{CosmologyModel, ModelError, ModelRegistry};
 use uv_core::models::custom::CustomEquationModel;
 use uv_core::tiles::{MAX_SUPPORTED_HEALPIX_ORDER, ang2pix_ring, pix2ang_ring, query_disc_ring};
 
@@ -133,7 +133,7 @@ fn healpix_ang2pix_ring(order: u8, ra_rad: f64, dec_rad: f64) -> PyResult<u64> {
     if order > MAX_SUPPORTED_HEALPIX_ORDER {
         return Err(PyValueError::new_err("error.tile.invalid_order"));
     }
-    ang2pix_ring(1u64 << order, ra_rad, dec_rad).map_err(|k| PyValueError::new_err(k))
+    ang2pix_ring(1u64 << order, ra_rad, dec_rad).map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
@@ -141,7 +141,7 @@ fn healpix_pix2ang_ring(order: u8, pix: u64) -> PyResult<(f64, f64)> {
     if order > MAX_SUPPORTED_HEALPIX_ORDER {
         return Err(PyValueError::new_err("error.tile.invalid_order"));
     }
-    pix2ang_ring(1u64 << order, pix).map_err(|k| PyValueError::new_err(k))
+    pix2ang_ring(1u64 << order, pix).map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
@@ -149,8 +149,7 @@ fn healpix_query_disc(order: u8, ra_rad: f64, dec_rad: f64, radius_rad: f64) -> 
     if order > MAX_SUPPORTED_HEALPIX_ORDER {
         return Err(PyValueError::new_err("error.tile.invalid_order"));
     }
-    query_disc_ring(1u64 << order, ra_rad, dec_rad, radius_rad)
-        .map_err(|k| PyValueError::new_err(k))
+    query_disc_ring(1u64 << order, ra_rad, dec_rad, radius_rad).map_err(PyValueError::new_err)
 }
 
 #[pyfunction]

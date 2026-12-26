@@ -353,6 +353,18 @@ const RETRYABLE_HTTP_STATUS = new Set([429, 502, 503, 504]);
 // Upper inclusive bound of Gaia DR3 HEALPix-encoded 64-bit `source_id` space (12 base faces * 2^59).
 const GAIA_MAX_SOURCE_ID = 6_917_529_027_641_081_856n;
 
+function isSafeHttpUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 function normalizeParams(raw: OnlineQueryParams): Required<OnlineQueryParams> {
   const normalized: Required<OnlineQueryParams> = {
     source: raw.source,
@@ -387,7 +399,8 @@ function normalizeParams(raw: OnlineQueryParams): Required<OnlineQueryParams> {
     normalized.limit < 1 ||
     normalized.sliceSize < MIN_SLICE_SIZE ||
     normalized.delayMs < 0 ||
-    normalized.timeoutSec < MIN_TIMEOUT_SEC
+    normalized.timeoutSec < MIN_TIMEOUT_SEC ||
+    (normalized.hipsBaseUrl !== "" && !isSafeHttpUrl(normalized.hipsBaseUrl))
   ) {
     throw new OnlineCatalogError("error.online.invalid_params");
   }
@@ -411,6 +424,9 @@ function resolveStrategy(params: Required<OnlineQueryParams>): Exclude<SliceStra
 }
 
 function formatRangeBound(val: number, minDecimals = 5, maxDecimals = 8): string {
+  if (!Number.isFinite(val)) {
+    throw new OnlineCatalogError("error.online.invalid_params");
+  }
   const raw = val.toFixed(maxDecimals);
   const dot = raw.indexOf(".");
   if (dot < 0) return raw;
@@ -638,10 +654,25 @@ export function buildTileQuerySpec(
   topLimit?: number,
 ): OnlineQuerySpec {
   const params = normalizeParams(raw);
+  if (
+    !Number.isFinite(cone.ra_deg) ||
+    !Number.isFinite(cone.dec_deg) ||
+    !Number.isFinite(cone.cone_radius_deg) ||
+    !Number.isFinite(cone.z_lo) ||
+    !Number.isFinite(cone.z_hi) ||
+    (topLimit !== undefined && !Number.isFinite(topLimit))
+  ) {
+    throw new OnlineCatalogError("error.online.invalid_params");
+  }
   const clampedLimit = Math.max(
     MIN_SLICE_SIZE,
-    Math.min(params.sliceSize, topLimit ?? params.sliceSize),
+    Math.min(params.sliceSize, Math.floor(topLimit ?? params.sliceSize)),
   );
+  const zLo = Math.max(params.zMin, cone.z_lo);
+  const zHi = Math.min(params.zMax, cone.z_hi);
+  if (zHi <= zLo) {
+    throw new OnlineCatalogError("error.online.invalid_params");
+  }
   return buildRangeSliceSpec(
     {
       ...params,
@@ -651,8 +682,8 @@ export function buildTileQuerySpec(
     },
     {
       kind: "z",
-      lo: Math.max(params.zMin, cone.z_lo),
-      hi: Math.min(params.zMax, cone.z_hi),
+      lo: zLo,
+      hi: zHi,
       inclusiveEnd: false,
     },
     0,
@@ -672,6 +703,9 @@ export async function fetchHttpByteRange(
   timeoutMs = DEFAULT_SLICE_TIMEOUT_SEC * MS_PER_SEC,
   userSignal?: AbortSignal,
 ): Promise<Uint8Array> {
+  if (!isSafeHttpUrl(url)) {
+    throw new OnlineCatalogError("error.online.invalid_params");
+  }
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -718,7 +752,7 @@ export async function fetchPreTiledBinaryTile(
   userSignal?: AbortSignal,
 ): Promise<Uint8Array | null> {
   const base = hipsBaseUrl.trim().replace(/\/+$/, "");
-  if (!base) {
+  if (!base || !isSafeHttpUrl(base)) {
     return null;
   }
   const dir = Math.floor(tileKey.pix_id / 10000) * 10000;

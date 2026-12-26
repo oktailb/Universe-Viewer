@@ -922,4 +922,41 @@ describe("Frontend contracts", () => {
     const farDenseStride = computeTileLodStride(800_000, 30_000, 2_000, 10_000_000);
     expect(farDenseStride).toBeGreaterThan(1);
   });
+
+  it("rejects non-finite tile query bounds and unsafe URL schemes in onlineCatalogs", async () => {
+    expect(() =>
+      buildTileQuerySpec(DEFAULT_ONLINE_QUERY_PARAMS, {
+        ra_deg: Number.NaN,
+        dec_deg: 0,
+        cone_radius_deg: 10,
+        z_lo: 0.1,
+        z_hi: 0.5,
+      }),
+    ).toThrow("error.online.invalid_params");
+
+    expect(() =>
+      buildTileQuerySpec(DEFAULT_ONLINE_QUERY_PARAMS, {
+        ra_deg: 180,
+        dec_deg: 0,
+        cone_radius_deg: 10,
+        z_lo: 0.8,
+        z_hi: 0.4,
+      }),
+    ).toThrow("error.online.invalid_params");
+
+    expect(() =>
+      buildOnlineQuerySpec({ ...DEFAULT_ONLINE_QUERY_PARAMS, hipsBaseUrl: "javascript:alert(1)" }),
+    ).toThrow("error.online.invalid_params");
+
+    await expect(fetchHttpByteRange("file:///etc/passwd", 0, 31)).rejects.toThrow(
+      "error.online.invalid_params",
+    );
+
+    const rounded = buildTileQuerySpec(
+      DEFAULT_ONLINE_QUERY_PARAMS,
+      { ra_deg: 180, dec_deg: 0, cone_radius_deg: 10, z_lo: 0.1, z_hi: 0.5 },
+      125.9,
+    );
+    expect(rounded.sql).toContain("SELECT TOP 125 ");
+  });
 });

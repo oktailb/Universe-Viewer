@@ -247,3 +247,11 @@ pub struct SessionReportMetadata {
     pub numerics: NumericsConfig,
     pub catalog: Option<CatalogReportSummary>,
 }
+
+/// Active Friedmann closure constraint state for a cosmological slot (`flrw_lcdm`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ClosureStateDto {
+    pub parameters: Vec<String>,
+    pub target: Option<String>,
+    pub flat_locked: bool,
+}

@@ -35,6 +35,12 @@ export interface RawSelectionHandle {
   free(): void;
 }
 
+export interface ClosureStateDto {
+  parameters: string[];
+  target: string | null;
+  flat_locked: boolean;
+}
+
 export interface WasmSessionHandle {
   list_model_ids(): string[];
   list_models?(): ModelOptionDto[];
@@ -45,6 +51,9 @@ export interface WasmSessionHandle {
   get_model_parameters(slot: string): ParameterSpecDto[];
   get_model_parameter(slot: string, paramId: string): number;
   set_model_parameter(slot: string, paramId: string, value: number): void;
+  get_closure_state(slot: string): ClosureStateDto;
+  set_closure_target(slot: string, paramId: string): void;
+  set_flat_universe(slot: string, flat: boolean): void;
   load_catalog(raw: string, format: string): number;
   load_diagnostic_catalog(raw: string, format: string): number;
   append_catalog(raw: string, format: string): number;
@@ -651,6 +660,19 @@ export class WasmSessionClient {
     if (paramId === "H0") {
       this.cachedSlotH0[slot] = value;
     }
+  }
+
+  async getClosureState(slot: ModelSlot): Promise<ClosureStateDto> {
+    return this.rpc<ClosureStateDto>("get_closure_state", [slot]);
+  }
+
+  async setClosureTarget(slot: ModelSlot, paramId: string): Promise<void> {
+    await this.rpc<void>("set_closure_target", [slot, paramId]);
+  }
+
+  async setFlatUniverse(slot: ModelSlot, flat: boolean): Promise<void> {
+    await this.rpc<void>("set_flat_universe", [slot, flat]);
+    this.cachedSlotGeom[slot] = await this.rpc<string>("get_slot_geometry", [slot]);
   }
 
   getModelParameters(slot: ModelSlot): Promise<ParameterSpecDto[]> {

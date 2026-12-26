@@ -194,6 +194,31 @@ pub trait CosmologyModel: Send + Sync {
         None
     }
 
+    /// Returns parameter IDs coupled by a closure relation (e.g. `["Om0", "Ode0", "Or0", "Ok0"]`).
+    fn closure_parameters(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Returns the active absorbing parameter ID for the closure relation, if supported.
+    fn closure_target(&self) -> Option<&str> {
+        None
+    }
+
+    /// Selects which coupled parameter absorbs variations of the other closure parameters.
+    fn set_closure_target(&mut self, id: &str) -> Result<(), ModelError> {
+        Err(ModelError::UnknownParameter(id.to_string()))
+    }
+
+    /// Returns whether flat spatial geometry ($\Omega_k = 0$) is currently locked.
+    fn is_flat_locked(&self) -> bool {
+        false
+    }
+
+    /// Locks or unlocks flat spatial geometry ($\Omega_k = 0$) when supported by the model.
+    fn set_flat_universe(&mut self, _flat: bool) -> Result<(), ModelError> {
+        Ok(())
+    }
+
     /// Returns the Hubble time $t_H = 1 / H_0$ in Julian Gyr, if the model has an expansion rate.
     fn hubble_time_gyr_opt(&self) -> Option<f64> {
         None

@@ -207,6 +207,8 @@
     "ui.curvature.closed": "cerrado (S³, k > 0)",
     "ui.curvature.open": "abierto (H³, k < 0)",
     "ui.curvature.badge": "Geometría A: {geomA} · B: {geomB}",
+    "ui.closure.flat_universe": "Universo plano (Ω_k = 0)",
+    "ui.closure.radio_hint": "Parámetro que absorbe la relación de cierre de Friedmann",
     "diagnostic.plane.flatness": "Planitud (Ω_k = 0)",
     "diagnostic.plane.coasting": "Aceleración nula (q₀ = 0)",
     "diagnostic.plane.bounce": "Frontera de rebote / sin Big Bang",

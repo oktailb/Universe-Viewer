@@ -16,9 +16,9 @@ mod types;
 
 use errors::{SessionError, catalog_error_to_js, key_error_to_js};
 pub use types::{
-    CatalogObjectInfo, CatalogReportSummary, EarthMarker, GeodesicMeasurement, ModelInfo,
-    SelectionMetadata, SelectionResult, SelectionSummary, SessionReportMetadata, SlotDomainStatus,
-    TileGpuPayloadHandle, TileGpuPayloadMeta, TopologyStatus,
+    CatalogObjectInfo, CatalogReportSummary, ClosureStateDto, EarthMarker, GeodesicMeasurement,
+    ModelInfo, SelectionMetadata, SelectionResult, SelectionSummary, SessionReportMetadata,
+    SlotDomainStatus, TileGpuPayloadHandle, TileGpuPayloadMeta, TopologyStatus,
 };
 use wasm_bindgen::prelude::*;
 
@@ -833,6 +833,44 @@ impl UniverseSession {
             .map_err(|err| err.i18n_key())
     }
 
+    /// Returns the Friedmann closure coupling state (`parameters`, `target`, `flat_locked`).
+    pub fn closure_state_key(&self, slot: &str) -> Result<ClosureStateDto, &'static str> {
+        let model = self.slot_model(slot)?;
+        Ok(ClosureStateDto {
+            parameters: model
+                .closure_parameters()
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            target: model.closure_target().map(ToString::to_string),
+            flat_locked: model.is_flat_locked(),
+        })
+    }
+
+    /// Selects which coupled closure parameter absorbs changes on `slot`.
+    pub fn set_closure_target_key(
+        &mut self,
+        slot: &str,
+        param_id: &str,
+    ) -> Result<(), &'static str> {
+        let id = self.slot_model_id(slot)?.to_string();
+        let model = self.registry.get_mut(&id).ok_or(ERR_UNKNOWN_MODEL)?;
+        model
+            .set_closure_target(param_id)
+            .map_err(|err| err.i18n_key())
+    }
+
+    /// Locks or unlocks flat spatial geometry ($\Omega_k = 0$) on `slot`.
+    pub fn set_flat_universe_key(&mut self, slot: &str, flat: bool) -> Result<(), &'static str> {
+        let id = self.slot_model_id(slot)?.to_string();
+        let model = self.registry.get_mut(&id).ok_or(ERR_UNKNOWN_MODEL)?;
+        model
+            .set_flat_universe(flat)
+            .map_err(|err| err.i18n_key())?;
+        self.invalidate_model_caches(&id);
+        Ok(())
+    }
+
     /// Computes flat `[x, y, z, ...]` positions (Mpc, `f32`) for GPU upload (native-testable core).
     pub fn compute_positions_xyz_key(&self, slot: &str) -> Result<Vec<f32>, &'static str> {
         self.compute_positions_projected_xyz_key(slot, PROJ_ORTHOGONAL)
@@ -1182,6 +1220,24 @@ impl UniverseSession {
     ) -> Result<(), JsValue> {
         self.set_model_parameter_err(slot, param_id, value)
             .map_err(|err| err.to_js())
+    }
+
+    /// Returns the Friedmann closure coupling state (`parameters`, `target`, `flat_locked`).
+    pub fn get_closure_state(&self, slot: &str) -> Result<JsValue, JsValue> {
+        let dto = self.closure_state_key(slot).map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&dto).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
+    /// Selects which coupled closure parameter absorbs variations of the others on `slot`.
+    pub fn set_closure_target(&mut self, slot: &str, param_id: &str) -> Result<(), JsValue> {
+        self.set_closure_target_key(slot, param_id)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Locks or unlocks flat spatial geometry ($\Omega_k = 0$) on `slot`.
+    pub fn set_flat_universe(&mut self, slot: &str, flat: bool) -> Result<(), JsValue> {
+        self.set_flat_universe_key(slot, flat)
+            .map_err(JsValue::from_str)
     }
 
     /// Loads a raw catalog (`"ascii_legacy"`, `"csv"`, `"tsv"`, `"json"`, `"html"`, or `"votable_xml"`)

@@ -1131,7 +1131,8 @@ export async function bootstrap(): Promise<void> {
     }
     const specs = await session.getModelParameters(slot);
     paramSpecs[slot] = specs;
-    ui.setModelParameters(slot, specs);
+    const closure = await session.getClosureState(slot);
+    ui.setModelParameters(slot, specs, closure);
     await syncSlotValues(slot);
   };
 
@@ -1445,10 +1446,42 @@ export async function bootstrap(): Promise<void> {
         .then(async () => {
           // Keep linked closure parameters (e.g. Ω_k, Ω_Λ) synchronized with WASM state.
           await syncSlotValues(slot);
+          ui?.setClosureState?.(slot, await session!.getClosureState(slot));
           markSlotModelDirty(slot);
         })
         .catch((err) => {
           void syncSlotValues(slot);
+          statusEl.dataset.state = "error";
+          statusEl.textContent = formatErrorMessage(err);
+        });
+    },
+    onClosureTargetChange: (slot: ModelSlot, paramId: string) => {
+      if (!session) {
+        return;
+      }
+      void session
+        .setClosureTarget(slot, paramId)
+        .then(async () => {
+          ui?.setClosureState?.(slot, await session!.getClosureState(slot));
+        })
+        .catch((err) => {
+          statusEl.dataset.state = "error";
+          statusEl.textContent = formatErrorMessage(err);
+        });
+    },
+    onFlatUniverseToggle: (slot: ModelSlot, flat: boolean) => {
+      if (!session) {
+        return;
+      }
+      void session
+        .setFlatUniverse(slot, flat)
+        .then(async () => {
+          await syncSlotValues(slot);
+          ui?.setClosureState?.(slot, await session!.getClosureState(slot));
+          markSlotModelDirty(slot);
+        })
+        .catch(async (err) => {
+          ui?.setClosureState?.(slot, await session!.getClosureState(slot));
           statusEl.dataset.state = "error";
           statusEl.textContent = formatErrorMessage(err);
         });

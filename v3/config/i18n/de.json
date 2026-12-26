@@ -207,6 +207,8 @@
     "ui.curvature.closed": "geschlossen (S³, k > 0)",
     "ui.curvature.open": "offen (H³, k < 0)",
     "ui.curvature.badge": "Geometrie A: {geomA} · B: {geomB}",
+    "ui.closure.flat_universe": "Flaches Universum (Ω_k = 0)",
+    "ui.closure.radio_hint": "Parameter, der die Friedmann-Schließbedingung ausgleicht",
     "diagnostic.plane.flatness": "Flachheit (Ω_k = 0)",
     "diagnostic.plane.coasting": "Null-Beschleunigung (q₀ = 0)",
     "diagnostic.plane.bounce": "Bounce- / Kein-Urknall-Grenze",

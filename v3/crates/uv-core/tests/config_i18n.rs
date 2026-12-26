@@ -615,3 +615,43 @@ fn config_validation_mutation_hardening() {
         );
     }
 }
+
+#[test]
+fn flrw_closure_target_radio_and_flat_universe_lock() {
+    let mut model = FlrwModel::new_planck18();
+    assert_eq!(model.closure_parameters(), &["Om0", "Ode0", "Or0", "Ok0"]);
+    assert_eq!(model.closure_target(), Some("Ok0"));
+    assert!(!model.is_flat_locked());
+
+    // Switch absorbing parameter to Om0 while keeping Ok0 fixed.
+    model.set_parameter("Or0", 0.0).unwrap();
+    model.set_parameter("Ok0", 0.0).unwrap();
+    model.set_closure_target("Om0").unwrap();
+    model.set_parameter("Ode0", 0.75).unwrap();
+    assert!((model.get_parameter("Om0").unwrap() - 0.25).abs() < GEOM_REL_TOL);
+    assert!(model.get_parameter("Ok0").unwrap().abs() < GEOM_REL_TOL);
+
+    // Flat lock forces Ok0 = 0 and rejects non-zero Ok0 or selecting Ok0 as absorber.
+    model.set_closure_target("Ok0").unwrap();
+    model.set_parameter("Om0", 0.4).unwrap();
+    assert!((model.get_parameter("Ok0").unwrap() - (-0.15)).abs() < GEOM_REL_TOL);
+    model.set_flat_universe(true).unwrap();
+    assert!(model.is_flat_locked());
+    assert!(model.get_parameter("Ok0").unwrap().abs() < GEOM_REL_TOL);
+    assert!((model.get_parameter("Ode0").unwrap() - 0.6).abs() < GEOM_REL_TOL);
+    assert_eq!(model.closure_target(), Some("Ode0"));
+    assert!(model.set_closure_target("Ok0").is_err());
+    assert!(model.set_parameter("Ok0", 0.2).is_err());
+
+    // Sliding Om0 in flat mode keeps Ok0 = 0 and updates Ode0.
+    model.set_parameter("Om0", 0.3).unwrap();
+    assert!((model.get_parameter("Ode0").unwrap() - 0.7).abs() < GEOM_REL_TOL);
+    assert!(model.get_parameter("Ok0").unwrap().abs() < GEOM_REL_TOL);
+
+    // Unlocking restores free Ok0 editing.
+    model.set_flat_universe(false).unwrap();
+    assert!(!model.is_flat_locked());
+    model.set_closure_target("Ok0").unwrap();
+    model.set_parameter("Om0", 0.5).unwrap();
+    assert!((model.get_parameter("Ok0").unwrap() - (-0.2)).abs() < GEOM_REL_TOL);
+}

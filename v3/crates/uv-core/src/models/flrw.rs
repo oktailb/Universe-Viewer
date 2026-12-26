@@ -38,6 +38,7 @@ const PARAM_OR0: &str = "Or0";
 const PARAM_OK0: &str = "Ok0";
 const PARAM_W0: &str = "w0";
 const PARAM_WA: &str = "wa";
+const CLOSURE_PARAMS: &[&str] = &[PARAM_OM0, PARAM_ODE0, PARAM_OR0, PARAM_OK0];
 
 /// Curved FLRW ($\Lambda$CDM / $w_0 w_a$CDM) cosmological model.
 #[derive(Debug, Clone)]
@@ -57,6 +58,8 @@ pub struct FlrwModel {
     ok0: f64,
     w0: f64,
     wa: f64,
+    closure_target: String,
+    flat_locked: bool,
 }
 
 impl FlrwModel {
@@ -106,6 +109,8 @@ impl FlrwModel {
             ok0,
             w0,
             wa,
+            closure_target: PARAM_OK0.to_string(),
+            flat_locked: false,
         };
         model.validate_value(PARAM_OK0, ok0)?;
         Ok(model)
@@ -278,34 +283,116 @@ impl CosmologyModel for FlrwModel {
         self.validate_value(id, value)?;
         match id {
             PARAM_H0 => self.h0 = value,
-            PARAM_OM0 => {
-                let new_ok0 = 1.0 - value - self.ode0 - self.or0;
-                self.validate_value(PARAM_OK0, new_ok0)?;
-                self.om0 = value;
-                self.ok0 = new_ok0;
-            }
-            PARAM_ODE0 => {
-                let new_ok0 = 1.0 - self.om0 - value - self.or0;
-                self.validate_value(PARAM_OK0, new_ok0)?;
-                self.ode0 = value;
-                self.ok0 = new_ok0;
-            }
-            PARAM_OR0 => {
-                let new_ok0 = 1.0 - self.om0 - self.ode0 - value;
-                self.validate_value(PARAM_OK0, new_ok0)?;
-                self.or0 = value;
-                self.ok0 = new_ok0;
-            }
-            PARAM_OK0 => {
-                let new_ode0 = 1.0 - self.om0 - self.or0 - value;
-                self.validate_value(PARAM_ODE0, new_ode0)?;
-                self.ok0 = value;
-                self.ode0 = new_ode0;
-            }
             PARAM_W0 => self.w0 = value,
             PARAM_WA => self.wa = value,
+            PARAM_OM0 | PARAM_ODE0 | PARAM_OR0 | PARAM_OK0 => {
+                if self.flat_locked && id == PARAM_OK0 && value.abs() > self.flat_curvature_epsilon
+                {
+                    return Err(ModelError::OutOfRange {
+                        name: PARAM_OK0.to_string(),
+                        value,
+                    });
+                }
+                let absorber = if id != self.closure_target {
+                    self.closure_target.as_str()
+                } else if id == PARAM_OK0 {
+                    PARAM_ODE0
+                } else if !self.flat_locked {
+                    PARAM_OK0
+                } else if id != PARAM_ODE0 {
+                    PARAM_ODE0
+                } else {
+                    PARAM_OM0
+                };
+                let (mut om, mut ode, mut or0, mut ok) = (self.om0, self.ode0, self.or0, self.ok0);
+                match id {
+                    PARAM_OM0 => om = value,
+                    PARAM_ODE0 => ode = value,
+                    PARAM_OR0 => or0 = value,
+                    PARAM_OK0 => ok = value,
+                    _ => unreachable!(),
+                }
+                let new_absorber = match absorber {
+                    PARAM_OM0 => 1.0 - ode - or0 - ok,
+                    PARAM_ODE0 => 1.0 - om - or0 - ok,
+                    PARAM_OR0 => 1.0 - om - ode - ok,
+                    PARAM_OK0 => 1.0 - om - ode - or0,
+                    _ => return Err(ModelError::UnknownParameter(absorber.to_string())),
+                };
+                self.validate_value(absorber, new_absorber)?;
+                match absorber {
+                    PARAM_OM0 => om = new_absorber,
+                    PARAM_ODE0 => ode = new_absorber,
+                    PARAM_OR0 => or0 = new_absorber,
+                    PARAM_OK0 => ok = new_absorber,
+                    _ => unreachable!(),
+                }
+                self.om0 = om;
+                self.ode0 = ode;
+                self.or0 = or0;
+                self.ok0 = ok;
+            }
             _ => return Err(ModelError::UnknownParameter(id.to_string())),
         }
+        Ok(())
+    }
+
+    fn closure_parameters(&self) -> &'static [&'static str] {
+        CLOSURE_PARAMS
+    }
+
+    fn closure_target(&self) -> Option<&str> {
+        Some(&self.closure_target)
+    }
+
+    fn set_closure_target(&mut self, id: &str) -> Result<(), ModelError> {
+        if !CLOSURE_PARAMS.contains(&id) {
+            return Err(ModelError::UnknownParameter(id.to_string()));
+        }
+        if self.flat_locked && id == PARAM_OK0 {
+            return Err(ModelError::OutOfRange {
+                name: PARAM_OK0.to_string(),
+                value: self.ok0,
+            });
+        }
+        self.closure_target = id.to_string();
+        Ok(())
+    }
+
+    fn is_flat_locked(&self) -> bool {
+        self.flat_locked
+    }
+
+    fn set_flat_universe(&mut self, flat: bool) -> Result<(), ModelError> {
+        if !flat {
+            self.flat_locked = false;
+            return Ok(());
+        }
+        let target = if self.closure_target == PARAM_OK0 {
+            PARAM_ODE0
+        } else {
+            self.closure_target.as_str()
+        };
+        let (mut om, mut ode, mut or0) = (self.om0, self.ode0, self.or0);
+        let new_val = match target {
+            PARAM_OM0 => 1.0 - ode - or0,
+            PARAM_ODE0 => 1.0 - om - or0,
+            PARAM_OR0 => 1.0 - om - ode,
+            _ => 1.0 - om - or0,
+        };
+        self.validate_value(target, new_val)?;
+        match target {
+            PARAM_OM0 => om = new_val,
+            PARAM_ODE0 => ode = new_val,
+            PARAM_OR0 => or0 = new_val,
+            _ => unreachable!(),
+        }
+        self.om0 = om;
+        self.ode0 = ode;
+        self.or0 = or0;
+        self.ok0 = 0.0;
+        self.closure_target = target.to_string();
+        self.flat_locked = true;
         Ok(())
     }
 

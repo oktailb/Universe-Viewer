@@ -155,6 +155,8 @@ export interface UiCallbacks {
   onRestoreCache: () => void;
   onModelChange: (slot: ModelSlot, modelId: string) => void;
   onParameterChange: (slot: ModelSlot, paramId: string, value: number) => void;
+  onClosureTargetChange?: (slot: ModelSlot, paramId: string) => void;
+  onFlatUniverseToggle?: (slot: ModelSlot, flat: boolean) => void;
   onMorphChange: (alpha: number) => void;
   onViewModeChange: (mode: ViewMode) => void;
   onProjection3dChange: (mode: Projection3DMode) => void;
@@ -191,6 +193,12 @@ export interface ModelOptionDto {
 export const SANDBOX_SLOT_B_ID = "sandbox_custom_b";
 export const SANDBOX_SLOT_B_SUFFIX = " (B)";
 
+export interface ClosureUiState {
+  parameters: string[];
+  target: string | null;
+  flat_locked: boolean;
+}
+
 export interface UniverseUiController {
   mount(root: HTMLElement): void;
   setAvailableModels(
@@ -198,7 +206,12 @@ export interface UniverseUiController {
     selectedA: string,
     selectedB: string,
   ): void;
-  setModelParameters(slot: ModelSlot, specs: ParameterSpecDto[]): void;
+  setModelParameters(
+    slot: ModelSlot,
+    specs: ParameterSpecDto[],
+    closure?: ClosureUiState | null,
+  ): void;
+  setClosureState?(slot: ModelSlot, closure: ClosureUiState | null): void;
   syncParameterValues(slot: ModelSlot, values: Record<string, number>): void;
   setAbEnabled(enabled: boolean): void;
   setActiveTab(tab: ControlsTabId): void;

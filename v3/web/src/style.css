@@ -396,6 +396,28 @@ input[type="file"]::file-selector-button:hover {
   color: var(--muted);
 }
 
+.flat-universe-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.75rem;
+  color: var(--text);
+  margin-bottom: 0.45rem;
+  cursor: pointer;
+}
+
+.closure-radio-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: pointer;
+}
+
+.closure-radio-label input[type="radio"] {
+  margin: 0;
+  accent-color: #38bdf8;
+}
+
 .param-value {
   font-variant-numeric: tabular-nums;
   color: var(--text);

@@ -207,6 +207,8 @@
     "ui.curvature.closed": "fermé (S³, k > 0)",
     "ui.curvature.open": "ouvert (H³, k < 0)",
     "ui.curvature.badge": "Géométrie A : {geomA} · B : {geomB}",
+    "ui.closure.flat_universe": "Univers plat (Ω_k = 0)",
+    "ui.closure.radio_hint": "Variable qui absorbe automatiquement la fermeture de Friedmann",
     "diagnostic.plane.flatness": "Platitude (Ω_k = 0)",
     "diagnostic.plane.coasting": "Accélération nulle (q₀ = 0)",
     "diagnostic.plane.bounce": "Frontière de rebond / sans Big Bang",

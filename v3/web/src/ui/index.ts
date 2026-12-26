@@ -34,6 +34,7 @@ import {
   wrapDeg360,
   type AngleUnit,
   type CatalogObjectInfoDto,
+  type ClosureUiState,
   type ComparisonReportDto,
   type ControlsTabId,
   type EpochSliceState,
@@ -59,6 +60,7 @@ export {
   DEFAULT_ISOTROPIC_PARAMS,
   type AngleUnit,
   type CatalogObjectInfoDto,
+  type ClosureUiState,
   type ComparisonReportDto,
   type ControlsTabId,
   type EpochSliceState,
@@ -165,11 +167,21 @@ export class DomUniverseUiController implements UniverseUiController {
   private readonly omegaPlane = new OmegaPlaneWidget();
   private readonly paramControls: Record<
     ModelSlot,
-    Map<string, { slider: HTMLInputElement; numberInput: HTMLInputElement; baseStep: number }>
+    Map<
+      string,
+      {
+        slider: HTMLInputElement;
+        numberInput: HTMLInputElement;
+        baseStep: number;
+        closureRadio?: HTMLInputElement;
+      }
+    >
   > = {
     A: new Map(),
     B: new Map(),
   };
+  private readonly flatToggleInputs: Partial<Record<ModelSlot, HTMLInputElement>> = {};
+  private readonly closureStates: Record<ModelSlot, ClosureUiState | null> = { A: null, B: null };
   private frame: ObserverFrameDeg = { raDeg: 0, decDeg: 0, betaDeg: 0 };
   private angleUnit: AngleUnit = "deg";
   private cosmoStepFactor = 1;
@@ -1720,7 +1732,11 @@ export class DomUniverseUiController implements UniverseUiController {
     }
   }
 
-  setModelParameters(slot: ModelSlot, specs: ParameterSpecDto[]): void {
+  setModelParameters(
+    slot: ModelSlot,
+    specs: ParameterSpecDto[],
+    closure: ClosureUiState | null = null,
+  ): void {
     const container = slot === "A" ? this.slotAParams : this.slotBParams;
     if (!container) {
       return;
@@ -1728,6 +1744,31 @@ export class DomUniverseUiController implements UniverseUiController {
     container.innerHTML = "";
     this.paramControls[slot].clear();
     this.paramTitleUpdaters[slot] = [];
+    this.closureStates[slot] = closure && closure.parameters.length > 0 ? closure : null;
+    delete this.flatToggleInputs[slot];
+
+    const closureSet = new Set(closure?.parameters ?? []);
+    if (closure && closure.parameters.length > 0) {
+      const flatRow = document.createElement("label");
+      flatRow.className = "flat-universe-row";
+      const flatBox = document.createElement("input");
+      flatBox.type = "checkbox";
+      flatBox.checked = closure.flat_locked;
+      flatBox.dataset.testid = `flat-universe-toggle-${slot}`;
+      const flatText = document.createElement("span");
+      const updateFlatText = (): void => {
+        flatText.textContent = t("ui.closure.flat_universe");
+      };
+      updateFlatText();
+      this.paramTitleUpdaters[slot].push(updateFlatText);
+      flatBox.addEventListener("change", () => {
+        this.callbacks.onFlatUniverseToggle?.(slot, flatBox.checked);
+      });
+      flatRow.append(flatBox, flatText);
+      container.append(flatRow);
+      this.flatToggleInputs[slot] = flatBox;
+    }
+
     for (const spec of specs) {
       const row = document.createElement("div");
       row.className = "param-row";
@@ -1740,7 +1781,33 @@ export class DomUniverseUiController implements UniverseUiController {
       };
       updateParamTitle();
       this.paramTitleUpdaters[slot].push(updateParamTitle);
-      header.append(title);
+
+      let closureRadio: HTMLInputElement | undefined;
+      if (closureSet.has(spec.id) && closure) {
+        const radioLabel = document.createElement("label");
+        radioLabel.className = "closure-radio-label";
+        const updateRadioTip = (): void => {
+          radioLabel.title = t("ui.closure.radio_hint");
+        };
+        updateRadioTip();
+        this.paramTitleUpdaters[slot].push(updateRadioTip);
+        closureRadio = document.createElement("input");
+        closureRadio.type = "radio";
+        closureRadio.name = `closure-${slot}`;
+        closureRadio.value = spec.id;
+        closureRadio.checked = closure.target === spec.id;
+        closureRadio.disabled = closure.flat_locked && spec.id === "Ok0";
+        closureRadio.dataset.testid = `closure-radio-${slot}-${spec.id}`;
+        closureRadio.addEventListener("change", () => {
+          if (closureRadio?.checked) {
+            this.callbacks.onClosureTargetChange?.(slot, spec.id);
+          }
+        });
+        radioLabel.append(closureRadio, title);
+        header.append(radioLabel);
+      } else {
+        header.append(title);
+      }
 
       const inputRow = document.createElement("div");
       inputRow.className = "param-input-row";
@@ -1761,6 +1828,11 @@ export class DomUniverseUiController implements UniverseUiController {
       numberInput.value = String(spec.default_value);
       numberInput.dataset.testid = `param-input-${slot}-${spec.id}`;
 
+      if (closure?.flat_locked && spec.id === "Ok0") {
+        slider.disabled = true;
+        numberInput.disabled = true;
+      }
+
       const applyValue = (rawVal: number): void => {
         if (!Number.isFinite(rawVal)) {
           return;
@@ -1777,7 +1849,30 @@ export class DomUniverseUiController implements UniverseUiController {
       inputRow.append(slider, numberInput);
       row.append(header, inputRow);
       container.append(row);
-      this.paramControls[slot].set(spec.id, { slider, numberInput, baseStep: spec.step });
+      this.paramControls[slot].set(spec.id, {
+        slider,
+        numberInput,
+        baseStep: spec.step,
+        closureRadio,
+      });
+    }
+  }
+
+  setClosureState(slot: ModelSlot, closure: ClosureUiState | null): void {
+    this.closureStates[slot] = closure && closure.parameters.length > 0 ? closure : null;
+    const flatBox = this.flatToggleInputs[slot];
+    const flatLocked = Boolean(closure?.flat_locked);
+    if (flatBox) {
+      flatBox.checked = flatLocked;
+    }
+    for (const [id, ctrl] of this.paramControls[slot].entries()) {
+      const lockOk = flatLocked && id === "Ok0";
+      ctrl.slider.disabled = lockOk;
+      ctrl.numberInput.disabled = lockOk;
+      if (ctrl.closureRadio) {
+        ctrl.closureRadio.checked = closure?.target === id;
+        ctrl.closureRadio.disabled = lockOk;
+      }
     }
   }
 

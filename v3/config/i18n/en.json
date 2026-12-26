@@ -207,6 +207,8 @@
     "ui.curvature.closed": "closed (S³, k > 0)",
     "ui.curvature.open": "open (H³, k < 0)",
     "ui.curvature.badge": "Geometry A: {geomA} · B: {geomB}",
+    "ui.closure.flat_universe": "Flat universe (Ω_k = 0)",
+    "ui.closure.radio_hint": "Parameter that absorbs the Friedmann closure constraint",
     "diagnostic.plane.flatness": "Flatness (Ω_k = 0)",
     "diagnostic.plane.coasting": "Zero acceleration (q₀ = 0)",
     "diagnostic.plane.bounce": "Bounce / no-Big-Bang boundary",

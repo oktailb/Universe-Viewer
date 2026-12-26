@@ -44,11 +44,11 @@ DEFAULT_BASE_URL = "https://oktail.org/astro"
 USER_AGENT = "UniverseViewerMirrorBuilder/1.0 (+https://oktail.org/astro)"
 
 IAU_CSN_URLS = (
+    "https://raw.githubusercontent.com/mirandadam/iau-starnames/master/catalog_data/IAU-CSN.json",
+    "https://raw.githubusercontent.com/mirandadam/iau-starnames/master/catalog_data/IAU-CSN.csv",
     "https://raw.githubusercontent.com/cyschneck/iau-star-names/main/iau_data.csv",
     "https://raw.githubusercontent.com/cyschneck/iau-star-names/main/data/iau_data.csv",
     "https://raw.githubusercontent.com/cyschneck/iau-star-names/main/stars_with_data.csv",
-    "https://raw.githubusercontent.com/mirandadam/iau-starnames/master/catalog_data/IAU-CSN.json",
-    "https://raw.githubusercontent.com/mirandadam/iau-starnames/master/catalog_data/IAU-CSN.csv",
 )
 IAU_CSN_GH_API = "https://api.github.com/repos/cyschneck/iau-star-names/git/trees/HEAD?recursive=1"
 
@@ -66,7 +66,7 @@ VIZIER_ASU_MIRRORS = (
 )
 
 GAIA_DR3_BASE_URL = "https://cdn.gea.esac.esa.int/Gaia/gdr3/gaia_source/"
-GAIA_PARTITION_RE = re.compile(r'href="(GaiaSource_\d+-\d+\.csv\.gz)"')
+GAIA_PARTITION_RE = re.compile(r"GaiaSource_\d+-\d+\.csv\.gz")
 
 MESSIER_SEED: dict[str, str] = {
     "M1": "Crab Nebula",
@@ -98,7 +98,6 @@ HTACCESS_CONTENT = """# Universe Viewer V3 static catalog mirror configuration
   Header always set Access-Control-Allow-Methods "GET, HEAD, OPTIONS"
   Header always set Access-Control-Allow-Headers "Range, Content-Type, Accept"
   Header always set Access-Control-Expose-Headers "Content-Range, Content-Length, Accept-Ranges"
-  Header always set Accept-Ranges "bytes"
   Header set Cache-Control "public, max-age=86400"
 </IfModule>
 
@@ -326,36 +325,36 @@ def build_hipparcos(out_dir: pathlib.Path, timeout: int = 45) -> dict[str, Any]:
     rows: list[str] = []
     used_source = ""
 
-    for url in HIP_RAW_URLS:
+    query = (
+        "?-source=I/239/hip_main&-out=HIP&-out=RAICRS&-out=DEICRS"
+        "&-out=Plx&-out=Vmag&-out=B-V&-out.max=unlimited&Plx=>0"
+    )
+    for base in VIZIER_ASU_MIRRORS:
+        url = base + query
         try:
-            print(f"[hipparcos] Trying CDS raw archive {url} ...")
-            with _http_open(url, timeout=timeout) as resp:
-                rows, count = parse_hip_main_pipe(resp)
-            if count > 50_000:
-                used_source = url
+            print(f"[hipparcos] Trying VizieR mirror {base} ...")
+            with _http_open(url, timeout=max(timeout, 90)) as resp:
+                text = resp.read().decode("utf-8", errors="replace")
+            candidate = parse_asu_tsv_rows(text)
+            if len(candidate) > 50_000:
+                rows = candidate
+                used_source = base
                 break
+            print(f"[hipparcos] Mirror returned only {len(candidate)} rows, trying next ...")
         except Exception as exc:
-            print(f"[hipparcos] CDS failed ({exc}), trying next ...")
+            print(f"[hipparcos] Mirror {base} failed ({exc}), trying next ...")
 
     if not rows:
-        query = (
-            "?-source=I/239/hip_main&-out=HIP&-out=RAICRS&-out=DEICRS"
-            "&-out=Plx&-out=Vmag&-out=B-V&-out.max=unlimited&Plx=>0"
-        )
-        for base in VIZIER_ASU_MIRRORS:
-            url = base + query
+        for url in HIP_RAW_URLS:
             try:
-                print(f"[hipparcos] Trying VizieR mirror {base} ...")
-                with _http_open(url, timeout=max(timeout, 90)) as resp:
-                    text = resp.read().decode("utf-8", errors="replace")
-                candidate = parse_asu_tsv_rows(text)
-                if len(candidate) > 50_000:
-                    rows = candidate
-                    used_source = base
+                print(f"[hipparcos] Trying CDS raw archive {url} ...")
+                with _http_open(url, timeout=timeout) as resp:
+                    rows, count = parse_hip_main_pipe(resp)
+                if count > 50_000:
+                    used_source = url
                     break
-                print(f"[hipparcos] Mirror returned only {len(candidate)} rows, trying next ...")
             except Exception as exc:
-                print(f"[hipparcos] Mirror {base} failed ({exc}), trying next ...")
+                print(f"[hipparcos] CDS failed ({exc}), trying next ...")
 
     if not rows:
         raise RuntimeError("All Hipparcos sources failed or returned incomplete data")
@@ -378,13 +377,21 @@ def build_hipparcos(out_dir: pathlib.Path, timeout: int = 45) -> dict[str, Any]:
 
 
 def list_gaia_partitions() -> list[str]:
-    print(f"[gaia-dr3] Listing {GAIA_DR3_BASE_URL} ...")
-    with _http_open(GAIA_DR3_BASE_URL, timeout=60) as resp:
-        body = resp.read().decode("utf-8", errors="replace")
-    names = sorted(set(GAIA_PARTITION_RE.findall(body)))
-    if not names:
-        raise RuntimeError("No GaiaSource_*.csv.gz entries found at ESA CDN")
-    return names
+    candidates = (GAIA_DR3_BASE_URL + "_MD5SUM.txt", GAIA_DR3_BASE_URL)
+    last_snippet = ""
+    for url in candidates:
+        print(f"[gaia-dr3] Listing {url} ...")
+        try:
+            with _http_open(url, timeout=60) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+            names = sorted(set(GAIA_PARTITION_RE.findall(body)))
+            if names:
+                return names
+            last_snippet = body.strip()[:300]
+            print(f"[gaia-dr3] No GaiaSource entries in {url} (head: {last_snippet!r})")
+        except Exception as exc:
+            print(f"[gaia-dr3] Failed listing {url} ({exc})")
+    raise RuntimeError(f"No GaiaSource_*.csv.gz entries found at ESA CDN (head: {last_snippet!r})")
 
 
 def stream_filter_gaia_partition(
@@ -602,6 +609,7 @@ def main() -> int:
     parser.add_argument("--out", type=pathlib.Path, default=pathlib.Path("."), help="Target output directory (default: current directory)")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help=f"Public base URL (default: {DEFAULT_BASE_URL})")
     parser.add_argument("--profile", choices=sorted(PROFILES.keys()), default="light", help="Mirror profile (default: light)")
+    parser.add_argument("--only", choices=("all", "names", "hipparcos", "gaia"), default="all", help="Build only one dataset (default: all)")
     parser.add_argument("--gaia-mag-max", type=float, default=None, help="Override Gaia DR3 max G magnitude")
     parser.add_argument("--gaia-plx-snr", type=float, default=None, help="Override Gaia DR3 min parallax_over_error")
     parser.add_argument("--gaia-buckets", type=int, default=None, help="Override number of RA gzipped shards (inode-friendly)")
@@ -651,10 +659,12 @@ def main() -> int:
         except Exception:
             pass
 
-    manifest["datasets"]["object_names"] = build_object_names(out_dir)
-    manifest["datasets"]["hipparcos"] = build_hipparcos(out_dir)
+    if args.only in ("all", "names"):
+        manifest["datasets"]["object_names"] = build_object_names(out_dir)
+    if args.only in ("all", "hipparcos"):
+        manifest["datasets"]["hipparcos"] = build_hipparcos(out_dir)
 
-    if prof["with_gaia"]:
+    if args.only == "gaia" or (args.only == "all" and prof["with_gaia"]):
         manifest["datasets"]["gaia_dr3"] = build_gaia_dr3(
             out_dir=out_dir,
             profile_name=args.profile,

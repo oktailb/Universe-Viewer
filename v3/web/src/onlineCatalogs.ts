@@ -376,7 +376,7 @@ const ADQL_TABLE_SPECS: Readonly<Record<VizierSourceId | ProxyTapSourceId, AdqlT
     endpoint: VIZIER_TAP_ENDPOINT,
     table: '"I/355/gaiadr3"',
     selectCols:
-      'Source AS id, RA_ICRS AS ra, DE_ICRS AS dec, Plx, Gmag AS mag, "BP-RP" AS color_index',
+      "Source AS id, RA_ICRS AS ra, DE_ICRS AS dec, Plx, Gmag AS mag, (BPmag - RPmag) AS color_index",
     raCol: "RA_ICRS",
     decCol: "DE_ICRS",
     zExpr: "Plx",
@@ -1059,6 +1059,11 @@ async function fetchSliceCsv(
   const body = await res.text();
   const trimmed = body.trimStart();
   if (trimmed.startsWith("<!") || trimmed.startsWith("<html") || trimmed.startsWith("<VOTABLE")) {
+    console.warn("[onlineCatalogs] Unexpected non-CSV response", {
+      url: spec.url,
+      status: res.status,
+      snippet: trimmed.slice(0, 400),
+    });
     throw new OnlineCatalogError(
       spec.requiresDevProxy && !trimmed.startsWith("<VOTABLE")
         ? "error.online.proxy_unavailable"
@@ -1207,7 +1212,15 @@ export async function fetchOnlineCatalogChunked(
       const rowCount = countCsvDataRows(csv);
       // If the query hit the full sliceSize cap and the range can still be split, discard this
       // truncated sample and bisect the interval so no objects in dense shells are skipped.
-      if (rowCount >= sliceLimit && sliceLimit >= params.sliceSize && canSplitSliceRange(range)) {
+      // Stellar surveys (Gaia DR3 / Hipparcos) can hold millions of stars per shell, so accept
+      // disjoint slices immediately instead of discarding everything at 0 loaded objects.
+      const allowSaturatedSplit = !isStellarSource(params.source);
+      if (
+        allowSaturatedSplit &&
+        rowCount >= sliceLimit &&
+        sliceLimit >= params.sliceSize &&
+        canSplitSliceRange(range)
+      ) {
         const [left, right] = splitSliceRange(range);
         stack.push(right, left);
         dynamicTotalSlices += 1;

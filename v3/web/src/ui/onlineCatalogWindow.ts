@@ -449,6 +449,7 @@ export function mountOnlineCatalogWindow(
     const initialLoadedObjects = mergeExisting ? existingCount : 0;
 
     const controller = new AbortController();
+    callbacks.onStopCameraStream?.();
     activeAbort = controller;
     fetchBtn.disabled = true;
     resumeBtn.disabled = true;

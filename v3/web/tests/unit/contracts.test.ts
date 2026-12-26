@@ -1049,7 +1049,49 @@ describe("Frontend contracts", () => {
     expect(gaiaSpec.requiresDevProxy).toBe(false);
     expect(gaiaSpec.sql).toContain('"I/355/gaiadr3"');
     expect(gaiaSpec.sql).toContain("Plx BETWEEN 0.20000 AND 10.00000");
-    expect(gaiaSpec.sql).toContain('"BP-RP" AS color_index');
+    expect(gaiaSpec.sql).toContain("(BPmag - RPmag) AS color_index");
+  });
+
+  it("accepts saturated stellar slices immediately without stalling at 0 loaded objects", async () => {
+    const makeStars = (n: number): string =>
+      [
+        "id,ra,dec,plx,mag,color_index",
+        ...Array.from({ length: n }, (_, i) => `${i},${(i * 0.1).toFixed(2)},0,10,8,0.5`),
+      ].join("\n");
+
+    let calls = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response(makeStars(50), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    try {
+      let total = 0;
+      const result = await fetchOnlineCatalogChunked(
+        {
+          ...DEFAULT_ONLINE_QUERY_PARAMS,
+          source: "gaia_dr3_stars",
+          zMin: 1,
+          zMax: 5000,
+          limit: 100,
+          sliceSize: 50,
+          delayMs: 0,
+        },
+        {
+          onSliceCsv: (csv) => {
+            const rows = csv.trim().split("\n").length - 1;
+            total += rows;
+            return total;
+          },
+        },
+      );
+      expect(calls).toBe(2);
+      expect(result.loadedObjects).toBe(100);
+      expect(result.slicesCompleted).toBe(2);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it("sanitizes stellar color_index metric and renders OBAFGKM spectral LUT", () => {

@@ -27,6 +27,61 @@ import {
   type SvgTheme,
 } from "../svgExport.js";
 
+import {
+  DEFAULT_DISPLAY_PALETTE,
+  computeCrossfadeAlphas,
+  hexToRgb01,
+  hexToRgbaCss,
+  type CameraFrustumSnapshot,
+  type CosmographyRenderer,
+  type DisplayPalette,
+  type FrameDragCallback,
+  type GpuRenderStats,
+  type Projection3DMode,
+  type ViewMode,
+} from "./types.js";
+import {
+  FRAGMENT_SHADER_SRC,
+  INSTANCED_FRAGMENT_SHADER_SRC,
+  INSTANCED_VERTEX_SHADER_SRC,
+  QUAD_STRIP_VERTICES,
+  VERTEX_SHADER_SRC,
+  compileShader,
+} from "./shaders.js";
+import {
+  FAR_CLIP_MPC,
+  FOV_Y_RAD,
+  NEAR_CLIP_MPC,
+  buildMvpMatrix,
+  computeCameraBasis,
+  computeTileLodStride,
+  extractFrustumPlanes,
+  sphereIntersectsFrustum,
+  type CameraBasis,
+} from "./frustum.js";
+
+export {
+  DEFAULT_DISPLAY_PALETTE,
+  computeCrossfadeAlphas,
+  hexToRgb01,
+  hexToRgbaCss,
+  sanitizeDisplayPalette,
+  type CameraFrustumSnapshot,
+  type CosmographyRenderer,
+  type DisplayPalette,
+  type FrameDragCallback,
+  type GpuRenderStats,
+  type Projection3DMode,
+  type ViewMode,
+} from "./types.js";
+export {
+  buildMvpMatrix,
+  computeCameraBasis,
+  computeTileLodStride,
+  extractFrustumPlanes,
+  sphereIntersectsFrustum,
+  type CameraBasis,
+} from "./frustum.js";
 const POSITION_STRIDE = 3;
 const DEFAULT_CAMERA_DISTANCE_MPC = 12000;
 const MIN_CAMERA_DISTANCE_MPC = 500;
@@ -34,9 +89,6 @@ const MAX_CAMERA_DISTANCE_MPC = 60000;
 const CAMERA_ZOOM_STEP = 1.12;
 const ORBIT_SENSITIVITY_RAD_PER_PX = 0.008;
 const MAX_PITCH_RAD = Math.PI / 2 - 0.02;
-const FOV_Y_RAD = Math.PI / 3;
-const NEAR_CLIP_MPC = 10;
-const FAR_CLIP_MPC = 200000;
 const POINT_SIZE_PX = 2.6;
 const BASE_POINT_ALPHA = 0.85;
 const ISOTROPIC_POINT_ALPHA = 0.78;
@@ -151,20 +203,6 @@ function extractSelectedScalars(src: Float32Array, mask: Uint8Array | null): Flo
   return out;
 }
 
-/**
- * Conservative A/B opacity cross-fade without geometric distortion:
- * - `blend = 0.0` -> A at 1.0, B at 0.0 (only model A)
- * - `blend = 0.5` -> A at 1.0, B at 1.0 (both models overlaid at exact positions)
- * - `blend = 1.0` -> A at 0.0, B at 1.0 (only model B)
- */
-export function computeCrossfadeAlphas(blend: number): { alphaA: number; alphaB: number } {
-  const t = Math.max(0, Math.min(1, blend));
-  return {
-    alphaA: Math.min(1, 2 * (1 - t)),
-    alphaB: Math.min(1, 2 * t),
-  };
-}
-
 function getDisplayDpr(): number {
   return Math.max(1, Math.min(MAX_DEVICE_PIXEL_RATIO, window.devicePixelRatio || 1));
 }
@@ -190,359 +228,7 @@ const COLOR_MODEL_B: readonly [number, number, number] = [1.0, 0.65, 0.25];
 /** Isotropic reference overlay color (translucent emerald). */
 const COLOR_ISOTROPIC: readonly [number, number, number] = [0.28, 0.96, 0.6];
 
-export interface DisplayPalette {
-  modelA: string;
-  modelB: string;
-  background: string;
-  hypercube: string;
-}
 
-export const DEFAULT_DISPLAY_PALETTE: DisplayPalette = {
-  modelA: "#59c7ff",
-  modelB: "#ffa640",
-  background: "#080a12",
-  hypercube: "#ff5ca8",
-};
-
-/** Validates an untrusted palette payload, falling back per key to `DEFAULT_DISPLAY_PALETTE`. */
-export function sanitizeDisplayPalette(raw: unknown): DisplayPalette {
-  if (!raw || typeof raw !== "object") {
-    return { ...DEFAULT_DISPLAY_PALETTE };
-  }
-  const obj = raw as Record<string, unknown>;
-  const pickHex = (val: unknown, fallback: string): string =>
-    typeof val === "string" && /^#[0-9a-fA-F]{6}$/.test(val) ? val.toLowerCase() : fallback;
-  return {
-    modelA: pickHex(obj.modelA, DEFAULT_DISPLAY_PALETTE.modelA),
-    modelB: pickHex(obj.modelB, DEFAULT_DISPLAY_PALETTE.modelB),
-    background: pickHex(obj.background, DEFAULT_DISPLAY_PALETTE.background),
-    hypercube: pickHex(obj.hypercube, DEFAULT_DISPLAY_PALETTE.hypercube),
-  };
-}
-
-/** Parses a `#rrggbb` hex string into `[r, g, b]` floats in `[0, 1]`. */
-export function hexToRgb01(hex: string): [number, number, number] {
-  const clean = hex.replace("#", "");
-  if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
-    return [1, 1, 1];
-  }
-  return [
-    parseInt(clean.slice(0, 2), 16) / 255,
-    parseInt(clean.slice(2, 4), 16) / 255,
-    parseInt(clean.slice(4, 6), 16) / 255,
-  ];
-}
-
-/** Converts a `#rrggbb` hex string into an `rgba(r, g, b, a)` CSS color string. */
-export function hexToRgbaCss(hex: string, alpha: number): string {
-  const [r, g, b] = hexToRgb01(hex);
-  return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${alpha})`;
-}
-
-export type ViewMode = "morph" | "split" | "six";
-export type Projection3DMode = "orthogonal" | "stereographic" | "gnomonic";
-
-export type FrameDragCallback = (
-  dRaDeg: number,
-  dDecDeg: number,
-  dBetaDeg: number,
-  rawDxDeg: number,
-  rawDyDeg: number,
-) => void;
-
-export interface CameraFrustumSnapshot {
-  target: [number, number, number];
-  eye: [number, number, number];
-  distance: number;
-  fovYRad: number;
-  aspect: number;
-}
-
-export interface GpuRenderStats {
-  residentTiles: number;
-  drawnTiles: number;
-  culledTiles: number;
-  drawnPoints: number;
-  totalTilePoints: number;
-  instancedLodActive: boolean;
-}
-
-export interface CosmographyRenderer {
-  attach(canvas: HTMLCanvasElement): void;
-  setPositionsA(positions: Float32Array): void;
-  setPositionsB(positions: Float32Array): void;
-  setScalarsA(scalars: Float32Array): void;
-  setScalarsB(scalars: Float32Array): void;
-  upsertGpuTile?(
-    slot: "A" | "B",
-    tileId: string,
-    positions: Float32Array,
-    scalars: Float32Array,
-    boundingSphere: readonly [number, number, number, number],
-    revision: number,
-    lodTier: number,
-  ): void;
-  syncGpuTiles?(slot: "A" | "B", keepTileIds: readonly string[]): void;
-  clearGpuTiles?(slot?: "A" | "B"): void;
-  getGpuRenderStats?(): GpuRenderStats;
-  getGpuScalarBounds?(slot: "A" | "B"): ScalarBounds | null;
-  setIsotropicPositions(positions: Float32Array): void;
-  setIsotropicVisible(visible: boolean): void;
-  setSelectionMask(mask: Uint8Array | null): void;
-  setEpochMask?(mask: Uint8Array | null, isolate: boolean): void;
-  setTopologyGeometry?(
-    repA: Float32Array,
-    repB: Float32Array,
-    frameA: Float32Array,
-    frameB: Float32Array,
-  ): void;
-  setOutOfDomainMasks?(
-    maskA: Uint8Array | null,
-    maskB: Uint8Array | null,
-    boundaryRadiusA: number,
-    boundaryRadiusB: number,
-  ): void;
-  setIsolateSelection(isolated: boolean): void;
-  setRulerMode(enabled: boolean): void;
-  setRulerIndices(indexA: number | null, indexB: number | null): void;
-  setOnObjectPick?(cb: ((index: number) => void) | null): void;
-  setEarthMarkerVisible?(visible: boolean): void;
-  setEarthPositions?(a: readonly [number, number, number], b: readonly [number, number, number]): void;
-  focusTarget?(target: readonly [number, number, number] | null): void;
-  getCameraFrustumState?(): CameraFrustumSnapshot;
-  setOnCameraChange?(cb: (() => void) | null): void;
-  setObserverFrame(raRad: number, decRad: number, betaRad: number): void;
-  setOnFrameDrag?(cb: FrameDragCallback | null): void;
-  setViewMode(mode: ViewMode): void;
-  setAbEnabled?(enabled: boolean): void;
-  setMorphFactor(alpha: number): void;
-  setPalette(palette: DisplayPalette): void;
-  setAppearance(appearance: RenderAppearance): void;
-  setZoomStep?(step: number): void;
-  setDisplayCap?(cap: number): void;
-  capturePngDataUrl(legend?: {
-    title: string;
-    minLabel: string;
-    maxLabel: string;
-  } | null): string | null;
-  captureSvgDocument?(
-    meta: ExportMetadataHeader,
-    legend?: {
-      title: string;
-      minLabel: string;
-      maxLabel: string;
-    } | null,
-    theme?: SvgTheme,
-    omitHeader?: boolean,
-  ): string | null;
-  render(): void;
-  dispose(): void;
-}
-
-const VERTEX_SHADER_SRC = `#version 300 es
-precision highp float;
-
-layout(location = 0) in vec3 a_pos;
-layout(location = 1) in float a_scalar;
-
-uniform mat4 u_mvp;
-uniform float u_pointSize;
-out float v_scalar;
-
-void main() {
-  gl_Position = u_mvp * vec4(a_pos, 1.0);
-  gl_PointSize = u_pointSize;
-  v_scalar = a_scalar;
-}
-`;
-
-const FRAGMENT_SHADER_SRC = `#version 300 es
-precision mediump float;
-
-uniform vec4 u_color;
-uniform int u_useScalarMap;
-uniform sampler2D u_lut;
-uniform float u_minVal;
-uniform float u_maxVal;
-uniform int u_useLog;
-uniform int u_invertScale;
-uniform float u_alpha;
-uniform vec3 u_missingColor;
-
-in float v_scalar;
-out vec4 outColor;
-
-void main() {
-  vec2 c = gl_PointCoord - vec2(0.5);
-  if (dot(c, c) > 0.25) {
-    discard;
-  }
-  if (u_useScalarMap == 0) {
-    outColor = u_color;
-    return;
-  }
-  if (isnan(v_scalar) || isinf(v_scalar)) {
-    outColor = vec4(u_missingColor, u_alpha * 0.45);
-    return;
-  }
-  float t;
-  if (u_useLog == 1 && u_minVal > 0.0) {
-    if (v_scalar <= 0.0) {
-      t = 0.0;
-    } else {
-      float lmin = log(u_minVal);
-      float lmax = log(u_maxVal);
-      t = clamp((log(v_scalar) - lmin) / max(lmax - lmin, 1e-6), 0.0, 1.0);
-    }
-  } else {
-    float denom = max(u_maxVal - u_minVal, 1e-6);
-    t = clamp((v_scalar - u_minVal) / denom, 0.0, 1.0);
-  }
-  if (u_invertScale == 1) {
-    t = 1.0 - t;
-  }
-  vec3 rgb = texture(u_lut, vec2(t, 0.5)).rgb;
-  outColor = vec4(rgb, u_alpha);
-}
-`;
-
-const INSTANCED_VERTEX_SHADER_SRC = `#version 300 es
-precision highp float;
-
-layout(location = 0) in vec2 a_quad;
-layout(location = 1) in vec3 a_pos;
-layout(location = 2) in float a_scalar;
-
-uniform mat4 u_mvp;
-uniform float u_pointSize;
-uniform vec2 u_viewportSize;
-out vec2 v_quad;
-out float v_scalar;
-
-void main() {
-  vec4 clip = u_mvp * vec4(a_pos, 1.0);
-  vec2 offsetNdc = (a_quad * u_pointSize * 2.0) / max(u_viewportSize, vec2(1.0));
-  gl_Position = vec4(clip.xy + offsetNdc * clip.w, clip.z, clip.w);
-  v_quad = a_quad;
-  v_scalar = a_scalar;
-}
-`;
-
-const INSTANCED_FRAGMENT_SHADER_SRC = `#version 300 es
-precision mediump float;
-
-uniform vec4 u_color;
-uniform int u_useScalarMap;
-uniform sampler2D u_lut;
-uniform float u_minVal;
-uniform float u_maxVal;
-uniform int u_useLog;
-uniform int u_invertScale;
-uniform float u_alpha;
-uniform vec3 u_missingColor;
-
-in vec2 v_quad;
-in float v_scalar;
-out vec4 outColor;
-
-void main() {
-  float r = length(v_quad);
-  if (r > 0.5) {
-    discard;
-  }
-  float edgeAlpha = 1.0 - smoothstep(0.28, 0.5, r);
-  if (u_useScalarMap == 0) {
-    outColor = vec4(u_color.rgb, u_color.a * edgeAlpha);
-    return;
-  }
-  if (isnan(v_scalar) || isinf(v_scalar)) {
-    outColor = vec4(u_missingColor, u_alpha * 0.45 * edgeAlpha);
-    return;
-  }
-  float t;
-  if (u_useLog == 1 && u_minVal > 0.0) {
-    if (v_scalar <= 0.0) {
-      t = 0.0;
-    } else {
-      float lmin = log(u_minVal);
-      float lmax = log(u_maxVal);
-      t = clamp((log(v_scalar) - lmin) / max(lmax - lmin, 1e-6), 0.0, 1.0);
-    }
-  } else {
-    float denom = max(u_maxVal - u_minVal, 1e-6);
-    t = clamp((v_scalar - u_minVal) / denom, 0.0, 1.0);
-  }
-  if (u_invertScale == 1) {
-    t = 1.0 - t;
-  }
-  vec3 rgb = texture(u_lut, vec2(t, 0.5)).rgb;
-  outColor = vec4(rgb, u_alpha * edgeAlpha);
-}
-`;
-
-const QUAD_STRIP_VERTICES = new Float32Array([-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]);
-
-/** Extracts 6 normalized frustum planes (`[a, b, c, d]`, ax + by + cz + d >= 0 inside) from column-major `mvp`. */
-export function extractFrustumPlanes(mvp: Float32Array): Float32Array {
-  const planes = new Float32Array(24);
-  const setPlane = (idx: number, a: number, b: number, c: number, d: number): void => {
-    const len = Math.hypot(a, b, c) || 1;
-    const base = idx * 4;
-    planes[base] = a / len;
-    planes[base + 1] = b / len;
-    planes[base + 2] = c / len;
-    planes[base + 3] = d / len;
-  };
-  // Left, Right, Bottom, Top, Near, Far (Gribb & Hartmann 2001).
-  setPlane(0, mvp[3] + mvp[0], mvp[7] + mvp[4], mvp[11] + mvp[8], mvp[15] + mvp[12]);
-  setPlane(1, mvp[3] - mvp[0], mvp[7] - mvp[4], mvp[11] - mvp[8], mvp[15] - mvp[12]);
-  setPlane(2, mvp[3] + mvp[1], mvp[7] + mvp[5], mvp[11] + mvp[9], mvp[15] + mvp[13]);
-  setPlane(3, mvp[3] - mvp[1], mvp[7] - mvp[5], mvp[11] - mvp[9], mvp[15] - mvp[13]);
-  setPlane(4, mvp[3] + mvp[2], mvp[7] + mvp[6], mvp[11] + mvp[10], mvp[15] + mvp[14]);
-  setPlane(5, mvp[3] - mvp[2], mvp[7] - mvp[6], mvp[11] - mvp[10], mvp[15] - mvp[14]);
-  return planes;
-}
-
-/** Tests whether a bounding sphere intersects or lies inside the 6 normalized frustum planes. */
-export function sphereIntersectsFrustum(
-  planes: Float32Array,
-  cx: number,
-  cy: number,
-  cz: number,
-  radius: number,
-): boolean {
-  const r = Math.max(0, radius);
-  for (let p = 0; p < 6; p += 1) {
-    const base = p * 4;
-    const dist = planes[base] * cx + planes[base + 1] * cy + planes[base + 2] * cz + planes[base + 3];
-    if (dist < -r) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/** Selects hardware WebGL2 instancing stride (`1, 2, 4, 8, 16`) by camera distance and total GPU budget. */
-export function computeTileLodStride(
-  pointCount: number,
-  camDistToSphere: number,
-  sceneCamDist: number,
-  totalTilePoints: number,
-  maxGpuBudget = 2_500_000,
-): number {
-  if (pointCount <= 0) return 1;
-  let stride = 1;
-  if (totalTilePoints > maxGpuBudget) {
-    stride = Math.max(stride, Math.ceil(totalTilePoints / maxGpuBudget));
-  }
-  if (camDistToSphere > sceneCamDist * 2.5) {
-    stride = Math.max(stride, 2);
-  }
-  if (camDistToSphere > sceneCamDist * 5.0) {
-    stride = Math.max(stride, 4);
-  }
-  return Math.min(16, Math.max(1, stride));
-}
 
 interface GpuTileEntry {
   tileId: string;
@@ -558,140 +244,7 @@ interface GpuTileEntry {
   boundStride: number;
 }
 
-function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
-  const shader = gl.createShader(type);
-  if (!shader) {
-    throw new Error("error.renderer.shader_create");
-  }
-  gl.shaderSource(shader, src);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    const info = gl.getShaderInfoLog(shader) ?? "";
-    gl.deleteShader(shader);
-    throw Object.assign(new Error("error.renderer.shader_compile"), {
-      key: "error.renderer.shader_compile",
-      params: { detail: info },
-    });
-  }
-  return shader;
-}
 
-interface CameraBasis {
-  ex: number;
-  ey: number;
-  ez: number;
-  rx: number;
-  ry: number;
-  rz: number;
-  ux: number;
-  uy: number;
-  uz: number;
-  fx: number;
-  fy: number;
-  fz: number;
-}
-
-function computeCameraBasis(yaw: number, pitch: number, roll: number, distance: number): CameraBasis {
-  const cp = Math.cos(pitch);
-  const sp = Math.sin(pitch);
-  const cy = Math.cos(yaw);
-  const sy = Math.sin(yaw);
-
-  // Camera position on sphere of radius `distance`.
-  const ex = distance * cp * cy;
-  const ey = distance * cp * sy;
-  const ez = distance * sp;
-
-  // Forward (toward origin), right, and up orthonormal basis.
-  const fx = -ex / distance;
-  const fy = -ey / distance;
-  const fz = -ez / distance;
-
-  // World up = (0, 0, 1).
-  let rx0 = fy;
-  let ry0 = -fx;
-  let rz0 = 0;
-  const rLen = Math.hypot(rx0, ry0, rz0) || 1;
-  rx0 /= rLen;
-  ry0 /= rLen;
-  rz0 /= rLen;
-
-  const ux0 = ry0 * fz - rz0 * fy;
-  const uy0 = rz0 * fx - rx0 * fz;
-  const uz0 = rx0 * fy - ry0 * fx;
-
-  const cr = Math.cos(roll);
-  const sr = Math.sin(roll);
-  return {
-    ex,
-    ey,
-    ez,
-    fx,
-    fy,
-    fz,
-    rx: rx0 * cr + ux0 * sr,
-    ry: ry0 * cr + uy0 * sr,
-    rz: rz0 * cr + uz0 * sr,
-    ux: -rx0 * sr + ux0 * cr,
-    uy: -ry0 * sr + uy0 * cr,
-    uz: -rz0 * sr + uz0 * cr,
-  };
-}
-
-function buildMvpMatrix(
-  yaw: number,
-  pitch: number,
-  roll: number,
-  distance: number,
-  aspect: number,
-  targetX = 0,
-  targetY = 0,
-  targetZ = 0,
-): Float32Array {
-  const { ex, ey, ez, rx, ry, rz, ux, uy, uz, fx, fy, fz } = computeCameraBasis(
-    yaw,
-    pitch,
-    roll,
-    distance,
-  );
-  const camX = ex + targetX;
-  const camY = ey + targetY;
-  const camZ = ez + targetZ;
-
-  // View matrix (column-major).
-  const tx = -(rx * camX + ry * camY + rz * camZ);
-  const ty = -(ux * camX + uy * camY + uz * camZ);
-  const tz = fx * camX + fy * camY + fz * camZ;
-
-  const view = new Float32Array([
-    rx, ux, -fx, 0,
-    ry, uy, -fy, 0,
-    rz, uz, -fz, 0,
-    tx, ty, tz, 1,
-  ]);
-
-  // Perspective projection (column-major).
-  const f = 1 / Math.tan(FOV_Y_RAD / 2);
-  const nf = 1 / (NEAR_CLIP_MPC - FAR_CLIP_MPC);
-  const proj = new Float32Array([
-    f / aspect, 0, 0, 0,
-    0, f, 0, 0,
-    0, 0, (FAR_CLIP_MPC + NEAR_CLIP_MPC) * nf, -1,
-    0, 0, 2 * FAR_CLIP_MPC * NEAR_CLIP_MPC * nf, 0,
-  ]);
-
-  const mvp = new Float32Array(16);
-  for (let col = 0; col < 4; col += 1) {
-    for (let row = 0; row < 4; row += 1) {
-      let sum = 0;
-      for (let k = 0; k < 4; k += 1) {
-        sum += proj[k * 4 + row] * view[col * 4 + k];
-      }
-      mvp[col * 4 + row] = sum;
-    }
-  }
-  return mvp;
-}
 
 /**
  * Interactive WebGL2 point-cloud renderer supporting GPU morphing between models A and B.

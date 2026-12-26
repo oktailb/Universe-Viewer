@@ -29,6 +29,7 @@ import {
   type RenderAppearance,
 } from "./renderer/colormap.js";
 import { decodeSceneHash, encodeSceneHash, type SceneShareState } from "./sceneState.js";
+import { lookupSimbadObject, type SimbadObjectInfo } from "./simbadLookup.js";
 import { estimateSpectralInfo, resolveCommonObjectName } from "./starNames.js";
 import type { ExportMetadataHeader } from "./svgExport.js";
 import {
@@ -175,9 +176,24 @@ export async function bootstrap(): Promise<void> {
     "[data-testid='object-hover-tooltip']",
   );
   let hoverInfoEnabled = false;
+  let simbadLookupEnabled = true;
   let hoverSeq = 0;
+  let simbadTimer: ReturnType<typeof setTimeout> | null = null;
+  let simbadAbort: AbortController | null = null;
+  const SIMBAD_DEBOUNCE_MS = 250;
+  const cancelPendingSimbad = (): void => {
+    if (simbadTimer !== null) {
+      clearTimeout(simbadTimer);
+      simbadTimer = null;
+    }
+    if (simbadAbort) {
+      simbadAbort.abort();
+      simbadAbort = null;
+    }
+  };
   const hideHoverTooltip = (): void => {
     hoverSeq += 1;
+    cancelPendingSimbad();
     if (hoverTooltipEl) {
       hoverTooltipEl.hidden = true;
     }
@@ -186,6 +202,7 @@ export async function bootstrap(): Promise<void> {
     info: CatalogObjectInfoDto,
     clientX: number,
     clientY: number,
+    simbad: SimbadObjectInfo | null = null,
   ): void => {
     if (!hoverTooltipEl || !hoverInfoEnabled || activeViewMode === "six") {
       return;
@@ -193,9 +210,10 @@ export async function bootstrap(): Promise<void> {
     const title = document.createElement("div");
     title.className = "object-hover-title";
     const rawId = info.id?.trim() || "";
-    const commonName = resolveCommonObjectName(rawId);
-    title.textContent = commonName
-      ? `${commonName} · ${rawId}`
+    const offlineName = resolveCommonObjectName(rawId);
+    const displayName = simbad?.commonName ?? offlineName ?? (simbad?.mainId && simbad.mainId !== rawId ? simbad.mainId : null);
+    title.textContent = displayName
+      ? `${displayName} · ${rawId || t("ui.hover.object", { index: info.index })}`
       : rawId || t("ui.hover.object", { index: info.index });
 
     const frag = document.createDocumentFragment();
@@ -245,14 +263,22 @@ export async function bootstrap(): Promise<void> {
         appendRow(t("ui.hover.lookback"), `${info.lookback_time_gyr.toFixed(2)} Gyr`);
       }
     }
+    if (simbad?.spectralType) {
+      appendRow(t("ui.hover.simbad_sp_type"), simbad.spectralType);
+    }
+    if (simbad?.objectType) {
+      appendRow(t("ui.hover.simbad_type"), simbad.objectType);
+    }
     if (typeof info.color_index === "number" && Number.isFinite(info.color_index)) {
       appendRow(t("ui.hover.color_index"), `${info.color_index.toFixed(2)} mag`);
-      const spec = estimateSpectralInfo(info.color_index);
-      if (spec) {
-        appendRow(
-          t("ui.hover.spectral_type"),
-          `~${spec.spectralClass} (~${spec.teffK.toLocaleString(activeLocale())} K)`,
-        );
+      if (!simbad?.spectralType) {
+        const spec = estimateSpectralInfo(info.color_index);
+        if (spec) {
+          appendRow(
+            t("ui.hover.spectral_type"),
+            `~${spec.spectralClass} (~${spec.teffK.toLocaleString(activeLocale())} K)`,
+          );
+        }
       }
     }
     if (typeof info.magnitude === "number" && Number.isFinite(info.magnitude)) {
@@ -1793,6 +1819,12 @@ export async function bootstrap(): Promise<void> {
         hideHoverTooltip();
       }
     },
+    onSimbadLookupToggle: (enabled: boolean) => {
+      simbadLookupEnabled = enabled;
+      if (!enabled) {
+        cancelPendingSimbad();
+      }
+    },
     onCenterOrigin: () => {
       if (activeViewMode === "six") {
         sixViews.focusTarget(null);
@@ -1953,6 +1985,7 @@ export async function bootstrap(): Promise<void> {
       return;
     }
     const seq = ++hoverSeq;
+    cancelPendingSimbad();
     const req =
       hit.kind === "tile"
         ? session.getTileObjectInfo("A", hit.tileId, hit.index)
@@ -1961,6 +1994,20 @@ export async function bootstrap(): Promise<void> {
       .then((info) => {
         if (seq !== hoverSeq) return;
         showHoverTooltip(info, clientX, clientY);
+        if (!simbadLookupEnabled) return;
+        simbadTimer = setTimeout(() => {
+          simbadTimer = null;
+          if (seq !== hoverSeq || !hoverInfoEnabled || !simbadLookupEnabled) return;
+          const ac = new AbortController();
+          simbadAbort = ac;
+          void lookupSimbadObject(
+            { id: info.id, raDeg: info.ra_deg, decDeg: info.dec_deg },
+            { signal: ac.signal },
+          ).then((simbad) => {
+            if (seq !== hoverSeq || !simbad) return;
+            showHoverTooltip(info, clientX, clientY, simbad);
+          });
+        }, SIMBAD_DEBOUNCE_MS);
       })
       .catch(() => {
         if (seq === hoverSeq) hideHoverTooltip();

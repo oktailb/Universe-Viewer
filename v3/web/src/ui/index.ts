@@ -557,12 +557,28 @@ export class DomUniverseUiController implements UniverseUiController {
     hoverCheckbox.type = "checkbox";
     hoverCheckbox.checked = false;
     hoverCheckbox.dataset.testid = "hover-info-toggle";
-    hoverCheckbox.addEventListener("change", () => {
-      this.callbacks.onHoverInfoToggle?.(hoverCheckbox.checked);
-    });
     const hoverText = document.createElement("span");
     this.bindText(hoverText, "ui.view.hover_info");
     hoverRow.append(hoverCheckbox, hoverText);
+
+    const simbadRow = document.createElement("label");
+    simbadRow.className = "checkbox-row";
+    const simbadCheckbox = document.createElement("input");
+    simbadCheckbox.type = "checkbox";
+    simbadCheckbox.checked = true;
+    simbadCheckbox.disabled = true;
+    simbadCheckbox.dataset.testid = "simbad-lookup-toggle";
+    simbadCheckbox.addEventListener("change", () => {
+      this.callbacks.onSimbadLookupToggle?.(simbadCheckbox.checked);
+    });
+    const simbadText = document.createElement("span");
+    this.bindText(simbadText, "ui.view.simbad_lookup");
+    simbadRow.append(simbadCheckbox, simbadText);
+
+    hoverCheckbox.addEventListener("change", () => {
+      simbadCheckbox.disabled = !hoverCheckbox.checked;
+      this.callbacks.onHoverInfoToggle?.(hoverCheckbox.checked);
+    });
 
     const centerLabel = document.createElement("label");
     this.bindText(centerLabel, "ui.view.center_label");
@@ -624,6 +640,7 @@ export class DomUniverseUiController implements UniverseUiController {
       earthRow,
       localizeRow,
       hoverRow,
+      simbadRow,
       centerLabel,
       centerRow,
       placeLabel,

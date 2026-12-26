@@ -173,6 +173,7 @@ export interface UiCallbacks {
   onEarthMarkerToggle?: (visible: boolean) => void;
   onLocalizeZoomToggle?: (enabled: boolean) => void;
   onHoverInfoToggle?: (enabled: boolean) => void;
+  onSimbadLookupToggle?: (enabled: boolean) => void;
   onCenterOrigin?: () => void;
   onCenterEarth?: () => void;
   onPlaceCameraOrigin?: () => void;

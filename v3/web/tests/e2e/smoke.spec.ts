@@ -1249,15 +1249,20 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(hud).toContainText("Observateur");
     await expect(hud).toContainText("FOV");
 
-    // 4. Toggle d'infobulle au survol.
+    // 4. Toggle d'infobulle au survol + sous-toggle SIMBAD.
     const hoverToggle = page.getByTestId("hover-info-toggle");
+    const simbadToggle = page.getByTestId("simbad-lookup-toggle");
     await expect(hoverToggle).not.toBeChecked();
+    await expect(simbadToggle).toBeDisabled();
     await hoverToggle.check();
     await expect(hoverToggle).toBeChecked();
+    await expect(simbadToggle).toBeEnabled();
+    await expect(simbadToggle).toBeChecked();
     if (vpBox) {
       await page.mouse.move(vpBox.x + vpBox.width / 2, vpBox.y + vpBox.height / 2);
     }
     await hoverToggle.uncheck();
+    await expect(simbadToggle).toBeDisabled();
     await expect(page.getByTestId("object-hover-tooltip")).toBeHidden();
 
     expect(pageErrors).toEqual([]);

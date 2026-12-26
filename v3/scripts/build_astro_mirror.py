@@ -43,7 +43,14 @@ from typing import Any
 DEFAULT_BASE_URL = "https://oktail.org/astro"
 USER_AGENT = "UniverseViewerMirrorBuilder/1.0 (+https://oktail.org/astro)"
 
-IAU_CSN_URL = "https://raw.githubusercontent.com/cyschneck/iau-star-names/main/iau_data.csv"
+IAU_CSN_URLS = (
+    "https://raw.githubusercontent.com/cyschneck/iau-star-names/main/iau_data.csv",
+    "https://raw.githubusercontent.com/cyschneck/iau-star-names/main/data/iau_data.csv",
+    "https://raw.githubusercontent.com/cyschneck/iau-star-names/main/stars_with_data.csv",
+    "https://raw.githubusercontent.com/mirandadam/iau-starnames/master/catalog_data/IAU-CSN.json",
+    "https://raw.githubusercontent.com/mirandadam/iau-starnames/master/catalog_data/IAU-CSN.csv",
+)
+IAU_CSN_GH_API = "https://api.github.com/repos/cyschneck/iau-star-names/git/trees/HEAD?recursive=1"
 
 HIP_RAW_URLS = (
     "https://cdsarc.cds.unistra.fr/ftp/I/239/hip_main.dat",
@@ -130,14 +137,24 @@ def _norm_key(key: str) -> str:
     return re.sub(r"\s+", " ", key.strip().lower())
 
 
-def parse_iau_csn_rows(csv_text: str) -> dict[str, str]:
-    """Extracts `{hip_id: label}` from IAU CSN CSV exports (handles common header typos)."""
-    name_keys = ("proper names", "proper name", "name", "iau_name", "name/ascii", "ascii")
+def parse_iau_csn_rows(raw_text: str) -> dict[str, str]:
+    """Extracts `{hip_id: label}` from IAU CSN CSV/JSON exports (handles common header typos)."""
+    name_keys = ("proper names", "proper name", "name", "iau_name", "name/ascii", "ascii", "name/diacritics")
     hip_keys = ("hip", "hipparcos", "hip_id", "hip id")
     desig_keys = ("bayer id", "designation", "desgination", "bayer", "desig")
-    reader = csv.DictReader(io.StringIO(csv_text))
+    stripped = raw_text.lstrip()
+    if stripped.startswith("[") or stripped.startswith("{"):
+        parsed = json.loads(stripped)
+        if isinstance(parsed, dict):
+            rows = next((v for v in parsed.values() if isinstance(v, list)), [])
+        else:
+            rows = parsed if isinstance(parsed, list) else []
+    else:
+        rows = list(csv.DictReader(io.StringIO(raw_text)))
     hip_map: dict[str, str] = {}
-    for row in reader:
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
         lowered = {_norm_key(k): ("" if v is None else str(v).strip()) for k, v in row.items() if k}
         name = next((lowered[k] for k in name_keys if lowered.get(k)), "")
         hip_raw = next((lowered[k] for k in hip_keys if lowered.get(k)), "")
@@ -155,25 +172,69 @@ def parse_iau_csn_rows(csv_text: str) -> dict[str, str]:
     return dict(sorted(hip_map.items(), key=lambda kv: int(kv[0])))
 
 
+def _discover_cyschneck_csv_urls() -> list[str]:
+    try:
+        with _http_open(IAU_CSN_GH_API, timeout=15) as resp:
+            tree = json.loads(resp.read().decode("utf-8", errors="replace"))
+        paths = [
+            item["path"]
+            for item in tree.get("tree", [])
+            if isinstance(item, dict)
+            and isinstance(item.get("path"), str)
+            and item["path"].lower().endswith(("iau_data.csv", "stars_with_data.csv", "iau-csn.csv"))
+        ]
+        return [f"https://raw.githubusercontent.com/cyschneck/iau-star-names/HEAD/{p}" for p in paths]
+    except Exception:
+        return []
+
+
 def build_object_names(out_dir: pathlib.Path) -> dict[str, Any]:
     target = out_dir / "object_names.json"
-    print(f"[iau-csn] Downloading {IAU_CSN_URL} ...")
-    with _http_open(IAU_CSN_URL, timeout=30) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
-    hip_map = parse_iau_csn_rows(raw)
-    if not hip_map:
-        raise RuntimeError("No HIP star names parsed from IAU CSN source")
+    hip_map: dict[str, str] = {}
+    used_source = ""
+    candidates = list(IAU_CSN_URLS)
+    tried: set[str] = set()
+    discovered = False
+
+    while candidates:
+        url = candidates.pop(0)
+        if url in tried:
+            continue
+        tried.add(url)
+        try:
+            print(f"[iau-csn] Trying {url} ...")
+            with _http_open(url, timeout=30) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+            parsed_map = parse_iau_csn_rows(raw)
+            if parsed_map:
+                hip_map = parsed_map
+                used_source = url
+                break
+            print(f"[iau-csn] Parsed 0 HIP entries from {url}, trying next ...")
+        except Exception as exc:
+            print(f"[iau-csn] Failed {url} ({exc}), trying next ...")
+        if not candidates and not discovered:
+            discovered = True
+            candidates.extend(_discover_cyschneck_csv_urls())
+
     existing_messier = dict(MESSIER_SEED)
     if target.exists():
         try:
             old = json.loads(target.read_text(encoding="utf-8"))
             if isinstance(old.get("messier"), dict):
                 existing_messier.update(old["messier"])
+            if not hip_map and isinstance(old.get("hip"), dict):
+                hip_map = old["hip"]
+                used_source = old.get("source", "existing local object_names.json")
         except Exception:
             pass
+    if not hip_map:
+        print("[iau-csn] WARNING: all remote IAU CSN URLs failed; writing Messier seed only and continuing.")
+        used_source = "Messier seed (IAU CSN unreachable)"
+
     payload = {
         "version": 1,
-        "source": "IAU Catalog of Star Names (WGSN) + Messier subset",
+        "source": used_source,
         "updatedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "hip": hip_map,
         "messier": existing_messier,
@@ -181,7 +242,7 @@ def build_object_names(out_dir: pathlib.Path) -> dict[str, Any]:
     _atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     size = target.stat().st_size
     print(f"[iau-csn] OK: {len(hip_map)} HIP + {len(existing_messier)} Messier ({size:,} bytes)")
-    return {"path": "object_names.json", "rows": len(hip_map) + len(existing_messier), "bytes": size}
+    return {"path": "object_names.json", "source": used_source, "rows": len(hip_map) + len(existing_messier), "bytes": size}
 
 
 def parse_hip_main_pipe(lines) -> tuple[list[str], int]:

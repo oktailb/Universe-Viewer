@@ -16,6 +16,7 @@ import {
 } from "../svgExport.js";
 import type { Curve2DDto } from "./omegaPlane.js";
 import { createFloatingTitleBar, updateFloatingTitleBar } from "./floatingWindow.js";
+import { buildColormapLutRgba, sampleLutRgbBytes } from "../renderer/colormap.js";
 
 import {
   AXIS_COLOR,
@@ -54,6 +55,7 @@ import {
   type DiagnosticCurveKind,
   type DiagnosticPanelSnapshot,
   type DiagnosticsCallbacks,
+  type HrDiagramReportDto,
   type RadialHomogeneityBinDto,
   type RadialHomogeneityReportDto,
   type RedshiftHistogramBinDto,
@@ -67,6 +69,8 @@ export type {
   CorrelationReportDto,
   DiagnosticCurveKind,
   DiagnosticsCallbacks,
+  HrDiagramReportDto,
+  HrPointDto,
   RadialHomogeneityBinDto,
   RadialHomogeneityReportDto,
   RedshiftHistogramBinDto,
@@ -684,9 +688,17 @@ export class DiagnosticsWindow {
       kind === "redshift_hist" ||
       kind === "radial_homogeneity" ||
       kind === "correlation_xi" ||
-      kind === "correlation_xi_2d";
+      kind === "correlation_xi_2d" ||
+      kind === "hr_diagram";
     if (isGlobalCatalogStat && this.callbacks?.isTiledPartialSample?.()) {
       return { kind, labelKey };
+    }
+    if (kind === "hr_diagram") {
+      return {
+        kind,
+        labelKey,
+        hrDiagram: (await this.callbacks?.fetchHrDiagram?.(selOnly)) ?? null,
+      };
     }
     if (kind === "redshift_hist") {
       return {
@@ -853,12 +865,14 @@ export class DiagnosticsWindow {
     const kinds = this.activeKinds();
     const hasHist = kinds.includes("redshift_hist") || kinds.includes("radial_homogeneity");
     const hasCorr = kinds.includes("correlation_xi") || kinds.includes("correlation_xi_2d");
+    const hasHr = kinds.includes("hr_diagram");
     const hasCosmo = kinds.some(
       (k) =>
         k !== "redshift_hist" &&
         k !== "radial_homogeneity" &&
         k !== "correlation_xi" &&
-        k !== "correlation_xi_2d",
+        k !== "correlation_xi_2d" &&
+        k !== "hr_diagram",
     );
     const hasCatalogStat = hasHist || hasCorr;
 
@@ -866,7 +880,7 @@ export class DiagnosticsWindow {
     if (this.zMaxWrap) this.zMaxWrap.hidden = !hasCosmo;
     if (this.rMaxWrap) this.rMaxWrap.hidden = !hasCorr;
     if (this.binsWrap) this.binsWrap.hidden = !hasCatalogStat;
-    if (this.selectionOnlyRow) this.selectionOnlyRow.hidden = !hasCatalogStat;
+    if (this.selectionOnlyRow) this.selectionOnlyRow.hidden = !(hasCatalogStat || hasHr);
     if (this.schmidtRow) this.schmidtRow.hidden = !hasRadial;
     if (this.corrOptionsRow) this.corrOptionsRow.hidden = !hasCorr;
     if (this.legendObsItem) this.legendObsItem.hidden = !hasHist;
@@ -1357,6 +1371,71 @@ export class DiagnosticsWindow {
         : base2d;
     }
 
+    if (snap.kind === "hr_diagram") {
+      const hr = snap.hrDiagram ?? null;
+      if (!hr || hr.valid_count === 0 || hr.points.length === 0) {
+        return drawEmpty(t("ui.diagnostics.no_stars"));
+      }
+      const plotW = Math.max(10, w - PAD_LEFT_PX - PAD_RIGHT_PX);
+      const plotH = Math.max(10, h - padTop - PAD_BOTTOM_PX);
+      const cSpan = Math.max(1e-4, hr.color_max - hr.color_min);
+      const mSpan = Math.max(1e-4, hr.abs_mag_max - hr.abs_mag_min);
+      const cLo = hr.color_min - cSpan * 0.05;
+      const cHi = hr.color_max + cSpan * 0.05;
+      // Inverted Y axis: bright stars (smaller/negative M) sit at the top.
+      const mLo = hr.abs_mag_min - mSpan * 0.06;
+      const mHi = hr.abs_mag_max + mSpan * 0.06;
+
+      ctx.strokeStyle = GRID_COLOR;
+      ctx.lineWidth = 1;
+      for (let g = 0; g <= 4; g += 1) {
+        const gy = ry + padTop + (g / 4) * plotH;
+        const gx = rx + PAD_LEFT_PX + (g / 4) * plotW;
+        ctx.beginPath();
+        ctx.moveTo(rx + PAD_LEFT_PX, gy);
+        ctx.lineTo(rx + PAD_LEFT_PX + plotW, gy);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(gx, ry + padTop);
+        ctx.lineTo(gx, ry + padTop + plotH);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = AXIS_COLOR;
+      ctx.strokeRect(rx + PAD_LEFT_PX, ry + padTop, plotW, plotH);
+
+      const lut = buildColormapLutRgba("stellar_bv", 257);
+      const dotR = hr.points.length > 2000 ? 1.4 : hr.points.length > 400 ? 2.0 : 3.2;
+      for (const pt of hr.points) {
+        const tCol = (pt.color_index - hr.color_min) / cSpan;
+        const [r, g, b] = sampleLutRgbBytes(lut, tCol);
+        const px = rx + PAD_LEFT_PX + ((pt.color_index - cLo) / (cHi - cLo)) * plotW;
+        const py = ry + padTop + ((pt.abs_mag - mLo) / (mHi - mLo)) * plotH;
+        ctx.fillStyle = `rgba(${r},${g},${b},0.88)`;
+        ctx.beginPath();
+        ctx.arc(px, py, dotR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = AXIS_COLOR;
+      ctx.font = "9.5px system-ui, sans-serif";
+      ctx.textAlign = "right";
+      ctx.fillText(mLo.toFixed(1), rx + PAD_LEFT_PX - 4, ry + padTop + 8);
+      ctx.fillText(mHi.toFixed(1), rx + PAD_LEFT_PX - 4, ry + padTop + plotH);
+      ctx.textAlign = "center";
+      ctx.fillText(cLo.toFixed(2), rx + PAD_LEFT_PX + 10, ry + h - 6);
+      ctx.fillText("BP−RP / B−V", rx + PAD_LEFT_PX + plotW / 2, ry + h - 6);
+      ctx.fillText(cHi.toFixed(2), rx + PAD_LEFT_PX + plotW - 12, ry + h - 6);
+
+      return t("ui.diagnostics.hr_summary", {
+        valid: hr.valid_count,
+        total: hr.total_count,
+        mMin: hr.abs_mag_min.toFixed(1),
+        mMax: hr.abs_mag_max.toFixed(1),
+        cMin: hr.color_min.toFixed(2),
+        cMax: hr.color_max.toFixed(2),
+      });
+    }
+
     const curveA = snap.curveA ?? null;
     const curveB = snap.curveB ?? null;
     const allPts = [...(curveA?.points ?? []), ...(curveB?.points ?? [])];
@@ -1642,6 +1721,33 @@ export class DiagnosticsWindow {
         `<text x="${PAD_LEFT_PX - 4}" y="${padTop + 8}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">${escapeSvgText(rep2d.r_para_max_mpc.toPrecision(3))}</text>`,
         `<text x="${PAD_LEFT_PX - 4}" y="${padTop + plotH}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">0</text>`,
         `<text x="${(PAD_LEFT_PX + hmW / 2).toFixed(1)}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">r⊥ [Mpc]</text>`,
+      );
+    } else if (snap.kind === "hr_diagram" && snap.hrDiagram && snap.hrDiagram.points.length > 0) {
+      const hr = snap.hrDiagram;
+      const cSpan = Math.max(1e-4, hr.color_max - hr.color_min);
+      const mSpan = Math.max(1e-4, hr.abs_mag_max - hr.abs_mag_min);
+      const cLo = hr.color_min - cSpan * 0.05;
+      const cHi = hr.color_max + cSpan * 0.05;
+      const mLo = hr.abs_mag_min - mSpan * 0.06;
+      const mHi = hr.abs_mag_max + mSpan * 0.06;
+      out.push(
+        `<rect x="${PAD_LEFT_PX}" y="${padTop}" width="${plotW.toFixed(1)}" height="${plotH.toFixed(1)}" fill="none" stroke="${pal.border}"/>`,
+      );
+      const lut = buildColormapLutRgba("stellar_bv", 257);
+      const dotR = hr.points.length > 2000 ? 1.3 : hr.points.length > 400 ? 1.8 : 2.6;
+      for (const pt of hr.points) {
+        const tCol = (pt.color_index - hr.color_min) / cSpan;
+        const [r, g, b] = sampleLutRgbBytes(lut, tCol);
+        const px = PAD_LEFT_PX + ((pt.color_index - cLo) / (cHi - cLo)) * plotW;
+        const py = padTop + ((pt.abs_mag - mLo) / (mHi - mLo)) * plotH;
+        out.push(
+          `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${dotR}" fill="rgb(${r},${g},${b})" fill-opacity="0.88"/>`,
+        );
+      }
+      out.push(
+        `<text x="${PAD_LEFT_PX - 4}" y="${padTop + 8}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">${escapeSvgText(mLo.toFixed(1))}</text>`,
+        `<text x="${PAD_LEFT_PX - 4}" y="${padTop + plotH}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">${escapeSvgText(mHi.toFixed(1))}</text>`,
+        `<text x="${(PAD_LEFT_PX + plotW / 2).toFixed(1)}" y="${h - 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="${pal.axisText}">BP−RP / B−V</text>`,
       );
     } else {
       const allPts = [...(snap.curveA?.points ?? []), ...(snap.curveB?.points ?? [])];

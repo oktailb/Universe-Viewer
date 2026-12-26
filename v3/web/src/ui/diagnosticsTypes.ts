@@ -15,7 +15,23 @@ export type DiagnosticCurveKind =
   | "redshift_hist"
   | "radial_homogeneity"
   | "correlation_xi"
-  | "correlation_xi_2d";
+  | "correlation_xi_2d"
+  | "hr_diagram";
+
+export interface HrPointDto {
+  color_index: number;
+  abs_mag: number;
+}
+
+export interface HrDiagramReportDto {
+  total_count: number;
+  valid_count: number;
+  color_min: number;
+  color_max: number;
+  abs_mag_min: number;
+  abs_mag_max: number;
+  points: HrPointDto[];
+}
 
 export interface RedshiftHistogramBinDto {
   z_low: number;
@@ -112,6 +128,7 @@ export interface DiagnosticsCallbacks {
       | "volume_distortion"
       | "correlation_xi"
       | "correlation_xi_2d"
+      | "hr_diagram"
     >,
     zMax: number,
   ): Curve2DDto | null | Promise<Curve2DDto | null>;
@@ -137,6 +154,9 @@ export interface DiagnosticsCallbacks {
     selectionOnly: boolean,
     opts?: { empiricalNz?: boolean; useExternalRandoms?: boolean },
   ): Correlation2DReportDto | null | Promise<Correlation2DReportDto | null>;
+  fetchHrDiagram?(
+    selectionOnly: boolean,
+  ): HrDiagramReportDto | null | Promise<HrDiagramReportDto | null>;
   loadRandomCatalogFile?(file: File): Promise<number>;
   clearRandomCatalog?(): Promise<void>;
   isTiledPartialSample?(): boolean;
@@ -155,6 +175,7 @@ export interface DiagnosticPanelSnapshot {
   radial?: RadialHomogeneityReportDto | null;
   correlation?: CorrelationReportDto | null;
   correlation2d?: Correlation2DReportDto | null;
+  hrDiagram?: HrDiagramReportDto | null;
 }
 
 export const CURVE_DEFS: readonly { kind: DiagnosticCurveKind; labelKey: string; shortLabel: string }[] = [
@@ -168,6 +189,7 @@ export const CURVE_DEFS: readonly { kind: DiagnosticCurveKind; labelKey: string;
   { kind: "radial_homogeneity", labelKey: "ui.diagnostics.kind.radial_homogeneity", shortLabel: "V/Vmax" },
   { kind: "correlation_xi", labelKey: "ui.diagnostics.kind.correlation_xi", shortLabel: "ξ(r)" },
   { kind: "correlation_xi_2d", labelKey: "ui.diagnostics.kind.correlation_xi_2d", shortLabel: "ξ(r⊥,r∥)" },
+  { kind: "hr_diagram", labelKey: "ui.diagnostics.kind.hr_diagram", shortLabel: "HR (M/C)" },
 ];
 
 export const CURVE_LABEL_KEY_BY_KIND = new Map<DiagnosticCurveKind, string>(

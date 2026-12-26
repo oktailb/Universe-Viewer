@@ -19,6 +19,7 @@ import type {
 import type {
   Correlation2DReportDto,
   CorrelationReportDto,
+  HrDiagramReportDto,
   RadialHomogeneityReportDto,
   RedshiftHistogramDto,
 } from "./ui/diagnosticsWindow.js";
@@ -227,6 +228,7 @@ export interface WasmSessionHandle {
     empiricalNz: boolean,
     useExternalRandoms: boolean,
   ): Correlation2DReportDto;
+  compute_hr_diagram?(mask: Uint8Array, maxPoints: number): HrDiagramReportDto;
   load_random_catalog(raw: string, format: string): number;
   load_random_catalog_bytes(bytes: Uint8Array, format: string): number;
   clear_random_catalog(): void;
@@ -1131,6 +1133,10 @@ export class WasmSessionClient {
       ]);
     }
     return this.rpc("compute_correlation_xi_2d", [mask, binsPerp, binsPara, rMaxMpc, includeB]);
+  }
+
+  computeHrDiagram(mask: Uint8Array, maxPoints = 12_000): Promise<HrDiagramReportDto> {
+    return this.rpc("compute_hr_diagram", [mask, maxPoints]);
   }
 
   /** Synchronously returns the latest cached tile registry snapshot. */

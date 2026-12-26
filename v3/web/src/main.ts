@@ -71,6 +71,7 @@ import {
   type Correlation2DReportDto,
   type CorrelationReportDto,
   type DiagnosticCurveKind,
+  type HrDiagramReportDto,
   type RadialHomogeneityReportDto,
   type RedshiftHistogramDto,
 } from "./ui/diagnosticsWindow.js";
@@ -2097,6 +2098,7 @@ export async function bootstrap(): Promise<void> {
             | "volume_distortion"
             | "correlation_xi"
             | "correlation_xi_2d"
+            | "hr_diagram"
           >,
           zMax: number,
         ): Promise<Curve2DDto | null> => {
@@ -2213,6 +2215,15 @@ export async function bootstrap(): Promise<void> {
               opts?.empiricalNz ?? false,
               opts?.useExternalRandoms ?? false,
             );
+          } catch {
+            return null;
+          }
+        },
+        fetchHrDiagram: async (selectionOnly: boolean): Promise<HrDiagramReportDto | null> => {
+          if (!session || session.objectCount() === 0) return null;
+          const mask = selectionOnly && selectionLockedMask ? selectionLockedMask : new Uint8Array(0);
+          try {
+            return await session.computeHrDiagram(mask, 12_000);
           } catch {
             return null;
           }

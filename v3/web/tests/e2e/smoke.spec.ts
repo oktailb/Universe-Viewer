@@ -1311,6 +1311,11 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("color-legend")).toContainText("O/B");
     await expect(page.getByTestId("color-legend")).toContainText("K/M");
 
+    // 4. Diagramme Hertzsprung–Russell (M vs BP-RP) dans la fenêtre Graphes.
+    await page.getByTestId("diagnostics-toggle").click();
+    await page.getByTestId("diagnostics-kind-select").selectOption("hr_diagram");
+    await expect(page.getByTestId("diagnostics-status")).toContainText("4 / 4");
+
     expect(pageErrors).toEqual([]);
   });
 });

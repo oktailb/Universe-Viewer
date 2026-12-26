@@ -49,11 +49,10 @@ import {
   compileShader,
 } from "./shaders.js";
 import {
-  FAR_CLIP_MPC,
   FOV_Y_RAD,
-  NEAR_CLIP_MPC,
   buildMvpMatrix,
   computeCameraBasis,
+  computeClipPlanes,
   computeTileLodStride,
   extractFrustumPlanes,
   sphereIntersectsFrustum,
@@ -77,15 +76,16 @@ export {
 export {
   buildMvpMatrix,
   computeCameraBasis,
+  computeClipPlanes,
   computeTileLodStride,
   extractFrustumPlanes,
   sphereIntersectsFrustum,
   type CameraBasis,
 } from "./frustum.js";
 const POSITION_STRIDE = 3;
-const DEFAULT_CAMERA_DISTANCE_MPC = 12000;
-const MIN_CAMERA_DISTANCE_MPC = 500;
-const MAX_CAMERA_DISTANCE_MPC = 60000;
+export const DEFAULT_CAMERA_DISTANCE_MPC = 12000;
+export const MIN_CAMERA_DISTANCE_MPC = 5;
+export const MAX_CAMERA_DISTANCE_MPC = 300000;
 const CAMERA_ZOOM_STEP = 1.12;
 const ORBIT_SENSITIVITY_RAD_PER_PX = 0.008;
 const MAX_PITCH_RAD = Math.PI / 2 - 0.02;
@@ -567,9 +567,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     };
   }
 
-  getCameraViewState(): { distance: number; target: [number, number, number] } {
+  getCameraViewState(): { distance: number; zoomFactor: number; target: [number, number, number] } {
     return {
       distance: this.distance,
+      zoomFactor: DEFAULT_CAMERA_DISTANCE_MPC / Math.max(MIN_CAMERA_DISTANCE_MPC, this.distance),
       target: [this.targetX, this.targetY, this.targetZ],
     };
   }
@@ -1427,6 +1428,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
     const useGlMvp = this.gl !== null && this.program !== null;
     const aspect = vpWidth / Math.max(1, rect.height);
+    const clip = computeClipPlanes(this.distance);
     const mvp = useGlMvp
       ? buildMvpMatrix(
           this.yaw,
@@ -1437,6 +1439,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
           this.targetX,
           this.targetY,
           this.targetZ,
+          clip.near,
+          clip.far,
         )
       : null;
     const basis = mvp
@@ -1538,6 +1542,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const aspect = width / Math.max(1, height);
+    const clip = computeClipPlanes(this.distance);
     const mvp = buildMvpMatrix(
       this.yaw,
       this.pitch,
@@ -1547,6 +1552,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.targetX,
       this.targetY,
       this.targetZ,
+      clip.near,
+      clip.far,
     );
     const pointPx = Math.max(0.5, this.appearance.pointSizePx) * this.currentDpr;
     const baseAlpha = Math.max(0.02, Math.min(1, this.appearance.opacity));
@@ -2335,6 +2342,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       pAlphaB: number,
       panelBg: string,
     ): void => {
+      const clip = computeClipPlanes(this.distance);
       const mvp = buildMvpMatrix(
         this.yaw,
         this.pitch,
@@ -2344,6 +2352,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         this.targetX,
         this.targetY,
         this.targetZ,
+        clip.near,
+        clip.far,
       );
       const projectPt = (x: number, y: number, z: number): [number, number, number] | null => {
         const w = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];

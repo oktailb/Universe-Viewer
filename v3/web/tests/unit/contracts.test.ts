@@ -23,6 +23,11 @@ import { CameraTileScheduler, tileKeyCanonicalId } from "../../src/tileScheduler
 import { compressCatalogCsv, compressCatalogCsvStream } from "../../src/catalogStorage.js";
 import { getSourceFreshnessPolicy, PersistentTileCache } from "../../src/tileCache.js";
 import {
+  DEFAULT_CAMERA_DISTANCE_MPC,
+  MAX_CAMERA_DISTANCE_MPC,
+  MIN_CAMERA_DISTANCE_MPC,
+  buildMvpMatrix,
+  computeClipPlanes,
   computeCrossfadeAlphas,
   computeTileLodStride,
   extractFrustumPlanes,
@@ -967,5 +972,29 @@ describe("Frontend contracts", () => {
     expect(normalizeScalarToT(0, bounds)).toBeCloseTo(0.5, 6);
     const lut = buildColormapLutRgba("doppler", 257);
     expect(sampleLutRgbBytes(lut, 0.5)).toEqual([241, 245, 249]);
+  });
+
+  it("supports extended 100x closer and 5x farther zoom with dynamic clip planes", () => {
+    expect(MIN_CAMERA_DISTANCE_MPC).toBe(5);
+    expect(MAX_CAMERA_DISTANCE_MPC).toBe(300000);
+    expect(DEFAULT_CAMERA_DISTANCE_MPC).toBe(12000);
+
+    const closeClip = computeClipPlanes(MIN_CAMERA_DISTANCE_MPC);
+    expect(closeClip.near).toBeCloseTo(0.1, 6);
+    expect(closeClip.far).toBeGreaterThanOrEqual(200000);
+
+    const midClip = computeClipPlanes(DEFAULT_CAMERA_DISTANCE_MPC);
+    expect(midClip.near).toBe(10);
+    expect(midClip.far).toBe(200000);
+
+    const farClip = computeClipPlanes(MAX_CAMERA_DISTANCE_MPC);
+    expect(farClip.near).toBe(10);
+    expect(farClip.far).toBeGreaterThanOrEqual(MAX_CAMERA_DISTANCE_MPC * 4);
+
+    const mvpClose = buildMvpMatrix(0, 0, 0, MIN_CAMERA_DISTANCE_MPC, 16 / 9);
+    const mvpFar = buildMvpMatrix(0, 0, 0, MAX_CAMERA_DISTANCE_MPC, 16 / 9);
+    expect(Array.from(mvpClose).every(Number.isFinite)).toBe(true);
+    expect(Array.from(mvpFar).every(Number.isFinite)).toBe(true);
+    expect(t("ui.camera.hud_zoom", { zoom: "2400", distance: "5.0" })).toContain("2400");
   });
 });

@@ -107,7 +107,7 @@ const TOPOLOGY_FRAME_ALPHA = 0.52;
 
 const AXIS_COUNT = 4;
 const MIN_AXIS_ZOOM = 0.25;
-const MAX_AXIS_ZOOM = 25;
+const MAX_AXIS_ZOOM = 2500;
 const AXIS_ZOOM_STEP = 1.15;
 
 

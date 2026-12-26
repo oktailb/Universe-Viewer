@@ -6,6 +6,14 @@ export const FOV_Y_RAD = Math.PI / 3;
 export const NEAR_CLIP_MPC = 10;
 export const FAR_CLIP_MPC = 200000;
 
+/** Computes dynamic near/far clip planes scaled to the camera distance. */
+export function computeClipPlanes(distance: number): { near: number; far: number } {
+  const safeDist = Math.max(0.1, Number.isFinite(distance) ? distance : 12000);
+  const near = Math.max(0.1, Math.min(NEAR_CLIP_MPC, safeDist * 0.01));
+  const far = Math.max(FAR_CLIP_MPC, safeDist * 4);
+  return { near, far };
+}
+
 /** Extracts 6 normalized frustum planes (`[a, b, c, d]`, ax + by + cz + d >= 0 inside) from column-major `mvp`. */
 export function extractFrustumPlanes(mvp: Float32Array): Float32Array {
   const planes = new Float32Array(24);
@@ -139,6 +147,8 @@ export function buildMvpMatrix(
   targetX = 0,
   targetY = 0,
   targetZ = 0,
+  nearClip?: number,
+  farClip?: number,
 ): Float32Array {
   const { ex, ey, ez, rx, ry, rz, ux, uy, uz, fx, fy, fz } = computeCameraBasis(
     yaw,
@@ -163,13 +173,16 @@ export function buildMvpMatrix(
   ]);
 
   // Perspective projection (column-major).
+  const clip = computeClipPlanes(distance);
+  const near = nearClip ?? clip.near;
+  const far = farClip ?? clip.far;
   const f = 1 / Math.tan(FOV_Y_RAD / 2);
-  const nf = 1 / (NEAR_CLIP_MPC - FAR_CLIP_MPC);
+  const nf = 1 / (near - far);
   const proj = new Float32Array([
     f / aspect, 0, 0, 0,
     0, f, 0, 0,
-    0, 0, (FAR_CLIP_MPC + NEAR_CLIP_MPC) * nf, -1,
-    0, 0, 2 * FAR_CLIP_MPC * NEAR_CLIP_MPC * nf, 0,
+    0, 0, (far + near) * nf, -1,
+    0, 0, 2 * far * near * nf, 0,
   ]);
 
   const mvp = new Float32Array(16);

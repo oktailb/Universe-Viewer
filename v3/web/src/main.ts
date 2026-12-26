@@ -168,6 +168,7 @@ export async function bootstrap(): Promise<void> {
   const domainWarningBannerEl = document.querySelector<HTMLElement>(
     "[data-testid='domain-warning-banner']",
   );
+  const cameraHudEl = document.querySelector<HTMLElement>("[data-testid='camera-hud']");
   const appTitleEl = document.getElementById("app-title");
   const onlineWindowEl = document.querySelector<HTMLElement>(
     "[data-testid='online-catalog-window']",
@@ -258,6 +259,26 @@ export async function bootstrap(): Promise<void> {
   let epochSlice: EpochSliceState = { enabled: false, minGyr: 0, maxGyr: 14, isolate: false };
   let isoParams: IsotropicConeParams = { ...DEFAULT_ISOTROPIC_PARAMS };
   let isoEnabled = false;
+  const updateCameraHud = (): void => {
+    if (!cameraHudEl) return;
+    if (activeViewMode === "six") {
+      cameraHudEl.hidden = true;
+      return;
+    }
+    cameraHudEl.hidden = false;
+    const view = renderer.getCameraViewState();
+    const factorStr =
+      view.zoomFactor >= 100
+        ? Math.round(view.zoomFactor).toString()
+        : view.zoomFactor >= 10
+          ? view.zoomFactor.toFixed(1)
+          : view.zoomFactor.toFixed(2);
+    const distStr =
+      view.distance < 100
+        ? view.distance.toFixed(1)
+        : Math.round(view.distance).toLocaleString(activeLocale());
+    cameraHudEl.textContent = t("ui.camera.hud_zoom", { zoom: factorStr, distance: distStr });
+  };
   let activeViewMode: ViewMode = "morph";
   let frameDeg: ObserverFrameDeg = { ...INITIAL_OBSERVER_FRAME_DEG };
   let activeAngleUnit: AngleUnit = "deg";
@@ -1502,6 +1523,7 @@ export async function bootstrap(): Promise<void> {
       }
       ui?.setProjection3dVisible(!isSix);
       renderer.setViewMode(mode);
+      updateCameraHud();
       if (isSix && appearance.colorBy !== "solid" && cachedScalarsA.length !== activeObjectCount()) {
         dirtyScalarsA = true;
         dirtyScalarsB = abEnabled;
@@ -2487,6 +2509,7 @@ export async function bootstrap(): Promise<void> {
   onLocaleChange(() => {
     syncHeaderLocale();
     updateDomainBanner();
+    updateCameraHud();
     ui?.refreshLocale();
     sixViews.refreshLocale();
     colorsController?.refreshLocale();
@@ -2533,8 +2556,10 @@ export async function bootstrap(): Promise<void> {
       },
     });
     renderer.setOnCameraChange?.(() => {
+      updateCameraHud();
       tileScheduler?.notifyCameraMoved();
     });
+    updateCameraHud();
     aboutController?.refresh();
     setStatusReady();
 

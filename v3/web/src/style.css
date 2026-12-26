@@ -510,6 +510,23 @@ input[type="file"]::file-selector-button:hover {
   flex-shrink: 0;
 }
 
+.camera-hud {
+  position: absolute;
+  bottom: 1.25rem;
+  left: 1.25rem;
+  z-index: 4;
+  pointer-events: none;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  background: rgba(15, 21, 33, 0.78);
+  border: 1px solid rgba(94, 194, 247, 0.32);
+  color: var(--text);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(4px);
+}
+
 .report-domain-warning {
   font-size: 0.82rem;
   color: #9f1239;

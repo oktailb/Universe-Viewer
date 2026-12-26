@@ -139,6 +139,7 @@ export interface CosmographyRenderer {
   setEarthPositions?(a: readonly [number, number, number], b: readonly [number, number, number]): void;
   focusTarget?(target: readonly [number, number, number] | null): void;
   getCameraFrustumState?(): CameraFrustumSnapshot;
+  getCameraViewState?(): { distance: number; zoomFactor: number; target: [number, number, number] };
   setOnCameraChange?(cb: (() => void) | null): void;
   setObserverFrame(raRad: number, decRad: number, betaRad: number): void;
   setOnFrameDrag?(cb: FrameDragCallback | null): void;

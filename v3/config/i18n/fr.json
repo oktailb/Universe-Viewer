@@ -147,6 +147,7 @@
     "ui.view.center_origin": "Origine (0,0)",
     "ui.view.center_earth": "Terre",
     "ui.view.center_selection": "Sélection",
+    "ui.camera.hud_zoom": "Zoom {zoom}× · {distance} Mpc",
     "ui.view.radial_mode.label": "Distance radiale",
     "ui.view.radial_mode.comoving": "Comobile d_C(z)",
     "ui.view.radial_mode.angular_diameter": "Diamètre angulaire d_A(z)",

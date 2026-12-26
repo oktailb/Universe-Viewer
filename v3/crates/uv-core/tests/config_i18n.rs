@@ -282,6 +282,30 @@ fn all_emitted_i18n_keys_exist_in_fr_catalog() {
         .map(String::from),
     );
 
+    for (source_name, source) in [
+        ("uv-ffi/src/lib.rs", include_str!("../../uv-ffi/src/lib.rs")),
+        ("uv-py/src/lib.rs", include_str!("../../uv-py/src/lib.rs")),
+    ] {
+        let mut rest = source;
+        while let Some(pos) = rest.find("\"error.") {
+            let after_quote = &rest[pos + 1..];
+            let Some(end_quote) = after_quote.find('"') else {
+                break;
+            };
+            let key = &after_quote[..end_quote];
+            if key
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_')
+            {
+                assert!(
+                    catalog.messages.contains_key(key),
+                    "missing i18n key in v3/config/i18n/fr.json (emitted by {source_name}): {key}"
+                );
+            }
+            rest = &after_quote[end_quote + 1..];
+        }
+    }
+
     for key in keys {
         assert!(
             catalog.messages.contains_key(&key),

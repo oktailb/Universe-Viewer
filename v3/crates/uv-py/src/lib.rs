@@ -131,7 +131,7 @@ fn list_models() -> Vec<String> {
 #[pyfunction]
 fn healpix_ang2pix_ring(order: u8, ra_rad: f64, dec_rad: f64) -> PyResult<u64> {
     if order > MAX_SUPPORTED_HEALPIX_ORDER {
-        return Err(PyValueError::new_err("error.tiles.invalid_healpix_order"));
+        return Err(PyValueError::new_err("error.tile.invalid_order"));
     }
     ang2pix_ring(1u64 << order, ra_rad, dec_rad).map_err(|k| PyValueError::new_err(k))
 }
@@ -139,7 +139,7 @@ fn healpix_ang2pix_ring(order: u8, ra_rad: f64, dec_rad: f64) -> PyResult<u64> {
 #[pyfunction]
 fn healpix_pix2ang_ring(order: u8, pix: u64) -> PyResult<(f64, f64)> {
     if order > MAX_SUPPORTED_HEALPIX_ORDER {
-        return Err(PyValueError::new_err("error.tiles.invalid_healpix_order"));
+        return Err(PyValueError::new_err("error.tile.invalid_order"));
     }
     pix2ang_ring(1u64 << order, pix).map_err(|k| PyValueError::new_err(k))
 }
@@ -147,7 +147,7 @@ fn healpix_pix2ang_ring(order: u8, pix: u64) -> PyResult<(f64, f64)> {
 #[pyfunction]
 fn healpix_query_disc(order: u8, ra_rad: f64, dec_rad: f64, radius_rad: f64) -> PyResult<Vec<u64>> {
     if order > MAX_SUPPORTED_HEALPIX_ORDER {
-        return Err(PyValueError::new_err("error.tiles.invalid_healpix_order"));
+        return Err(PyValueError::new_err("error.tile.invalid_order"));
     }
     query_disc_ring(1u64 << order, ra_rad, dec_rad, radius_rad)
         .map_err(|k| PyValueError::new_err(k))

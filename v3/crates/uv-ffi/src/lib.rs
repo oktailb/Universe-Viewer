@@ -454,7 +454,7 @@ pub unsafe extern "C" fn uv_healpix_ang2pix_ring(
         return set_last_error("error.ffi.null_pointer");
     }
     if order > MAX_SUPPORTED_HEALPIX_ORDER {
-        return set_last_error("error.tiles.invalid_healpix_order");
+        return set_last_error("error.tile.invalid_order");
     }
     let nside = 1u64 << order;
     match ang2pix_ring(nside, ra_rad, dec_rad) {
@@ -483,7 +483,7 @@ pub unsafe extern "C" fn uv_healpix_pix2ang_ring(
         return set_last_error("error.ffi.null_pointer");
     }
     if order > MAX_SUPPORTED_HEALPIX_ORDER {
-        return set_last_error("error.tiles.invalid_healpix_order");
+        return set_last_error("error.tile.invalid_order");
     }
     let nside = 1u64 << order;
     match pix2ang_ring(nside, pix) {
@@ -509,7 +509,7 @@ pub extern "C" fn uv_healpix_query_disc(
 ) -> UvU64Buffer {
     clear_last_error();
     if order > MAX_SUPPORTED_HEALPIX_ORDER {
-        set_last_error("error.tiles.invalid_healpix_order");
+        set_last_error("error.tile.invalid_order");
         return UvU64Buffer::empty();
     }
     let nside = 1u64 << order;

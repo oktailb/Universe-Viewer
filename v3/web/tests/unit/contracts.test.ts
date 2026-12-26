@@ -1177,6 +1177,18 @@ describe("Frontend contracts", () => {
       );
       expect(filtered).toHaveLength(1);
       expect(filtered[0].label).toBe("vizier-naoj");
+
+      // Ensure Vite dev proxy keys never shadow longer sibling prefixes.
+      const fs = await import("node:fs");
+      const path = await import("node:path");
+      const viteSrc = fs.readFileSync(path.resolve(process.cwd(), "vite.config.ts"), "utf8");
+      const keys = Array.from(viteSrc.matchAll(/"(\/api\/tap-proxy\/[^"]+)":/g), (m) => m[1]);
+      expect(keys.length).toBeGreaterThanOrEqual(7);
+      for (let i = 0; i < keys.length; i += 1) {
+        for (let j = i + 1; j < keys.length; j += 1) {
+          expect(keys[j].startsWith(keys[i])).toBe(false);
+        }
+      }
     } finally {
       globalThis.fetch = origFetch;
       resetVizierFallbackState();

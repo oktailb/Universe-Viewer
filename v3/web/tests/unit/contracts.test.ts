@@ -1060,4 +1060,129 @@ describe("Frontend contracts", () => {
     expect(sampleLutRgbBytes(lut, 0.0)).toEqual([155, 176, 255]);
     expect(sampleLutRgbBytes(lut, 1.0)).toEqual([255, 123, 74]);
   });
+
+  it("retries partially bisected tiles after a failed sub-slice instead of keeping them incomplete", async () => {
+    const cacheStore = new Map<string, string>();
+    const tileCache = {
+      verifySourceVersionIfDue: async () => {},
+      getFreshTile: async (id: string) => {
+        const csvText = cacheStore.get(id);
+        return csvText ? { csvText } : null;
+      },
+      putTile: async (id: string, _src: string, _hash: string, raw: string) => {
+        cacheStore.set(id, raw);
+      },
+    } as unknown as PersistentTileCache;
+
+    const mockKey = {
+      source_id: "sdss_qso",
+      filters_hash: "f1",
+      healpix_order: 2,
+      pix_id: 7,
+      z_shell_idx: 0,
+      lod_tier: 0,
+    };
+    const cid = tileKeyCanonicalId(mockKey);
+    const resident = new Map<string, string>();
+    let upsertCalls = 0;
+    const fakeSession = {
+      getCachedTileStats: () => ({
+        tiled_mode: true,
+        tile_count: resident.size,
+        resident_objects: resident.size,
+        ram_bytes_estimate: 0,
+        max_resident_objects: 100000,
+        gpu_display_cap: 100000,
+        evictions_total: 0,
+        tile_ids: Array.from(resident.keys()),
+      }),
+      planCameraTiles: async () => ({
+        active_order: 2,
+        load_tiles: [
+          {
+            key: mockKey,
+            query_cone: { ra_deg: 45, dec_deg: -15, cone_radius_deg: 5, z_lo: 0.1, z_hi: 1.1 },
+            priority_score: 0,
+          },
+        ],
+        keep_tile_ids: [cid],
+      }),
+      touchTiles: async () => fakeSession.getCachedTileStats(),
+      evictTilesLru: async () => fakeSession.getCachedTileStats(),
+      hasTile: async (id: string) => resident.has(id),
+      upsertCatalogTile: async (key: typeof mockKey, raw: string) => {
+        upsertCalls += 1;
+        resident.set(tileKeyCanonicalId(key), raw);
+        return fakeSession.getCachedTileStats();
+      },
+      appendCatalogTileChunk: async (key: typeof mockKey, raw: string) => {
+        const k = tileKeyCanonicalId(key);
+        resident.set(k, `${resident.get(k) ?? ""}\n${raw}`);
+        return fakeSession.getCachedTileStats();
+      },
+    };
+
+    const makeCsvRows = (n: number, z: number): string =>
+      ["objid,ra,dec,z", ...Array.from({ length: n }, (_, i) => `Q${i},45,-15,${z}`)].join("\n");
+
+    let callNum = 0;
+    let failThird = true;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      callNum += 1;
+      if (callNum === 1) return new Response(makeCsvRows(50, 0.5), { status: 200 });
+      if (callNum === 2) return new Response(makeCsvRows(10, 0.3), { status: 200 });
+      if (failThird && callNum === 3) {
+        return new Response("boom", { status: 500 });
+      }
+      return new Response(makeCsvRows(10, 0.8), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const errors: unknown[] = [];
+    try {
+      const scheduler = new CameraTileScheduler(
+        {
+          session: fakeSession as unknown as import("../../src/wasmClient.js").WasmSessionClient,
+          tileCache,
+          getCameraFrustum: () => ({
+            target: [0, 0, 0],
+            eye: [0, 0, 1000],
+            distance: 1000,
+            fovYRad: Math.PI / 3,
+            aspect: 1.5,
+          }),
+          isSixViews: () => false,
+          getActiveSlot: () => "A",
+          onTilesUpdated: () => {},
+          onStatusChange: () => {},
+          onError: (err) => errors.push(err),
+        },
+        { debounceMs: 5, maxConcurrent: 1 },
+      );
+
+      scheduler.start({
+        ...DEFAULT_ONLINE_QUERY_PARAMS,
+        sliceSize: 50,
+        delayMs: 0,
+        zMin: 0.1,
+        zMax: 1.1,
+      });
+      await new Promise((r) => setTimeout(r, 120));
+      // Lower half was upserted, upper half failed -> must NOT be cached yet.
+      expect(resident.has(cid)).toBe(true);
+      expect(cacheStore.has(cid)).toBe(false);
+      expect(errors.length).toBeGreaterThanOrEqual(1);
+
+      // Re-plan after failure: scheduler must retry the partial tile and replace it cleanly.
+      failThird = false;
+      callNum = 0;
+      scheduler.notifyCameraMoved();
+      await new Promise((r) => setTimeout(r, 120));
+      expect(upsertCalls).toBe(2);
+      expect(cacheStore.has(cid)).toBe(true);
+      scheduler.stop();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

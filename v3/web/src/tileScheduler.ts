@@ -65,6 +65,7 @@ export class CameraTileScheduler {
   private activeOrder = 1;
   private queue: PlannedTileDto[] = [];
   private readonly inflight = new Map<string, AbortController>();
+  private readonly partialTileIds = new Set<string>();
   private lastNetworkDoneMs = 0;
   private planning = false;
   private replanPending = false;
@@ -99,6 +100,7 @@ export class CameraTileScheduler {
 
   start(params: OnlineQueryParams): void {
     this.stopRequestsOnly();
+    this.partialTileIds.clear();
     this.params = { ...params };
     this.filtersHash = computeOnlineFiltersHash(params);
     this.running = true;
@@ -200,7 +202,7 @@ export class CameraTileScheduler {
         if (this.inflight.has(id)) {
           continue;
         }
-        const resident = await this.deps.session.hasTile(id);
+        const resident = !this.partialTileIds.has(id) && (await this.deps.session.hasTile(id));
         if (!resident) {
           nextQueue.push(planned);
         }
@@ -389,6 +391,9 @@ export class CameraTileScheduler {
               true,
             );
         firstAcceptedChunk = false;
+        if (subStack.length > 0) {
+          this.partialTileIds.add(canonicalId);
+        }
         if (rowCount > 0 || stats.tile_count > 0) {
           this.deps.onTilesUpdated(stats);
         }
@@ -398,6 +403,7 @@ export class CameraTileScheduler {
       if (signal.aborted || !this.running) {
         return;
       }
+      this.partialTileIds.delete(canonicalId);
       const completeCsv =
         mergedCsvLines.length > 0 ? mergedCsvLines.join("\n") : `${headerLine}\n`;
       await this.deps.tileCache.putTile(

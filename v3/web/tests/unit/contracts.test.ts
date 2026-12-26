@@ -8,7 +8,11 @@ import {
   t,
 } from "../../src/i18n.js";
 import { formatErrorMessage, inferCatalogFormat } from "../../src/main.js";
-import { estimateSpectralInfo, resolveCommonObjectName } from "../../src/starNames.js";
+import {
+  estimateSpectralInfo,
+  hydrateRemoteObjectNames,
+  resolveCommonObjectName,
+} from "../../src/starNames.js";
 import {
   buildSimbadQueryUrl,
   lookupSimbadObject,
@@ -1397,7 +1401,7 @@ describe("Frontend contracts", () => {
     expect(fillsAfter).toEqual(fillsBefore);
   });
 
-  it("resolves common Hipparcos/Messier names and estimates spectral class from color index", () => {
+  it("resolves common Hipparcos/Messier names and estimates spectral class from color index", async () => {
     expect(resolveCommonObjectName("80763")).toContain("Antares");
     expect(resolveCommonObjectName("HIP 30438")).toContain("Canopus");
     expect(resolveCommonObjectName("HIP 113963")).toContain("Markab");
@@ -1412,6 +1416,17 @@ describe("Frontend contracts", () => {
     expect(estimateSpectralInfo(-0.2)?.spectralClass).toBe("B");
     expect(estimateSpectralInfo(1.6)?.spectralClass).toBe("M");
     expect(estimateSpectralInfo(Number.NaN)).toBeNull();
+
+    const hydrated = await hydrateRemoteObjectNames("https://oktail.org/astro/object_names.json", {
+      force: true,
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({ version: 1, source: "IAU-CSN-test", hip: { "64486": "TestStar" } }),
+          { status: 200 },
+        )) as unknown as typeof fetch,
+    });
+    expect(hydrated).toBe(true);
+    expect(resolveCommonObjectName("64486")).toBe("TestStar");
   });
 
   it("scales point sizes by apparent magnitude (brighter stars larger than faint ones)", () => {

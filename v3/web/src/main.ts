@@ -30,7 +30,11 @@ import {
 } from "./renderer/colormap.js";
 import { decodeSceneHash, encodeSceneHash, type SceneShareState } from "./sceneState.js";
 import { lookupSimbadObject, type SimbadObjectInfo } from "./simbadLookup.js";
-import { estimateSpectralInfo, resolveCommonObjectName } from "./starNames.js";
+import {
+  estimateSpectralInfo,
+  hydrateRemoteObjectNames,
+  resolveCommonObjectName,
+} from "./starNames.js";
 import type { ExportMetadataHeader } from "./svgExport.js";
 import {
   printCompleteReport,
@@ -1815,7 +1819,9 @@ export async function bootstrap(): Promise<void> {
     onHoverInfoToggle: (enabled: boolean) => {
       hoverInfoEnabled = enabled;
       renderer.setHoverPickEnabled(enabled);
-      if (!enabled) {
+      if (enabled) {
+        void hydrateRemoteObjectNames();
+      } else {
         hideHoverTooltip();
       }
     },

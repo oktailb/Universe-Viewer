@@ -2,8 +2,8 @@
 
 use uv_core::catalog::{CatalogFormat, parse_catalog};
 use uv_core::galactic::{
-    GALACTIC_CENTER_DISTANCE_PC, R_ICRS_TO_GAL, absolute_magnitude_from_pc, equatorial_to_galactic,
-    parallax_mas_to_pc, star_cartesian_pc,
+    GALACTIC_CENTER_DISTANCE_PC, R_ICRS_TO_GAL, absolute_magnitude_from_pc, compute_hr_diagram,
+    equatorial_to_galactic, parallax_mas_to_pc, star_cartesian_pc,
 };
 
 #[test]
@@ -93,4 +93,29 @@ HIP,RAICRS,DEICRS,Plx,Vmag,B-V
     assert_eq!(hip.objects.len(), 1);
     assert_eq!(hip.objects[0].id.as_deref(), Some("32349"));
     assert_eq!(hip.objects[0].color_index, Some(0.009));
+}
+
+#[test]
+fn compute_hr_diagram_extracts_bounds_and_strides_points() {
+    let gaia_csv = "\
+Source,RA_ICRS,DE_ICRS,Plx,Gmag,BP-RP
+sirius,101.287,-16.716,379.21,-1.44,0.01
+vega,279.2347,38.7837,130.23,0.03,0.00
+betelgeuse,88.7929,7.4071,5.95,0.50,1.85
+missing_ci,10.0,10.0,10.0,12.0,
+";
+    let cat = parse_catalog(gaia_csv, CatalogFormat::Csv).expect("csv should parse");
+    let refs: Vec<_> = cat.objects.iter().collect();
+    let full = compute_hr_diagram(&refs, 100);
+    assert_eq!(full.total_count, 4);
+    assert_eq!(full.valid_count, 3);
+    assert_eq!(full.points.len(), 3);
+    assert!(full.abs_mag_min < -5.0);
+    assert!(full.abs_mag_max > 0.5);
+    assert!((full.color_min - 0.0).abs() < 1e-6);
+    assert!((full.color_max - 1.85).abs() < 1e-6);
+
+    let strided = compute_hr_diagram(&refs, 2);
+    assert_eq!(strided.valid_count, 3);
+    assert_eq!(strided.points.len(), 2);
 }

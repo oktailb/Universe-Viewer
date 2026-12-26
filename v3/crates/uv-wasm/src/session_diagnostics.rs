@@ -11,6 +11,7 @@ use uv_core::diagnostics::{
     compute_redshift_histogram, compute_scale_factor_curve, compute_schmidt_v_vmax,
     compute_spacetime_curve, compute_volume_distortion_curve, summarize_distance_comparison,
 };
+use uv_core::galactic::{HrDiagramReport, compute_hr_diagram};
 use uv_core::geometry::CompactTopologyConfig;
 use uv_core::model::ModelError;
 
@@ -72,6 +73,16 @@ impl UniverseSession {
         let model_b = self.slot_model(SLOT_B)?;
         compute_volume_distortion_curve(model_a, model_b, z_max, samples)
             .map_err(|err| err.i18n_key())
+    }
+
+    /// Evaluates a Hertzsprung–Russell diagram (`M` vs `BP-RP` / `B-V`) for stellar catalogs.
+    pub fn hr_diagram_key(
+        &self,
+        mask: &[u8],
+        max_points: usize,
+    ) -> Result<HrDiagramReport, &'static str> {
+        let selected = self.selected_objects(mask)?;
+        Ok(compute_hr_diagram(&selected, max_points))
     }
 
     /// Evaluates radial $V/V_{\max}$ homogeneity, KS $D$, and reduced $\chi^2_\nu$ for A (and optional B).

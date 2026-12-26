@@ -14,6 +14,10 @@
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
+use serde::Serialize;
+
+use crate::catalog::CatalogObject;
+
 /// Distance from the Sun to the Galactic Center (Sgr A*), in parsecs (GRAVITY 2019).
 pub const GALACTIC_CENTER_DISTANCE_PC: f64 = 8178.0;
 
@@ -89,4 +93,108 @@ pub fn absolute_magnitude_from_pc(apparent_mag: f64, distance_pc: f64) -> Option
     }
     let abs_mag = apparent_mag - 5.0 * (distance_pc / 10.0).log10();
     abs_mag.is_finite().then_some(abs_mag)
+}
+
+/// Single plotted star on a Hertzsprung–Russell diagram (`color_index`, `abs_mag`).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct HrPoint {
+    /// Photometric color index (`BP-RP` or `B-V`, mag).
+    pub color_index: f32,
+    /// Absolute magnitude $M = m - 5\log_{10}(d / 10\ \mathrm{pc})$ (mag).
+    pub abs_mag: f32,
+}
+
+/// Summary and uniformly sampled points for a stellar Hertzsprung–Russell diagram.
+#[derive(Debug, Clone, Serialize)]
+pub struct HrDiagramReport {
+    /// Total number of objects inspected (catalog or active selection).
+    pub total_count: usize,
+    /// Number of objects with valid parallax, apparent magnitude, and color index.
+    pub valid_count: usize,
+    /// Minimum photometric color index among valid stars (mag).
+    pub color_min: f64,
+    /// Maximum photometric color index among valid stars (mag).
+    pub color_max: f64,
+    /// Minimum (brightest) absolute magnitude among valid stars (mag).
+    pub abs_mag_min: f64,
+    /// Maximum (faintest) absolute magnitude among valid stars (mag).
+    pub abs_mag_max: f64,
+    /// Uniformly strided sample of points `(color_index, abs_mag)`.
+    pub points: Vec<HrPoint>,
+}
+
+/// Computes a Hertzsprung–Russell diagram (`M` vs `BP-RP` / `B-V`) from stellar objects.
+pub fn compute_hr_diagram(objects: &[&CatalogObject], max_points: usize) -> HrDiagramReport {
+    let cap = max_points.max(1);
+    let mut valid_all: Vec<HrPoint> = Vec::new();
+    let mut c_min = f64::INFINITY;
+    let mut c_max = f64::NEG_INFINITY;
+    let mut m_min = f64::INFINITY;
+    let mut m_max = f64::NEG_INFINITY;
+
+    for obj in objects {
+        let (Some(mag), Some(ci), Some(plx)) = (obj.magnitude, obj.color_index, obj.parallax_mas)
+        else {
+            continue;
+        };
+        if !ci.is_finite() {
+            continue;
+        }
+        let Some(d_pc) = parallax_mas_to_pc(plx) else {
+            continue;
+        };
+        let Some(abs_m) = absolute_magnitude_from_pc(mag, d_pc) else {
+            continue;
+        };
+        if ci < c_min {
+            c_min = ci;
+        }
+        if ci > c_max {
+            c_max = ci;
+        }
+        if abs_m < m_min {
+            m_min = abs_m;
+        }
+        if abs_m > m_max {
+            m_max = abs_m;
+        }
+        valid_all.push(HrPoint {
+            color_index: ci as f32,
+            abs_mag: abs_m as f32,
+        });
+    }
+
+    let valid_count = valid_all.len();
+    if valid_count == 0 {
+        return HrDiagramReport {
+            total_count: objects.len(),
+            valid_count: 0,
+            color_min: 0.0,
+            color_max: 2.0,
+            abs_mag_min: -5.0,
+            abs_mag_max: 15.0,
+            points: Vec::new(),
+        };
+    }
+
+    let stride = (valid_count.div_ceil(cap)).max(1);
+    let points: Vec<HrPoint> = valid_all.into_iter().step_by(stride).collect();
+    if (c_max - c_min).abs() < 1e-4 {
+        c_min -= 0.2;
+        c_max += 0.2;
+    }
+    if (m_max - m_min).abs() < 1e-4 {
+        m_min -= 0.5;
+        m_max += 0.5;
+    }
+
+    HrDiagramReport {
+        total_count: objects.len(),
+        valid_count,
+        color_min: c_min,
+        color_max: c_max,
+        abs_mag_min: m_min,
+        abs_mag_max: m_max,
+        points,
+    }
 }

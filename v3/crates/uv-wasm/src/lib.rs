@@ -1921,6 +1921,14 @@ impl UniverseSession {
         serde_wasm_bindgen::to_value(&info).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 
+    /// Computes a Hertzsprung–Russell diagram (`M` vs `BP-RP` / `B-V`) for stellar catalogs.
+    pub fn compute_hr_diagram(&self, mask: &[u8], max_points: usize) -> Result<JsValue, JsValue> {
+        let report = self
+            .hr_diagram_key(mask, max_points)
+            .map_err(JsValue::from_str)?;
+        serde_wasm_bindgen::to_value(&report).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
     /// Measures exact comoving geodesic distance (Mpc) and angular separation between two objects.
     pub fn measure_geodesic(
         &self,

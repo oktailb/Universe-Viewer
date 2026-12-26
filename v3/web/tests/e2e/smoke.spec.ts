@@ -1262,4 +1262,55 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("bascule en mode Voie lactée (pc/kpc, OBAFGKM) sur catalogue Gaia DR3 et expose Hipparcos/Gaia en ligne", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+
+    // 1. Sources stellaires direct-CORS dans la fenêtre Catalogues en ligne.
+    await page.getByTestId("online-catalog-toggle").click();
+    const onlineWin = page.getByTestId("online-catalog-window");
+    await expect(onlineWin).toBeVisible();
+    await page.getByTestId("online-source-select").selectOption("hipparcos_stars");
+    await expect(onlineWin).toContainText("Distance min (pc)");
+    await expect(onlineWin).toContainText("Distance max (pc)");
+    await expect(page.getByTestId("online-stream-btn")).toBeDisabled();
+    await page.getByTestId("online-source-select").selectOption("gaia_dr3_stars");
+    await expect(page.getByTestId("online-static-gaia-note")).toBeHidden();
+    await onlineWin.locator(".floating-close").click();
+
+    // 2. Import d'un mini-catalogue Gaia DR3 par parallaxe -> auto-bascule mode galactique pc/kpc.
+    const gaiaCsv = [
+      "Source,RA_ICRS,DE_ICRS,Plx,Gmag,BP-RP",
+      "sgr_ref,266.4051,-28.93617,0.12228,14.2,1.35",
+      "sirius,101.287,-16.716,379.21,-1.44,0.01",
+      "vega,279.2347,38.7837,130.23,0.03,0.0",
+      "betelgeuse,88.7929,7.4071,5.95,0.50,1.85",
+      "neg_skip,10.0,10.0,-0.4,15.0,0.5",
+    ].join("\n");
+    await page.getByTestId("catalog-file-input").setInputFiles({
+      name: "gaia_stars_sample.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(gaiaCsv, "utf-8"),
+    });
+
+    await expect(page.getByTestId("catalog-status")).toContainText("4");
+    const hud = page.getByTestId("camera-hud");
+    await expect(hud).toContainText("Voie lactée");
+    await expect(hud).toContainText("kpc");
+
+    // 3. Auto-coloration OBAFGKM par indice BP-RP / B-V dans la fenêtre Couleurs.
+    await page.getByTestId("colors-toggle").click();
+    await expect(page.getByTestId("color-by-select")).toHaveValue("color_index");
+    await expect(page.getByTestId("colormap-select")).toHaveValue("stellar_bv");
+    await expect(page.getByTestId("color-legend")).toContainText("O/B");
+    await expect(page.getByTestId("color-legend")).toContainText("K/M");
+
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -25,6 +25,7 @@ import {
   buildStellarMirrorCandidates,
   buildTileQuerySpec,
   computeOnlineFiltersHash,
+  filterStellarCsv,
   isStellarSource,
   DEFAULT_ONLINE_QUERY_PARAMS,
   extractSyncStateFromText,
@@ -1098,6 +1099,7 @@ describe("Frontend contracts", () => {
         {
           ...DEFAULT_ONLINE_QUERY_PARAMS,
           source: "gaia_dr3_stars",
+          mirror: "esa-gaia",
           zMin: 1,
           zMax: 5000,
           limit: 100,
@@ -1177,8 +1179,9 @@ describe("Frontend contracts", () => {
         },
       );
       expect(res.loadedObjects).toBe(1);
-      expect(seenUrls[0]).toContain("/api/tap-proxy/vizier-cfa");
-      expect(seenUrls[1]).toContain("/api/tap-proxy/vizier-idia");
+      expect(seenUrls[0]).toContain("oktail.org/astro/hipparcos/hipparcos_full.csv.gz");
+      expect(seenUrls[1]).toContain("/api/tap-proxy/vizier-cfa");
+      expect(seenUrls[2]).toContain("/api/tap-proxy/vizier-idia");
       expect(seenUrls.some((u) => u.includes("/api/tap-proxy/vizier-naoj"))).toBe(true);
       expect(normalizeAsuTsv("# c\nA\tB\n\tdeg\n---\t---\n1\t2\n")).toBe("A\tB\n1\t2");
 
@@ -1566,6 +1569,78 @@ describe("Frontend contracts", () => {
     } finally {
       globalThis.fetch = origFetch;
       resetVizierFallbackState();
+    }
+  });
+
+  it("filters static oktail.org stellar CSV shards by distance, magnitude, cone, and limit", async () => {
+    const sampleCsv = [
+      "id,ra,dec,plx,mag,color_index",
+      "1,10.0,0.0,10.0,8.0,0.5", // d=100 pc, inside
+      "2,10.5,0.0,1.0,9.0,0.8", // d=1000 pc, outside zMax=500
+      "3,10.5,0.0,20.0,12.5,1.2", // mag > 10.5
+      "4,90.0,0.0,20.0,7.0,0.3", // outside cone
+      "5,11.0,0.5,20.0,6.5,0.1", // d=50 pc, inside
+    ].join("\n");
+    const out = filterStellarCsv(
+      sampleCsv,
+      {
+        ...DEFAULT_ONLINE_QUERY_PARAMS,
+        source: "hipparcos_stars",
+        raDeg: 10,
+        decDeg: 0,
+        radiusDeg: 5,
+        zMin: 10,
+        zMax: 500,
+        magMax: 10.5,
+      },
+      10,
+    );
+    expect(out.count).toBe(2);
+    expect(out.csv).toContain("1,10.0,0.0,10.0,8.0,0.5");
+    expect(out.csv).toContain("5,11.0,0.5,20.0,6.5,0.1");
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "https://oktail.org/astro/manifest.json") {
+        return new Response(
+          JSON.stringify({
+            datasets: {
+              gaia_dr3: {
+                profile: "gaia-bright|mag<=12.0|snr>=5.0|buckets=64",
+                partitionsDone: 5,
+                partitionsTotal: 3386,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/gaia_dr3/gaia_ra_")) {
+        return new Response(sampleCsv, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+    try {
+      const res = await fetchOnlineCatalogChunked(
+        {
+          ...DEFAULT_ONLINE_QUERY_PARAMS,
+          source: "gaia_dr3_stars",
+          mirror: "oktail-mirror",
+          raDeg: 10,
+          decDeg: 0,
+          radiusDeg: 5,
+          zMin: 10,
+          zMax: 500,
+          magMax: 10.5,
+          limit: 50,
+          delayMs: 0,
+        },
+        { onSliceCsv: (csv) => csv.trim().split("\n").length - 1 },
+      );
+      expect(res.loadedObjects).toBe(2);
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 });

@@ -135,12 +135,15 @@ export interface OnlineQueryParams {
   magMax?: number;
 }
 
+export const OKTAIL_MIRROR_BASE_URL = "https://oktail.org/astro";
+
 export const STELLAR_MIRROR_OPTIONS: readonly {
   id: string;
   label: string;
   gaiaOnly?: boolean;
 }[] = [
   { id: "auto", label: "Auto" },
+  { id: "oktail-mirror", label: "oktail.org (miroir statique CORS)" },
   { id: "esa-gaia", label: "ESA Gaia Archive", gaiaOnly: true },
   { id: "ari-heidelberg", label: "ARI Heidelberg", gaiaOnly: true },
   { id: "gaia-aip", label: "AIP Potsdam (Gaia)", gaiaOnly: true },
@@ -1479,6 +1482,272 @@ async function fetchSliceCsvWithRetry(
   throw new OnlineCatalogError("error.online.network");
 }
 
+interface OktailManifest {
+  baseUrl?: string;
+  datasets?: {
+    hipparcos?: { path?: string; rows?: number };
+    gaia_dr3?: {
+      path?: string;
+      profile?: string;
+      partitionsDone?: number;
+      partitionsTotal?: number;
+      shards?: number;
+      rows?: number;
+    };
+  };
+}
+
+/** Decompresses raw gzip bytes (magic `0x1f 0x8b`), or decodes plain UTF-8 if already inflated. */
+export async function decodeMaybeGzipBytes(bytes: Uint8Array): Promise<string> {
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    if (typeof DecompressionStream !== "function" || typeof Blob !== "function") {
+      throw new OnlineCatalogError("error.online.network");
+    }
+    const stream = new Blob([bytes.slice().buffer])
+      .stream()
+      .pipeThrough(new DecompressionStream("gzip"));
+    return await new Response(stream).text();
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function computeOverlappingRaBuckets(
+  raDeg: number,
+  decDeg: number,
+  radiusDeg: number,
+  buckets: number,
+): number[] {
+  const n = Math.max(1, Math.floor(buckets));
+  if (radiusDeg >= FULL_SKY_RADIUS_DEG || Math.abs(decDeg) + radiusDeg >= 90) {
+    return Array.from({ length: n }, (_, i) => i);
+  }
+  const cosDec = Math.max(1e-6, Math.cos((decDeg * Math.PI) / 180));
+  const sinRad = Math.sin((radiusDeg * Math.PI) / 180);
+  const ratio = sinRad / cosDec;
+  if (ratio >= 1) {
+    return Array.from({ length: n }, (_, i) => i);
+  }
+  const halfSpanDeg = (Math.asin(ratio) * 180) / Math.PI;
+  const normRa = ((raDeg % 360) + 360) % 360;
+  const out = new Set<number>();
+  const step = 360 / n;
+  for (let i = 0; i < n; i += 1) {
+    const lo = i * step;
+    const hi = (i + 1) * step;
+    const mid = 0.5 * (lo + hi);
+    const diff = Math.abs((((mid - normRa + 540) % 360) - 180));
+    if (diff <= halfSpanDeg + 0.5 * step) {
+      out.add(i);
+    }
+  }
+  return Array.from(out).sort((a, b) => a - b);
+}
+
+/**
+ * Filters a compact 6-column stellar CSV (`id,ra,dec,plx,mag,color_index`) client-side against
+ * cone geometry, heliocentric parallax distance bounds (`zMin..zMax` in pc), and `magMax`.
+ */
+export function filterStellarCsv(
+  csv: string,
+  params: Required<OnlineQueryParams>,
+  maxKeep: number,
+): { csv: string; count: number } {
+  if (maxKeep <= 0) return { csv: "", count: 0 };
+  const lines = csv.split(/\r?\n/);
+  if (lines.length < 2) return { csv: "", count: 0 };
+  const header = lines[0].trim();
+  const cols = header.split(",").map((c) => c.trim().toLowerCase());
+  const raIdx = cols.indexOf("ra");
+  const decIdx = cols.indexOf("dec");
+  const plxIdx = cols.indexOf("plx");
+  const magIdx = cols.indexOf("mag");
+  if (raIdx < 0 || decIdx < 0 || plxIdx < 0) return { csv: "", count: 0 };
+
+  const dMin = Math.max(0.01, params.zMin);
+  const dMax = Math.max(dMin + 0.01, params.zMax);
+  const useCone = params.radiusDeg < FULL_SKY_RADIUS_DEG;
+  const deg2rad = Math.PI / 180;
+  const cosMaxAngle = Math.cos(params.radiusDeg * deg2rad);
+  const ra0 = params.raDeg * deg2rad;
+  const dec0 = params.decDeg * deg2rad;
+  const sinDec0 = Math.sin(dec0);
+  const cosDec0 = Math.cos(dec0);
+  const useMagMax = params.magMax < 30 && magIdx >= 0;
+
+  const kept: string[] = [header];
+  for (let i = 1; i < lines.length && kept.length - 1 < maxKeep; i += 1) {
+    const raw = lines[i].trim();
+    if (!raw) continue;
+    const parts = raw.split(",");
+    const plx = Number(parts[plxIdx]);
+    if (!Number.isFinite(plx) || plx <= 0) continue;
+    const dPc = 1000 / plx;
+    if (dPc < dMin || dPc > dMax) continue;
+    if (useMagMax && parts[magIdx]) {
+      const mag = Number(parts[magIdx]);
+      if (Number.isFinite(mag) && mag > params.magMax) continue;
+    }
+    if (useCone) {
+      const ra = Number(parts[raIdx]) * deg2rad;
+      const dec = Number(parts[decIdx]) * deg2rad;
+      if (!Number.isFinite(ra) || !Number.isFinite(dec)) continue;
+      const cosAng =
+        sinDec0 * Math.sin(dec) + cosDec0 * Math.cos(dec) * Math.cos(ra - ra0);
+      if (cosAng < cosMaxAngle) continue;
+    }
+    kept.push(raw);
+  }
+  const count = kept.length - 1;
+  return { csv: count > 0 ? kept.join("\n") : "", count };
+}
+
+async function tryFetchOktailStaticMirror(
+  params: Required<OnlineQueryParams>,
+  handlers: {
+    onSliceCsv: (csv: string, isFirstSlice: boolean, dedup?: boolean) => number | Promise<number>;
+    onProgress?: (event: ChunkProgressEvent) => void;
+  },
+  mergeMode: boolean,
+  initialLoaded: number,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  baseUrl = OKTAIL_MIRROR_BASE_URL,
+): Promise<ChunkFetchResult | null> {
+  if (!isStellarSource(params.source)) return null;
+  const chosen = (params.mirror ?? "auto").trim();
+  const explicit = chosen === "oktail-mirror";
+  if (chosen !== "auto" && !explicit) return null;
+
+  const base = baseUrl.replace(/\/+$/, "");
+  let loadedObjects = initialLoaded;
+  let isFirstLoaded = !mergeMode;
+
+  const fetchBytes = async (url: string, reqTimeoutMs: number): Promise<Response | null> => {
+    const sig = createSliceSignal(reqTimeoutMs, signal);
+    try {
+      return await fetch(url, { signal: sig.signal });
+    } catch (err) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      if (explicit) throw err;
+      return null;
+    } finally {
+      sig.cleanup();
+    }
+  };
+
+  if (params.source === "hipparcos_stars") {
+    handlers.onProgress?.({
+      sliceIndex: 1,
+      totalSlices: 1,
+      loadedObjects,
+      targetObjects: params.limit,
+      phase: "fetching",
+      mirror: "oktail-mirror",
+    });
+    const res = await fetchBytes(`${base}/hipparcos/hipparcos_full.csv.gz`, Math.min(timeoutMs, 20_000));
+    if (!res || !res.ok) {
+      if (explicit) throw new OnlineCatalogError("error.online.http", { status: res?.status ?? 0 });
+      return null;
+    }
+    const text = await decodeMaybeGzipBytes(new Uint8Array(await res.arrayBuffer()));
+    const remaining = Math.max(0, params.limit - (mergeMode ? initialLoaded : 0));
+    const filtered = filterStellarCsv(text, params, remaining);
+    if (filtered.count > 0) {
+      loadedObjects = await handlers.onSliceCsv(filtered.csv, isFirstLoaded, mergeMode);
+    } else if (!explicit) {
+      return null;
+    }
+    if (loadedObjects === 0) {
+      throw new OnlineCatalogError("error.online.empty_result");
+    }
+    handlers.onProgress?.({
+      sliceIndex: 1,
+      totalSlices: 1,
+      loadedObjects,
+      targetObjects: params.limit,
+      phase: "done",
+      mirror: "oktail-mirror",
+    });
+    return { loadedObjects, slicesCompleted: 1, totalSlices: 1, cancelled: false };
+  }
+
+  // Gaia DR3: inspect manifest.json first so `auto` only switches when all partitions are mirrored.
+  const manRes = await fetchBytes(`${base}/manifest.json`, Math.min(timeoutMs, 8_000));
+  if (!manRes || !manRes.ok) {
+    if (explicit) throw new OnlineCatalogError("error.online.http", { status: manRes?.status ?? 0 });
+    return null;
+  }
+  const manifest = (await manRes.json().catch(() => null)) as OktailManifest | null;
+  const gaiaMeta = manifest?.datasets?.gaia_dr3;
+  if (!gaiaMeta || !gaiaMeta.partitionsDone) {
+    if (explicit) throw new OnlineCatalogError("error.online.empty_result");
+    return null;
+  }
+  const isComplete =
+    typeof gaiaMeta.partitionsTotal === "number" &&
+    gaiaMeta.partitionsTotal > 0 &&
+    gaiaMeta.partitionsDone >= gaiaMeta.partitionsTotal;
+  if (!explicit && !isComplete) {
+    return null;
+  }
+
+  const bucketMatch = gaiaMeta.profile?.match(/buckets=(\d+)/);
+  const bucketCount = bucketMatch ? Math.max(1, Number(bucketMatch[1])) : 64;
+  const bucketIds = computeOverlappingRaBuckets(
+    params.raDeg,
+    params.decDeg,
+    params.radiusDeg,
+    bucketCount,
+  );
+  const totalSlices = Math.max(1, bucketIds.length);
+  let slicesCompleted = 0;
+
+  for (let i = 0; i < bucketIds.length; i += 1) {
+    if (signal?.aborted) {
+      return { loadedObjects, slicesCompleted, totalSlices, cancelled: true };
+    }
+    const targetCap = mergeMode ? initialLoaded + params.limit : params.limit;
+    const remaining = Math.max(0, targetCap - loadedObjects);
+    if (remaining <= 0) {
+      slicesCompleted = totalSlices;
+      break;
+    }
+    const bId = bucketIds[i];
+    const shardName = `gaia_ra_${String(bId).padStart(3, "0")}.csv.gz`;
+    handlers.onProgress?.({
+      sliceIndex: i + 1,
+      totalSlices,
+      loadedObjects,
+      targetObjects: params.limit,
+      phase: "fetching",
+      mirror: `oktail-mirror (${gaiaMeta.partitionsDone}/${gaiaMeta.partitionsTotal ?? "?"})`,
+    });
+    const shardRes = await fetchBytes(`${base}/gaia_dr3/${shardName}`, Math.min(timeoutMs, 20_000));
+    if (shardRes && shardRes.ok) {
+      const text = await decodeMaybeGzipBytes(new Uint8Array(await shardRes.arrayBuffer()));
+      const filtered = filterStellarCsv(text, params, remaining);
+      if (filtered.count > 0) {
+        loadedObjects = await handlers.onSliceCsv(filtered.csv, isFirstLoaded, mergeMode);
+        isFirstLoaded = false;
+      }
+    }
+    slicesCompleted += 1;
+  }
+
+  if (loadedObjects === 0) {
+    throw new OnlineCatalogError("error.online.empty_result");
+  }
+  handlers.onProgress?.({
+    sliceIndex: totalSlices,
+    totalSlices,
+    loadedObjects,
+    targetObjects: params.limit,
+    phase: "done",
+    mirror: "oktail-mirror",
+  });
+  return { loadedObjects, slicesCompleted, totalSlices, cancelled: false };
+}
+
 /**
  * Executes an asynchronous chunked catalog import with adaptive slice bisection (zero dropped
  * objects when any coarse slice saturates `sliceSize`), inter-slice breathing delay, automatic retry
@@ -1506,6 +1775,35 @@ export async function fetchOnlineCatalogChunked(
   const startIndex = Math.max(0, Math.min(baseTotalSlices, Math.round(options?.startSliceIndex ?? 0)));
   const mergeMode = Boolean(options?.mergeExisting || startIndex > 0);
   let loadedObjects = Math.max(0, Math.round(options?.initialLoadedObjects ?? 0));
+
+  if (startIndex === 0 && isStellarSource(params.source)) {
+    try {
+      const oktailResult = await tryFetchOktailStaticMirror(
+        params,
+        handlers,
+        mergeMode,
+        loadedObjects,
+        timeoutMs,
+        signal,
+      );
+      if (oktailResult) {
+        return oktailResult;
+      }
+    } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        return {
+          loadedObjects,
+          slicesCompleted: 0,
+          totalSlices: 1,
+          cancelled: true,
+        };
+      }
+      if ((params.mirror ?? "auto").trim() === "oktail-mirror") {
+        throw err;
+      }
+      console.warn("[onlineCatalogs] oktail-mirror unavailable, falling back to TAP/VizieR", err);
+    }
+  }
   let slicesCompleted = startIndex;
   let dynamicTotalSlices = baseTotalSlices;
   let isFirstLoaded = !mergeMode;

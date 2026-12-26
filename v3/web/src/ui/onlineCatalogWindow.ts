@@ -89,7 +89,13 @@ export function mountOnlineCatalogWindow(
     const isGaia = srcId === "gaia_dr3_stars";
     for (const m of STELLAR_MIRROR_OPTIONS) {
       if (m.gaiaOnly && !isGaia) continue;
-      if (!isDevServer && m.id !== "auto" && m.id !== "vizier-cds-https" && m.id !== "vizier-cds-http") {
+      if (
+        !isDevServer &&
+        m.id !== "auto" &&
+        m.id !== "oktail-mirror" &&
+        m.id !== "vizier-cds-https" &&
+        m.id !== "vizier-cds-http"
+      ) {
         continue;
       }
       const opt = document.createElement("option");

@@ -1051,4 +1051,13 @@ describe("Frontend contracts", () => {
     expect(gaiaSpec.sql).toContain("Plx BETWEEN 0.20000 AND 10.00000");
     expect(gaiaSpec.sql).toContain('"BP-RP" AS color_index');
   });
+
+  it("sanitizes stellar color_index metric and renders OBAFGKM spectral LUT", () => {
+    const app = sanitizeRenderAppearance({ colorBy: "color_index", colormap: "stellar_bv" });
+    expect(app.colorBy).toBe("color_index");
+    expect(app.colormap).toBe("stellar_bv");
+    const lut = buildColormapLutRgba("stellar_bv", 257);
+    expect(sampleLutRgbBytes(lut, 0.0)).toEqual([155, 176, 255]);
+    expect(sampleLutRgbBytes(lut, 1.0)).toEqual([255, 123, 74]);
+  });
 });

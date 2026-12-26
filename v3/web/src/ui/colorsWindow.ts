@@ -29,6 +29,7 @@ const COLOR_BY_OPTIONS: readonly { value: ColorByMode; labelKey: string }[] = [
   { value: "distance", labelKey: "ui.colors.by.distance" },
   { value: "magnitude", labelKey: "ui.colors.by.magnitude" },
   { value: "abs_magnitude", labelKey: "ui.colors.by.abs_magnitude" },
+  { value: "color_index", labelKey: "ui.colors.by.color_index" },
   { value: "ab_diff", labelKey: "ui.colors.by.ab_diff" },
 ];
 
@@ -38,6 +39,7 @@ const COLORMAP_OPTIONS: readonly { value: ColormapPreset; labelKey: string }[] =
   { value: "plasma", labelKey: "ui.colors.palette.plasma" },
   { value: "thermal", labelKey: "ui.colors.palette.thermal" },
   { value: "doppler", labelKey: "ui.colors.palette.doppler" },
+  { value: "stellar_bv", labelKey: "ui.colors.palette.stellar_bv" },
 ];
 
 const SCALE_OPTIONS: readonly { value: ColorScaleMode; labelKey: string }[] = [
@@ -76,14 +78,15 @@ function formatBoundValue(value: number, mode: ColorByMode): string {
   return abs >= 10 ? value.toFixed(2) : value.toFixed(3);
 }
 
-function unitForColorBy(mode: ColorByMode): string {
+function unitForColorBy(mode: ColorByMode, distanceUnit: "Mpc" | "pc" = "Mpc"): string {
   switch (mode) {
     case "distance":
-      return "Mpc";
+      return distanceUnit;
     case "ab_diff":
       return "%";
     case "magnitude":
     case "abs_magnitude":
+    case "color_index":
       return "mag";
     case "redshift":
       return "z";
@@ -99,6 +102,7 @@ export interface ColorsWindowCallbacks {
 
 export interface ColorsWindowController {
   updateLegend: (bounds: ScalarBounds | null, appearance: RenderAppearance) => void;
+  setDistanceUnit?: (unit: "Mpc" | "pc") => void;
   setPalette: (next: DisplayPalette) => void;
   setAppearance: (next: RenderAppearance) => void;
   refreshLocale: () => void;
@@ -386,6 +390,7 @@ export function mountColorsWindow(
   callbacks.onPaletteChange({ ...palette });
   callbacks.onAppearanceChange({ ...appearance });
 
+  let distanceUnit: "Mpc" | "pc" = "Mpc";
   const updateLegend = (bounds: ScalarBounds | null, nextAppearance: RenderAppearance): void => {
     lastBounds = bounds;
     legendBar.style.background = buildColormapGradientCss(nextAppearance.colormap);
@@ -396,7 +401,7 @@ export function mountColorsWindow(
     legendBox.hidden = false;
     if (bounds.validCount === 0) {
       legendLeft.textContent = "—";
-      legendUnit.textContent = unitForColorBy(nextAppearance.colorBy);
+      legendUnit.textContent = unitForColorBy(nextAppearance.colorBy, distanceUnit);
       legendRight.textContent = "—";
       legendNote.hidden = false;
       legendNote.textContent = t("ui.colors.legend.none_available");
@@ -405,12 +410,14 @@ export function mountColorsWindow(
     const leftVal = bounds.invert ? bounds.max : bounds.min;
     const rightVal = bounds.invert ? bounds.min : bounds.max;
     legendLeft.textContent = formatBoundValue(leftVal, nextAppearance.colorBy);
-    legendUnit.textContent = unitForColorBy(nextAppearance.colorBy);
+    legendUnit.textContent = unitForColorBy(nextAppearance.colorBy, distanceUnit);
     legendRight.textContent = formatBoundValue(rightVal, nextAppearance.colorBy);
     const missing = Math.max(0, bounds.totalCount - bounds.validCount);
     const notes: string[] = [];
     if (nextAppearance.colorBy === "ab_diff") {
       notes.push(t("ui.colors.legend.ab_diff_formula"));
+    } else if (nextAppearance.colorBy === "color_index") {
+      notes.push(t("ui.colors.legend.stellar_note"));
     } else if (nextAppearance.colormap === "doppler" && nextAppearance.colorBy === "redshift") {
       notes.push(t("ui.colors.legend.doppler_note"));
     }
@@ -427,6 +434,11 @@ export function mountColorsWindow(
 
   return {
     updateLegend,
+    setDistanceUnit: (unit: "Mpc" | "pc") => {
+      if (distanceUnit === unit) return;
+      distanceUnit = unit;
+      updateLegend(lastBounds, appearance);
+    },
     setPalette: (next: DisplayPalette) => {
       Object.assign(palette, sanitizeDisplayPalette(next));
       syncFormControls();

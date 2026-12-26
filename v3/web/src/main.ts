@@ -208,19 +208,39 @@ export async function bootstrap(): Promise<void> {
       t("ui.hover.ra_dec"),
       `${info.ra_deg.toFixed(3)}°, ${info.dec_deg.toFixed(3)}°`,
     );
-    appendRow(t("ui.hover.redshift"), info.redshift.toFixed(4));
-    const dist =
-      radialMode === "angular_diameter"
-        ? info.angular_diameter_distance_mpc
-        : info.comoving_distance_mpc;
-    if (typeof dist === "number" && Number.isFinite(dist)) {
+    if (typeof info.galactic_l_deg === "number" && typeof info.galactic_b_deg === "number") {
       appendRow(
-        t(radialMode === "angular_diameter" ? "ui.hover.distance_da" : "ui.hover.distance_dc"),
-        `${dist.toFixed(1)} Mpc`,
+        t("ui.hover.galactic_lb"),
+        `${info.galactic_l_deg.toFixed(2)}°, ${info.galactic_b_deg.toFixed(2)}°`,
       );
     }
-    if (typeof info.lookback_time_gyr === "number" && Number.isFinite(info.lookback_time_gyr)) {
-      appendRow(t("ui.hover.lookback"), `${info.lookback_time_gyr.toFixed(2)} Gyr`);
+    if (typeof info.parallax_mas === "number" && Number.isFinite(info.parallax_mas)) {
+      appendRow(t("ui.hover.parallax"), `${info.parallax_mas.toFixed(3)} mas`);
+    }
+    if (typeof info.distance_pc === "number" && Number.isFinite(info.distance_pc)) {
+      const distLabel =
+        info.distance_pc >= 1000
+          ? `${(info.distance_pc / 1000).toFixed(2)} kpc`
+          : `${info.distance_pc.toFixed(1)} pc`;
+      appendRow(t("ui.hover.distance_pc"), distLabel);
+    } else {
+      appendRow(t("ui.hover.redshift"), info.redshift.toFixed(4));
+      const dist =
+        radialMode === "angular_diameter"
+          ? info.angular_diameter_distance_mpc
+          : info.comoving_distance_mpc;
+      if (typeof dist === "number" && Number.isFinite(dist)) {
+        appendRow(
+          t(radialMode === "angular_diameter" ? "ui.hover.distance_da" : "ui.hover.distance_dc"),
+          `${dist.toFixed(1)} Mpc`,
+        );
+      }
+      if (typeof info.lookback_time_gyr === "number" && Number.isFinite(info.lookback_time_gyr)) {
+        appendRow(t("ui.hover.lookback"), `${info.lookback_time_gyr.toFixed(2)} Gyr`);
+      }
+    }
+    if (typeof info.color_index === "number" && Number.isFinite(info.color_index)) {
+      appendRow(t("ui.hover.color_index"), `${info.color_index.toFixed(2)} mag`);
     }
     if (typeof info.magnitude === "number" && Number.isFinite(info.magnitude)) {
       appendRow(t("ui.hover.mag"), info.magnitude.toFixed(2));
@@ -318,6 +338,7 @@ export async function bootstrap(): Promise<void> {
   let currentMorph = 0;
   let projection3dMode: Projection3DMode = "orthogonal";
   let radialMode: RadialMode = "comoving";
+  let spatialMode: "cosmology" | "galactic_pc" = "cosmology";
   let topologyState: TopologyState = {
     mode: "none",
     lxMpc: 3000,
@@ -346,15 +367,21 @@ export async function bootstrap(): Promise<void> {
           ? view.zoomFactor.toFixed(1)
           : view.zoomFactor.toFixed(2);
     const distStr =
-      view.distance < 100
-        ? view.distance.toFixed(1)
-        : Math.round(view.distance).toLocaleString(activeLocale());
+      spatialMode === "galactic_pc"
+        ? view.distance >= 1000
+          ? `${(view.distance / 1000).toFixed(2)} kpc`
+          : `${view.distance < 100 ? view.distance.toFixed(1) : Math.round(view.distance)} pc`
+        : view.distance < 100
+          ? view.distance.toFixed(1)
+          : Math.round(view.distance).toLocaleString(activeLocale());
     cameraHudEl.textContent = view.observerMode
       ? t("ui.camera.hud_observer", {
           zoom: factorStr,
           fov: view.fovDeg.toFixed(1),
         })
-      : t("ui.camera.hud_zoom", { zoom: factorStr, distance: distStr });
+      : spatialMode === "galactic_pc"
+        ? t("ui.camera.hud_galactic", { zoom: factorStr, distance: distStr })
+        : t("ui.camera.hud_zoom", { zoom: factorStr, distance: distStr });
   };
   let activeViewMode: ViewMode = "morph";
   let frameDeg: ObserverFrameDeg = { ...INITIAL_OBSERVER_FRAME_DEG };
@@ -1271,6 +1298,22 @@ export async function bootstrap(): Promise<void> {
     dirtyLookback = true;
     dirtySixA = true;
     dirtySixB = true;
+    if (session) {
+      void session.getSpatialMode().then((mode) => {
+        const nextMode = mode === "galactic_pc" ? "galactic_pc" : "cosmology";
+        const enteredGalactic = nextMode === "galactic_pc" && spatialMode !== "galactic_pc";
+        spatialMode = nextMode;
+        colorsController?.setDistanceUnit?.(nextMode === "galactic_pc" ? "pc" : "Mpc");
+        updateCameraHud();
+        if (enteredGalactic && appearance.colorBy === "solid") {
+          colorsController?.setAppearance({
+            ...appearance,
+            colorBy: "color_index",
+            colormap: "stellar_bv",
+          });
+        }
+      });
+    }
     if (appearance.colorBy !== "solid") {
       dirtyScalarsA = true;
       dirtyScalarsB = true;

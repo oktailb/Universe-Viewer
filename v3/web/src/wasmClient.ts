@@ -143,6 +143,8 @@ export interface WasmSessionHandle {
   compute_integrand_curve(slot: string, aMin: number, aMax: number, samples: number): Curve2DDto;
   set_radial_mode(mode: string): void;
   get_radial_mode(): string;
+  set_spatial_mode?(mode: string): void;
+  get_spatial_mode?(): string;
   compute_lookback_times_f32(slot: string): Float32Array;
   get_present_age_gyr(slot: string): number | undefined;
   compute_iso_age_curve(
@@ -932,6 +934,14 @@ export class WasmSessionClient {
 
   setRadialMode(mode: string): Promise<void> {
     return this.rpc("set_radial_mode", [mode]);
+  }
+
+  getSpatialMode(): Promise<"cosmology" | "galactic_pc"> {
+    return this.rpc("get_spatial_mode", []);
+  }
+
+  setSpatialMode(mode: "cosmology" | "galactic_pc"): Promise<void> {
+    return this.rpc("set_spatial_mode", [mode]);
   }
 
   setTopologyConfig(mode: string, lxMpc: number, lyMpc: number, lzMpc: number): Promise<void> {

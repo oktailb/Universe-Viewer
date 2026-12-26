@@ -90,6 +90,11 @@ export interface CatalogObjectInfoDto {
   lookback_time_gyr?: number | null;
   cosmic_age_gyr?: number | null;
   kpc_per_arcsec?: number | null;
+  parallax_mas?: number | null;
+  distance_pc?: number | null;
+  color_index?: number | null;
+  galactic_l_deg?: number | null;
+  galactic_b_deg?: number | null;
 }
 
 export interface RadialModeOptionDto {

@@ -9,9 +9,16 @@ export type ColorByMode =
   | "distance"
   | "magnitude"
   | "abs_magnitude"
+  | "color_index"
   | "ab_diff";
 
-export type ColormapPreset = "spectrum" | "viridis" | "plasma" | "thermal" | "doppler";
+export type ColormapPreset =
+  | "spectrum"
+  | "viridis"
+  | "plasma"
+  | "thermal"
+  | "doppler"
+  | "stellar_bv";
 export type ColorScaleMode = "linear" | "log";
 
 export interface RenderAppearance {
@@ -38,6 +45,7 @@ const VALID_COLOR_BY: ReadonlySet<string> = new Set([
   "distance",
   "magnitude",
   "abs_magnitude",
+  "color_index",
   "ab_diff",
 ]);
 const VALID_COLORMAPS: ReadonlySet<string> = new Set([
@@ -46,6 +54,7 @@ const VALID_COLORMAPS: ReadonlySet<string> = new Set([
   "plasma",
   "thermal",
   "doppler",
+  "stellar_bv",
 ]);
 const VALID_SCALES: ReadonlySet<string> = new Set(["linear", "log"]);
 
@@ -138,6 +147,13 @@ const COLORMAP_STOPS: Record<ColormapPreset, readonly (readonly [number, number,
     [241, 245, 249],
     [245, 158, 11],
     [220, 38, 38],
+  ],
+  stellar_bv: [
+    [155, 176, 255],
+    [202, 215, 255],
+    [255, 244, 234],
+    [255, 210, 161],
+    [255, 123, 74],
   ],
 };
 

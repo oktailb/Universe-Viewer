@@ -8,6 +8,7 @@ import {
   t,
 } from "../../src/i18n.js";
 import { formatErrorMessage, inferCatalogFormat } from "../../src/main.js";
+import { estimateSpectralInfo, resolveCommonObjectName } from "../../src/starNames.js";
 import {
   buildOnlineQueryPlan,
   buildOnlineQuerySpec,
@@ -1379,5 +1380,22 @@ describe("Frontend contracts", () => {
     const fillsAfter = new Set(extractFills(svgAfter!));
     expect(fillsBefore.size).toBeGreaterThanOrEqual(3);
     expect(fillsAfter).toEqual(fillsBefore);
+  });
+
+  it("resolves common Hipparcos/Messier names and estimates spectral class from color index", () => {
+    expect(resolveCommonObjectName("80763")).toContain("Antares");
+    expect(resolveCommonObjectName("HIP 30438")).toContain("Canopus");
+    expect(resolveCommonObjectName("HIP 113963")).toContain("Markab");
+    expect(resolveCommonObjectName("M51")).toBe("Whirlpool Galaxy");
+    expect(resolveCommonObjectName("64486")).toBeNull();
+    expect(resolveCommonObjectName("")).toBeNull();
+
+    const sun = estimateSpectralInfo(0.65);
+    expect(sun?.spectralClass).toBe("G");
+    expect(sun?.teffK).toBeGreaterThanOrEqual(5500);
+    expect(sun?.teffK).toBeLessThanOrEqual(6000);
+    expect(estimateSpectralInfo(-0.2)?.spectralClass).toBe("B");
+    expect(estimateSpectralInfo(1.6)?.spectralClass).toBe("M");
+    expect(estimateSpectralInfo(Number.NaN)).toBeNull();
   });
 });

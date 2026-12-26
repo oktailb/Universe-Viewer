@@ -29,6 +29,7 @@ import {
   type RenderAppearance,
 } from "./renderer/colormap.js";
 import { decodeSceneHash, encodeSceneHash, type SceneShareState } from "./sceneState.js";
+import { estimateSpectralInfo, resolveCommonObjectName } from "./starNames.js";
 import type { ExportMetadataHeader } from "./svgExport.js";
 import {
   printCompleteReport,
@@ -191,7 +192,11 @@ export async function bootstrap(): Promise<void> {
     }
     const title = document.createElement("div");
     title.className = "object-hover-title";
-    title.textContent = info.id?.trim() || t("ui.hover.object", { index: info.index });
+    const rawId = info.id?.trim() || "";
+    const commonName = resolveCommonObjectName(rawId);
+    title.textContent = commonName
+      ? `${commonName} · ${rawId}`
+      : rawId || t("ui.hover.object", { index: info.index });
 
     const frag = document.createDocumentFragment();
     frag.append(title);
@@ -242,9 +247,22 @@ export async function bootstrap(): Promise<void> {
     }
     if (typeof info.color_index === "number" && Number.isFinite(info.color_index)) {
       appendRow(t("ui.hover.color_index"), `${info.color_index.toFixed(2)} mag`);
+      const spec = estimateSpectralInfo(info.color_index);
+      if (spec) {
+        appendRow(
+          t("ui.hover.spectral_type"),
+          `~${spec.spectralClass} (~${spec.teffK.toLocaleString(activeLocale())} K)`,
+        );
+      }
     }
     if (typeof info.magnitude === "number" && Number.isFinite(info.magnitude)) {
       appendRow(t("ui.hover.mag"), info.magnitude.toFixed(2));
+      if (typeof info.distance_pc === "number" && Number.isFinite(info.distance_pc) && info.distance_pc > 0) {
+        const absMag = info.magnitude - 5 * Math.log10(info.distance_pc / 10);
+        if (Number.isFinite(absMag)) {
+          appendRow(t("ui.hover.abs_mag"), absMag.toFixed(2));
+        }
+      }
     }
 
     hoverTooltipEl.replaceChildren(frag);

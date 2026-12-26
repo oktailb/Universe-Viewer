@@ -156,6 +156,8 @@
     "ui.hover.parallax": "ϖ",
     "ui.hover.distance_pc": "d",
     "ui.hover.color_index": "BP−RP / B−V",
+    "ui.hover.spectral_type": "Tipo / T_eff",
+    "ui.hover.abs_mag": "M abs",
     "ui.view.center_label": "Centrado rápido",
     "ui.view.center_origin": "Origen (0,0)",
     "ui.view.center_earth": "Tierra",

@@ -253,6 +253,8 @@ fn milne_preset_matches_exact_analytical_hyperbolic_formulas() {
         dec_rad: TEST_DEC_RAD,
         redshift: TEST_Z,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let origin = CatalogObject {
         id: None,
@@ -260,6 +262,8 @@ fn milne_preset_matches_exact_analytical_hyperbolic_formulas() {
         dec_rad: 0.0,
         redshift: 0.0,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let p = model.embed_object(&obj).unwrap();
     let o = model.embed_object(&origin).unwrap();
@@ -339,6 +343,8 @@ fn rh_ct_and_eds_presets_match_exact_analytical_formulas() {
         dec_rad: TEST_DEC_RAD,
         redshift: TEST_Z,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let origin = CatalogObject {
         id: None,
@@ -346,6 +352,8 @@ fn rh_ct_and_eds_presets_match_exact_analytical_formulas() {
         dec_rad: 0.0,
         redshift: 0.0,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let p = eds.embed_object(&obj).unwrap();
     let o = eds.embed_object(&origin).unwrap();
@@ -470,6 +478,8 @@ fn closed_and_near_flat_custom_models_preserve_geometry_and_taylor_accuracy() {
         dec_rad: TEST_DEC_RAD,
         redshift: TEST_Z,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let origin = CatalogObject {
         id: None,
@@ -477,6 +487,8 @@ fn closed_and_near_flat_custom_models_preserve_geometry_and_taylor_accuracy() {
         dec_rad: 0.0,
         redshift: 0.0,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let p = closed.embed_object(&obj).unwrap();
     let o = closed.embed_object(&origin).unwrap();
@@ -759,6 +771,8 @@ fn sandbox_mutation_hardening_parser_and_custom_model_edges() {
             dec_rad: 0.0,
             redshift: -0.1,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         })
         .unwrap_err()
         .i18n_key(),
@@ -771,6 +785,8 @@ fn sandbox_mutation_hardening_parser_and_custom_model_edges() {
             dec_rad: 0.0,
             redshift: f64::NAN,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         })
         .unwrap_err()
         .i18n_key(),
@@ -1052,6 +1068,8 @@ fn free_4d_embedding_overrides_and_json_roundtrip() {
         dec_rad: TEST_DEC_RAD,
         redshift: TEST_Z,
         magnitude: Some(2.0),
+        parallax_mas: None,
+        color_index: None,
     };
     let d_c = model
         .observables_at(TEST_Z)

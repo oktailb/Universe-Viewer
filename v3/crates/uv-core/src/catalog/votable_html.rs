@@ -296,6 +296,8 @@ pub(super) fn parse_votable_xml(input: &str) -> Result<Catalog, CatalogError> {
             dec_rad: dec_unit.to_radians(dec_raw),
             redshift,
             magnitude,
+            parallax_mas: None,
+            color_index: None,
         });
 
         cursor = next_cursor;
@@ -447,6 +449,8 @@ fn parse_html_table_body(body: &str) -> Result<Option<Catalog>, CatalogError> {
             dec_rad: map.dec_unit.to_radians(dec_raw),
             redshift,
             magnitude,
+            parallax_mas: None,
+            color_index: None,
         });
     }
 

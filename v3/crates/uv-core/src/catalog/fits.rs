@@ -478,6 +478,8 @@ fn parse_fits_bintable(
             dec_rad: mapping.dec_unit.to_radians(dec_raw),
             redshift,
             magnitude,
+            parallax_mas: None,
+            color_index: None,
         });
     }
     Ok(objects)
@@ -575,6 +577,8 @@ fn parse_fits_ascii_table(
             dec_rad: mapping.dec_unit.to_radians(dec_raw),
             redshift,
             magnitude,
+            parallax_mas: None,
+            color_index: None,
         });
     }
     Ok(objects)

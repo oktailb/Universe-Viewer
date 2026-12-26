@@ -316,6 +316,8 @@ fn flrw_parameters_closure_flat_embedding_and_error_paths() {
         dec_rad: TEST_DEC_RAD,
         redshift: FLAT_TEST_Z,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let origin = CatalogObject {
         id: None,
@@ -323,6 +325,8 @@ fn flrw_parameters_closure_flat_embedding_and_error_paths() {
         dec_rad: 0.0,
         redshift: 0.0,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let p = model.embed_object(&obj).unwrap();
     let o = model.embed_object(&origin).unwrap();
@@ -512,6 +516,8 @@ fn tired_light_embedding_geodesic_volume_constants_and_errors() {
         dec_rad: TEST_DEC_RAD,
         redshift: FLAT_TEST_Z,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let origin = CatalogObject {
         id: None,
@@ -519,6 +525,8 @@ fn tired_light_embedding_geodesic_volume_constants_and_errors() {
         dec_rad: 0.0,
         redshift: 0.0,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let obs = model.observables_at(FLAT_TEST_Z).unwrap();
     let d = obs.comoving_distance_mpc.unwrap();

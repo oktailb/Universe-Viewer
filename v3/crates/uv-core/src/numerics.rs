@@ -760,6 +760,8 @@ pub fn generate_isotropic_catalog_with_config(
             dec_rad,
             redshift,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         });
     }
 

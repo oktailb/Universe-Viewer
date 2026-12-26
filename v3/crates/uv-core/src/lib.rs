@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod columnar;
 pub mod config;
 pub mod diagnostics;
+pub mod galactic;
 pub mod geometry;
 pub mod model;
 pub mod models;

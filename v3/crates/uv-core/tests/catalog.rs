@@ -988,6 +988,8 @@ fn export_votable_xml_roundtrips_with_xml_escaping_and_optional_fields() {
                 dec_rad: (-12.5_f64).to_radians(),
                 redshift: 2.345,
                 magnitude: Some(19.12),
+                parallax_mas: None,
+                color_index: None,
             },
             CatalogObject {
                 id: None,
@@ -995,6 +997,8 @@ fn export_votable_xml_roundtrips_with_xml_escaping_and_optional_fields() {
                 dec_rad: 8.75_f64.to_radians(),
                 redshift: 0.41,
                 magnitude: None,
+                parallax_mas: None,
+                color_index: None,
             },
         ],
     };
@@ -1048,6 +1052,8 @@ fn parses_and_exports_binary_columnar_uvcol_and_arrow_ipc() {
             dec_rad: -23.25_f64.to_radians(),
             redshift: 0.42,
             magnitude: Some(18.75),
+            parallax_mas: None,
+            color_index: None,
         },
         CatalogObject {
             id: None,
@@ -1055,6 +1061,8 @@ fn parses_and_exports_binary_columnar_uvcol_and_arrow_ipc() {
             dec_rad: 41.0_f64.to_radians(),
             redshift: 1.85,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
     ];
     let refs: Vec<&CatalogObject> = objs.iter().collect();
@@ -1110,6 +1118,8 @@ fn columnar_rejects_malformed_inputs_and_handles_leading_utf8_arrow_column() {
         dec_rad: -0.2,
         redshift: 0.8,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let mut bad_uvc = export_objects_uvcol(&[&obj], false);
     let ids_off = u64::from_le_bytes(bad_uvc[24..32].try_into().unwrap()) as usize;

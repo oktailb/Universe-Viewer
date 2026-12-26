@@ -419,6 +419,8 @@ fn flrw_curved_embedding_preserves_manifold_norm_and_geodesic_origin() {
         dec_rad: TEST_DEC_RAD,
         redshift: TEST_REDSHIFT,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
     let origin = CatalogObject {
         id: None,
@@ -426,6 +428,8 @@ fn flrw_curved_embedding_preserves_manifold_norm_and_geodesic_origin() {
         dec_rad: 0.0,
         redshift: 0.0,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     };
 
     // Open universe (k < 0, Ω_k > 0, H³ ⊂ R^{3,1})

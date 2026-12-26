@@ -4,7 +4,8 @@ use std::borrow::Cow;
 
 use super::{
     COL_DEC, COL_RA, COL_REDSHIFT, Catalog, CatalogError, CatalogObject, FORMAT_NAME_ASCII,
-    FORMAT_NAME_CSV, HeaderMapping, normalize_ra_rad, parse_locale_f64, resolve_header_mapping,
+    FORMAT_NAME_CSV, FlexibleHeaderMapping, normalize_ra_rad, parse_locale_f64,
+    resolve_flexible_header_mapping,
 };
 
 /// Parses legacy whitespace-delimited ASCII rows: `ra_rad dec_rad z [mag]`.
@@ -61,6 +62,8 @@ pub(super) fn parse_ascii_legacy(input: &str) -> Result<Catalog, CatalogError> {
             dec_rad,
             redshift,
             magnitude,
+            parallax_mas: None,
+            color_index: None,
         });
     }
     objects.shrink_to_fit();
@@ -185,7 +188,7 @@ pub(super) fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
         .map(|h| h.to_ascii_lowercase())
         .collect();
 
-    let HeaderMapping {
+    let FlexibleHeaderMapping {
         ra_idx,
         ra_unit,
         dec_idx,
@@ -193,7 +196,9 @@ pub(super) fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
         z_idx,
         mag_idx,
         id_idx,
-    } = resolve_header_mapping(&headers)?;
+        plx_idx,
+        color_idx,
+    } = resolve_flexible_header_mapping(&headers)?;
 
     let est_rows = input.as_bytes().iter().filter(|&&b| b == b'\n').count();
     let mut objects = Vec::with_capacity(est_rows);
@@ -223,13 +228,24 @@ pub(super) fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
                 line: line_no,
                 message: COL_DEC.to_string(),
             })?;
-        let redshift = fields
-            .get(z_idx)
-            .and_then(|s| parse_locale_f64(s))
-            .ok_or_else(|| CatalogError::ParseLine {
-                line: line_no,
-                message: COL_REDSHIFT.to_string(),
-            })?;
+        let parallax_mas = match plx_idx.and_then(|idx| fields.get(idx)) {
+            Some(tok) if !tok.is_empty() => parse_locale_f64(tok).filter(|&p| p > 0.0),
+            _ => None,
+        };
+        let redshift = if let Some(zi) = z_idx {
+            fields
+                .get(zi)
+                .and_then(|s| parse_locale_f64(s))
+                .ok_or_else(|| CatalogError::ParseLine {
+                    line: line_no,
+                    message: COL_REDSHIFT.to_string(),
+                })?
+        } else if parallax_mas.is_some() {
+            0.0
+        } else {
+            // Skip stellar rows with missing or non-positive parallax.
+            continue;
+        };
         let magnitude = match mag_idx.and_then(|idx| fields.get(idx)) {
             Some(tok) if !tok.is_empty() => {
                 Some(
@@ -239,6 +255,10 @@ pub(super) fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
                     })?,
                 )
             }
+            _ => None,
+        };
+        let color_index = match color_idx.and_then(|idx| fields.get(idx)) {
+            Some(tok) if !tok.is_empty() => parse_locale_f64(tok),
             _ => None,
         };
         let id = id_idx
@@ -252,6 +272,8 @@ pub(super) fn parse_csv(input: &str) -> Result<Catalog, CatalogError> {
             dec_rad: dec_unit.to_radians(dec_raw),
             redshift,
             magnitude,
+            parallax_mas,
+            color_index,
         });
     }
     objects.shrink_to_fit();

@@ -45,9 +45,12 @@ pub(super) const FITS_CARD_LEN: usize = 80;
 pub(super) const FITS_KEYWORD_LEN: usize = 8;
 /// Canonical lowercase column aliases shared across CSV/TSV, JSON, and VOTable parsers.
 pub(super) const RA_RAD_NAMES: &[&str] = &["ra_rad"];
-pub(super) const RA_DEG_NAMES: &[&str] = &["ra_deg", "ra", "_raj2000", "raj2000"];
+pub(super) const RA_DEG_NAMES: &[&str] =
+    &["ra_deg", "ra", "_raj2000", "raj2000", "ra_icrs", "raicrs"];
 pub(super) const DEC_RAD_NAMES: &[&str] = &["dec_rad", "de_rad"];
-pub(super) const DEC_DEG_NAMES: &[&str] = &["dec_deg", "dec", "de", "_dej2000", "dej2000"];
+pub(super) const DEC_DEG_NAMES: &[&str] = &[
+    "dec_deg", "dec", "de", "_dej2000", "dej2000", "de_icrs", "deicrs",
+];
 pub(super) const Z_NAMES: &[&str] = &[
     "z",
     "redshift",
@@ -66,17 +69,26 @@ pub(super) const MAG_NAMES: &[&str] = &[
     "vmag",
     "rmag",
     "gmag",
+    "bmag",
     "imag",
     "zmag",
+    "ktmag",
+    "bjmag",
     "phot_g_mean_mag",
     "psfmag_r",
 ];
+pub(super) const PARALLAX_MAS_NAMES: &[&str] = &["plx", "parallax", "plx_mas"];
+pub(super) const COLOR_INDEX_NAMES: &[&str] =
+    &["bp-rp", "bp_rp", "b-v", "b_v", "bv", "color_index"];
 pub(super) const ID_NAMES: &[&str] = &[
     "id",
     "name",
     "recno",
+    "source",
     "source_id",
+    "hip",
     "targetid",
+    "targetname",
     "objid",
     "specobjid",
     "main_id",
@@ -157,6 +169,12 @@ pub struct CatalogObject {
     pub redshift: f64,
     /// Optional apparent magnitude (mag).
     pub magnitude: Option<f64>,
+    /// Optional trigonometric parallax $\varpi$, in milliarcseconds (mas), for stellar catalogs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallax_mas: Option<f64>,
+    /// Optional photometric color index (`BP-RP` or `B-V`, mag) for stellar HR rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_index: Option<f64>,
 }
 
 /// In-memory astronomical catalog.
@@ -303,6 +321,63 @@ pub(super) fn resolve_header_mapping(headers: &[String]) -> Result<HeaderMapping
         z_idx,
         mag_idx,
         id_idx,
+    })
+}
+
+pub(super) fn resolve_optional_stellar_columns(
+    headers: &[String],
+) -> (Option<usize>, Option<usize>) {
+    let plx_idx = headers
+        .iter()
+        .position(|h| PARALLAX_MAS_NAMES.iter().any(|alias| h == alias));
+    let color_idx = headers
+        .iter()
+        .position(|h| COLOR_INDEX_NAMES.iter().any(|alias| h == alias));
+    (plx_idx, color_idx)
+}
+
+pub(super) struct FlexibleHeaderMapping {
+    pub(super) ra_idx: usize,
+    pub(super) ra_unit: AngleUnit,
+    pub(super) dec_idx: usize,
+    pub(super) dec_unit: AngleUnit,
+    pub(super) z_idx: Option<usize>,
+    pub(super) mag_idx: Option<usize>,
+    pub(super) id_idx: Option<usize>,
+    pub(super) plx_idx: Option<usize>,
+    pub(super) color_idx: Option<usize>,
+}
+
+pub(super) fn resolve_flexible_header_mapping(
+    headers: &[String],
+) -> Result<FlexibleHeaderMapping, CatalogError> {
+    let (ra_idx, ra_unit) = find_angle_column(headers, RA_RAD_NAMES, RA_DEG_NAMES)
+        .ok_or_else(|| CatalogError::MissingColumn(COL_RA.to_string()))?;
+    let (dec_idx, dec_unit) = find_angle_column(headers, DEC_RAD_NAMES, DEC_DEG_NAMES)
+        .ok_or_else(|| CatalogError::MissingColumn(COL_DEC.to_string()))?;
+    let z_idx = headers
+        .iter()
+        .position(|h| Z_NAMES.iter().any(|alias| h == alias));
+    let (plx_idx, color_idx) = resolve_optional_stellar_columns(headers);
+    if z_idx.is_none() && plx_idx.is_none() {
+        return Err(CatalogError::MissingColumn(COL_REDSHIFT.to_string()));
+    }
+    let mag_idx = headers
+        .iter()
+        .position(|h| MAG_NAMES.iter().any(|alias| h == alias));
+    let id_idx = headers
+        .iter()
+        .position(|h| ID_NAMES.iter().any(|alias| h == alias));
+    Ok(FlexibleHeaderMapping {
+        ra_idx,
+        ra_unit,
+        dec_idx,
+        dec_unit,
+        z_idx,
+        mag_idx,
+        id_idx,
+        plx_idx,
+        color_idx,
     })
 }
 

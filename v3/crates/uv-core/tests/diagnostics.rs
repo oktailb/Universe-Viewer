@@ -172,6 +172,8 @@ fn compare_models_ab_is_symmetric_exact_and_handles_empty_or_zero_z() {
                 dec_rad: 0.0,
                 redshift: 0.0,
                 magnitude: None,
+                parallax_mas: None,
+                color_index: None,
             },
             CatalogObject {
                 id: None,
@@ -179,6 +181,8 @@ fn compare_models_ab_is_symmetric_exact_and_handles_empty_or_zero_z() {
                 dec_rad: 0.1,
                 redshift: TEST_Z_1,
                 magnitude: None,
+                parallax_mas: None,
+                color_index: None,
             },
             CatalogObject {
                 id: None,
@@ -186,6 +190,8 @@ fn compare_models_ab_is_symmetric_exact_and_handles_empty_or_zero_z() {
                 dec_rad: 0.2,
                 redshift: TEST_Z_2,
                 magnitude: None,
+                parallax_mas: None,
+                color_index: None,
             },
         ],
     };
@@ -448,6 +454,8 @@ fn correlation_xi_distinguishes_clustered_group_from_isotropic_cone() {
             dec_rad: 0.1 + eps,
             redshift: 1.0 + eps * 0.5,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         });
     }
     let clust_refs: Vec<&CatalogObject> = clustered.iter().collect();
@@ -595,6 +603,8 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
             dec_rad: 0.2 + ((i % 3) as f64) * 0.0001,
             redshift: 0.90 + (i as f64) * 0.004,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         });
     }
     for i in 0..36 {
@@ -604,6 +614,8 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
             dec_rad: 0.1 + ((i / 6) as f64) * 0.04,
             redshift: 0.85 + ((i * 7 % 36) as f64) * 0.008,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         });
     }
     let refs: Vec<&CatalogObject> = objs.iter().collect();
@@ -672,6 +684,8 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
         dec_rad: -0.2,
         redshift: 0.90,
         magnitude: None,
+        parallax_mas: None,
+        color_index: None,
     });
     let asym_refs: Vec<&CatalogObject> = asym.iter().collect();
     let mut closed = FlrwModel::new_planck18();
@@ -708,6 +722,8 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
             dec_rad: 0.1,
             redshift: 0.50,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
         CatalogObject {
             id: None,
@@ -715,6 +731,8 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
             dec_rad: 0.1,
             redshift: 0.515,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
         CatalogObject {
             id: None,
@@ -722,6 +740,8 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
             dec_rad: 0.105,
             redshift: 0.53,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
         // Off-axis pair landing strictly in (rp_bin = 1, pi_bin = 2) on (3 x 5) grid with r_max=300.
         CatalogObject {
@@ -730,6 +750,8 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
             dec_rad: 0.1,
             redshift: 0.68,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
         CatalogObject {
             id: None,
@@ -737,6 +759,8 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
             dec_rad: 0.1,
             redshift: 0.73,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
     ];
     let c5_refs: Vec<&CatalogObject> = cluster5.iter().collect();
@@ -784,6 +808,8 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
             dec_rad: 0.0,
             redshift: 0.50,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
         CatalogObject {
             id: None,
@@ -791,6 +817,8 @@ fn correlation_2d_resolves_transverse_vs_line_of_sight_rsd_anisotropy() {
             dec_rad: 0.0,
             redshift: 0.50,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
     ];
     let tp_refs: Vec<&CatalogObject> = trans_pair.iter().collect();
@@ -1295,6 +1323,8 @@ fn correlation_respects_compact_torus_and_poincare_quotient_geodesics() {
             dec_rad: 0.0,
             redshift: z_490,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
         CatalogObject {
             id: Some("p_neg".into()),
@@ -1302,6 +1332,8 @@ fn correlation_respects_compact_torus_and_poincare_quotient_geodesics() {
             dec_rad: 0.0,
             redshift: z_490,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
     ];
     let refs: Vec<&CatalogObject> = torus_pair.iter().collect();
@@ -1407,6 +1439,8 @@ fn correlation_respects_compact_torus_and_poincare_quotient_geodesics() {
             dec_rad: dec_g,
             redshift: 0.001,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
         CatalogObject {
             id: Some("ghost_face".into()),
@@ -1414,6 +1448,8 @@ fn correlation_respects_compact_torus_and_poincare_quotient_geodesics() {
             dec_rad: dec_g,
             redshift: z_g,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         },
     ];
     let p_refs: Vec<&CatalogObject> = poincare_pair.iter().collect();
@@ -1665,6 +1701,8 @@ fn empirical_smoothed_nz_cancels_selection_shell_bias_in_1d_and_2d() {
             dec_rad,
             redshift: z,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         });
     }
     let refs: Vec<&CatalogObject> = objects.iter().collect();
@@ -1793,6 +1831,8 @@ fn external_random_catalog_removes_angular_mask_bias_and_validates_inputs() {
                 dec_rad,
                 redshift: z,
                 magnitude: None,
+                parallax_mas: None,
+                color_index: None,
             });
         }
         out

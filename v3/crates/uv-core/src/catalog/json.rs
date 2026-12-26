@@ -92,6 +92,8 @@ fn parse_json_object_rows(rows: &[serde_json::Value]) -> Result<Vec<CatalogObjec
             dec_rad: dec_unit.to_radians(dec_raw),
             redshift,
             magnitude,
+            parallax_mas: None,
+            color_index: None,
         });
     }
     Ok(objects)
@@ -166,6 +168,8 @@ fn parse_tap_json(
             dec_rad: dec_unit.to_radians(dec_raw),
             redshift,
             magnitude,
+            parallax_mas: None,
+            color_index: None,
         });
     }
     Ok(objects)

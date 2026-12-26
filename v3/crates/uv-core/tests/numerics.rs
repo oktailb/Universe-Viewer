@@ -353,6 +353,8 @@ fn distance_table_matches_flrw_and_custom_models_to_high_precision() {
             dec_rad: -0.4,
             redshift: 1.75,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         };
         let d_exact = model.comoving_distance_at(obj.redshift).unwrap().unwrap();
         let p_direct = model.embed_object(&obj).unwrap();

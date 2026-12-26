@@ -420,6 +420,8 @@ fn session_large_catalog_uses_distance_table_accurately() {
                 dec_rad: dec,
                 redshift: z,
                 magnitude: None,
+                parallax_mas: None,
+                color_index: None,
             })
             .unwrap();
         let base = i * STRIDE_XYZT;

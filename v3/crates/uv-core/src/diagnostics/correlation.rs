@@ -373,6 +373,8 @@ fn generate_empirical_nz_baseline(
                 dec_rad,
                 redshift,
                 magnitude: None,
+                parallax_mas: None,
+                color_index: None,
             }
         })
         .collect()
@@ -483,6 +485,8 @@ fn generate_random_baseline(
                     dec_rad,
                     redshift,
                     magnitude: None,
+                    parallax_mas: None,
+                    color_index: None,
                 });
             }
             Ok(out)

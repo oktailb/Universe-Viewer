@@ -196,6 +196,8 @@ pub fn parse_uvcol_bytes(bytes: &[u8]) -> Result<Catalog, CatalogError> {
             dec_rad,
             redshift: z,
             magnitude,
+            parallax_mas: None,
+            color_index: None,
         });
     }
 
@@ -667,6 +669,8 @@ pub fn parse_arrow_ipc_bytes(bytes: &[u8]) -> Result<Catalog, CatalogError> {
                     dec_rad,
                     redshift: z,
                     magnitude,
+                    parallax_mas: None,
+                    color_index: None,
                 });
             }
         }

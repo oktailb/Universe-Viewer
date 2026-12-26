@@ -458,6 +458,8 @@ impl UniverseSession {
             dec_rad: 0.0,
             redshift: 0.0,
             magnitude: None,
+            parallax_mas: None,
+            color_index: None,
         };
         let p = model
             .embed_object(&earth_obj)

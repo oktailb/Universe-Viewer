@@ -33,6 +33,11 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api\/tap-proxy\/simbad/, "/simbad/sim-tap/sync"),
       },
+      "/api/tap-proxy/vizier": {
+        target: "http://tapvizier.cds.unistra.fr",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/tap-proxy\/vizier/, "/TAPVizieR/tap/sync"),
+      },
     },
   },
   preview: {

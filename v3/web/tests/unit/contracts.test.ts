@@ -18,6 +18,8 @@ import {
   extractSyncStateFromText,
   fetchHttpByteRange,
   fetchOnlineCatalogChunked,
+  resetVizierFallbackState,
+  resolveVizierFallbackUrl,
   serializeSyncHeader,
 } from "../../src/onlineCatalogs.js";
 import { CameraTileScheduler, tileKeyCanonicalId } from "../../src/tileScheduler.js";
@@ -1091,6 +1093,57 @@ describe("Frontend contracts", () => {
       expect(result.slicesCompleted).toBe(2);
     } finally {
       globalThis.fetch = origFetch;
+    }
+  });
+
+  it("falls back safely from HTTPS TAPVizieR to dev proxy or HTTP without mixed content on HTTPS", async () => {
+    const primary = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync?REQUEST=doQuery";
+    expect(resolveVizierFallbackUrl(primary, { isDev: true, pageProtocol: "http:" })).toBe(
+      "/api/tap-proxy/vizier?REQUEST=doQuery",
+    );
+    expect(resolveVizierFallbackUrl(primary, { isDev: false, pageProtocol: "http:" })).toBe(
+      "http://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync?REQUEST=doQuery",
+    );
+    expect(resolveVizierFallbackUrl(primary, { isDev: false, pageProtocol: "https:" })).toBeNull();
+    expect(resolveVizierFallbackUrl("https://skyserver.sdss.org/dr17", { isDev: true })).toBeNull();
+
+    resetVizierFallbackState();
+    const seenUrls: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.startsWith("https://tapvizier.cds.unistra.fr/")) {
+        throw new TypeError("Failed to fetch");
+      }
+      return new Response("id,ra,dec,plx,mag,color_index\n1,10,10,20,5,0.2\n", { status: 200 });
+    }) as unknown as typeof fetch;
+
+    try {
+      let total = 0;
+      const res = await fetchOnlineCatalogChunked(
+        {
+          ...DEFAULT_ONLINE_QUERY_PARAMS,
+          source: "hipparcos_stars",
+          zMin: 10,
+          zMax: 500,
+          limit: 50,
+          sliceSize: 50,
+          delayMs: 0,
+        },
+        {
+          onSliceCsv: () => {
+            total += 1;
+            return total;
+          },
+        },
+      );
+      expect(res.loadedObjects).toBe(1);
+      expect(seenUrls[0]).toContain("https://tapvizier.cds.unistra.fr/");
+      expect(seenUrls[1]).toContain("/api/tap-proxy/vizier");
+    } finally {
+      globalThis.fetch = origFetch;
+      resetVizierFallbackState();
     }
   });
 

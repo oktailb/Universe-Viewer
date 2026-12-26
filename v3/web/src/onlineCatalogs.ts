@@ -252,10 +252,44 @@ export class OnlineCatalogError extends Error {
 
 const SDSS_ENDPOINT = "https://skyserver.sdss.org/dr17/SkyServerWS/SearchTools/SqlSearch";
 const VIZIER_TAP_ENDPOINT = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
+const VIZIER_TAP_HTTP_ENDPOINT = "http://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
+const VIZIER_PROXY_ENDPOINT = "/api/tap-proxy/vizier";
 const GAIA_PROXY_ENDPOINT = "/api/tap-proxy/gaia";
 const DATALAB_PROXY_ENDPOINT = "/api/tap-proxy/datalab";
 const SIMBAD_PROXY_ENDPOINT = "/api/tap-proxy/simbad";
 const SPEED_OF_LIGHT_KM_S = "299792.458";
+
+// Sticky session flag switched when HTTPS TAPVizieR is unreachable so follow-up slices skip waiting.
+let vizierUseFallback = false;
+
+/** Computes a safe fallback URL when HTTPS TAPVizieR fails (dev proxy or `http:` origins only). */
+export function resolveVizierFallbackUrl(
+  primaryUrl: string,
+  options?: { isDev?: boolean; pageProtocol?: string },
+): string | null {
+  if (!primaryUrl.startsWith(VIZIER_TAP_ENDPOINT)) {
+    return null;
+  }
+  const suffix = primaryUrl.slice(VIZIER_TAP_ENDPOINT.length);
+  const isDev =
+    options?.isDev ??
+    (typeof import.meta !== "undefined" &&
+      Boolean((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV));
+  if (isDev) {
+    return `${VIZIER_PROXY_ENDPOINT}${suffix}`;
+  }
+  const protocol =
+    options?.pageProtocol ?? (typeof window !== "undefined" ? window.location?.protocol : undefined);
+  if (protocol === "http:") {
+    return `${VIZIER_TAP_HTTP_ENDPOINT}${suffix}`;
+  }
+  return null;
+}
+
+/** Resets the sticky TAPVizieR fallback state (useful in tests). */
+export function resetVizierFallbackState(): void {
+  vizierUseFallback = false;
+}
 
 type VizierSourceId =
   | "milliquas_qso"
@@ -1028,25 +1062,48 @@ async function fetchSliceCsv(
   timeoutMs: number,
   userSignal?: AbortSignal,
 ): Promise<string> {
-  const { signal, isTimedOut, cleanup } = createSliceSignal(timeoutMs, userSignal);
+  const fallbackUrl = resolveVizierFallbackUrl(spec.url);
+  const activeUrl = vizierUseFallback && fallbackUrl ? fallbackUrl : spec.url;
+
+  const attemptFetch = async (url: string, reqTimeoutMs = timeoutMs): Promise<Response> => {
+    const { signal, isTimedOut, cleanup } = createSliceSignal(reqTimeoutMs, userSignal);
+    try {
+      return await fetch(url, { signal });
+    } catch (err) {
+      if (userSignal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      if (isTimedOut()) {
+        throw new OnlineCatalogError("error.online.timeout");
+      }
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw err;
+      }
+      throw new OnlineCatalogError(
+        spec.requiresDevProxy ? "error.online.proxy_unavailable" : "error.online.network",
+      );
+    } finally {
+      cleanup();
+    }
+  };
+
   let res: Response;
   try {
-    res = await fetch(spec.url, { signal });
+    const initialTimeoutMs =
+      !vizierUseFallback && fallbackUrl ? Math.min(timeoutMs, 6000) : timeoutMs;
+    res = await attemptFetch(activeUrl, initialTimeoutMs);
   } catch (err) {
-    if (userSignal?.aborted) {
-      throw new DOMException("Aborted", "AbortError");
-    }
-    if (isTimedOut()) {
-      throw new OnlineCatalogError("error.online.timeout");
-    }
-    if (err instanceof DOMException && err.name === "AbortError") {
+    if (
+      !vizierUseFallback &&
+      fallbackUrl &&
+      err instanceof OnlineCatalogError &&
+      (err.key === "error.online.network" || err.key === "error.online.timeout")
+    ) {
+      res = await attemptFetch(fallbackUrl, timeoutMs);
+      vizierUseFallback = true;
+    } else {
       throw err;
     }
-    throw new OnlineCatalogError(
-      spec.requiresDevProxy ? "error.online.proxy_unavailable" : "error.online.network",
-    );
-  } finally {
-    cleanup();
   }
 
   if (!res.ok) {

@@ -1185,4 +1185,81 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("gère l'asservissement V2, Univers plat, palette Doppler, HUD zoom, caméra observateur et infobulle", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+    await page.getByTestId("catalog-sample-btn").click();
+    await expect(page.getByTestId("catalog-status")).toContainText("7236");
+
+    // 1. Asservissement V2 (radio) + verrou Univers plat (Ω_k = 0).
+    const flatToggle = page.getByTestId("flat-universe-toggle-A");
+    const omRadio = page.getByTestId("closure-radio-A-Om0");
+    const okRadio = page.getByTestId("closure-radio-A-Ok0");
+    const okInput = page.getByTestId("param-input-A-Ok0");
+    await expect(okRadio).toBeChecked();
+    await okInput.fill("-0.2");
+    await okInput.dispatchEvent("change");
+    await expect(okInput).toHaveValue("-0.2");
+
+    await flatToggle.check();
+    await expect(okInput).toBeDisabled();
+    await expect(okRadio).toBeDisabled();
+    await expect(okInput).toHaveValue("0");
+    await expect(omRadio).toBeEnabled();
+    await omRadio.check();
+    await expect(omRadio).toBeChecked();
+
+    await flatToggle.uncheck();
+    await expect(okInput).toBeEnabled();
+    await expect(okRadio).toBeEnabled();
+
+    // 2. Palette Doppler & formule ab_diff explicite dans la fenêtre Couleurs.
+    await page.getByTestId("colors-toggle").click();
+    await expect(page.getByTestId("colors-window")).toBeVisible();
+    await page.getByTestId("color-by-select").selectOption("ab_diff");
+    await expect(page.getByTestId("color-legend")).toContainText("|d_B − d_A|");
+    await page.getByTestId("color-by-select").selectOption("redshift");
+    await page.getByTestId("colormap-select").selectOption("doppler");
+    await expect(page.getByTestId("color-legend")).toContainText("z = 0");
+    await page.getByTestId("colors-window").locator(".floating-close").click();
+
+    // 3. HUD zoom dynamique + positionnement caméra observateur à (0,0,0).
+    const hud = page.getByTestId("camera-hud");
+    await expect(hud).toBeVisible();
+    await expect(hud).toContainText("Mpc");
+    const vpBox = await page.getByTestId("uv-viewport").boundingBox();
+    expect(vpBox).not.toBeNull();
+    if (vpBox) {
+      await page.mouse.move(vpBox.x + vpBox.width / 2, vpBox.y + vpBox.height / 2);
+      const beforeZoom = await hud.textContent();
+      for (let i = 0; i < 6; i += 1) {
+        await page.mouse.wheel(0, -120);
+      }
+      await expect.poll(async () => hud.textContent()).not.toBe(beforeZoom);
+    }
+
+    await page.getByTestId("tab-view").click();
+    await page.getByTestId("place-origin-btn").click();
+    await expect(hud).toContainText("Observateur");
+    await expect(hud).toContainText("FOV");
+
+    // 4. Toggle d'infobulle au survol.
+    const hoverToggle = page.getByTestId("hover-info-toggle");
+    await expect(hoverToggle).not.toBeChecked();
+    await hoverToggle.check();
+    await expect(hoverToggle).toBeChecked();
+    if (vpBox) {
+      await page.mouse.move(vpBox.x + vpBox.width / 2, vpBox.y + vpBox.height / 2);
+    }
+    await hoverToggle.uncheck();
+    await expect(page.getByTestId("object-hover-tooltip")).toBeHidden();
+
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -129,6 +129,52 @@ export function serializeWorkerError(err: unknown): SerializedWorkerError {
 
 let session: RawUniverseSession | null = null;
 let wasmVersion = "";
+let firstFatalTrap: string | null = null;
+
+function isWasmTrapMessage(msg: string): boolean {
+  return (
+    msg.includes("recursive use of an object detected") ||
+    msg.includes("unreachable") ||
+    msg.includes("memory access out of bounds") ||
+    msg.includes("out of memory") ||
+    msg.includes("BorrowMutError") ||
+    msg.includes("already borrowed")
+  );
+}
+
+/**
+ * Normalizes a worker error while preserving the first fatal WASM trap that poisoned
+ * `wasm-bindgen`'s `WasmRefCell` borrow flag, preventing later aliasing errors from hiding it.
+ */
+export function serializeWorkerTrapError(
+  err: unknown,
+  method: string,
+  prevTrap: string | null,
+): { serialized: SerializedWorkerError; nextTrap: string | null } {
+  const serialized = serializeWorkerError(err);
+  const raw = serialized.message;
+  const isRuntimeErr = err instanceof WebAssembly.RuntimeError;
+  const isTrap = isRuntimeErr || isWasmTrapMessage(raw);
+  if (!isTrap) {
+    return { serialized, nextTrap: prevTrap };
+  }
+  const isPoisonFollowUp = raw.includes("recursive use of an object detected");
+  const nextTrap = prevTrap ?? `${method}: ${raw}`;
+  if (isPoisonFollowUp && prevTrap) {
+    return {
+      serialized: {
+        message: `${raw} [initial trap: ${prevTrap}]`,
+      },
+      nextTrap,
+    };
+  }
+  return {
+    serialized: {
+      message: `${raw} [${method}]`,
+    },
+    nextTrap,
+  };
+}
 
 async function initSession(): Promise<{ ready: boolean; version: string }> {
   if (session) {
@@ -196,10 +242,23 @@ if (workerScope && typeof workerScope.postMessage === "function" && typeof Dedic
         workerScope.postMessage(reply, transfer);
       })
       .catch((err: unknown) => {
+        const { serialized, nextTrap } = serializeWorkerTrapError(
+          err,
+          req.method,
+          firstFatalTrap,
+        );
+        if (nextTrap !== firstFatalTrap || serialized.message.includes("recursive use of an object detected")) {
+          console.error("[wasmWorker] WASM trap", {
+            method: req.method,
+            error: err,
+            initialTrap: nextTrap,
+          });
+        }
+        firstFatalTrap = nextTrap;
         const reply: WorkerResponseMessage = {
           id: req.id,
           ok: false,
-          error: serializeWorkerError(err),
+          error: serialized,
         };
         workerScope.postMessage(reply);
       });

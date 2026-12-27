@@ -81,7 +81,11 @@ import { DEFAULT_ISOTROPIC_PARAMS, type ModelSlot, type ParameterSpecDto } from 
 import { SixViewsGridRenderer, projectXyztToBasis } from "../../src/renderer/sixViews.js";
 import type { DiagnosticCurveKind } from "../../src/ui/diagnosticsWindow.js";
 import { parseMathAst } from "../../src/ui/mathPreview.js";
-import { collectTransferables, serializeWorkerError } from "../../src/wasmWorker.js";
+import {
+  collectTransferables,
+  serializeWorkerError,
+  serializeWorkerTrapError,
+} from "../../src/wasmWorker.js";
 
 describe("Frontend contracts", () => {
   it("supports A/B model slots and declarative parameter specs", () => {
@@ -1756,6 +1760,33 @@ describe("Frontend contracts", () => {
     );
     expect(okRes?.commonName).toBe("Sirius");
     expect(getSimbadStatus()).toBe("ok");
+  });
+
+  it("preserves the first fatal WASM trap behind subsequent recursive-use aliasing errors", () => {
+    const first = serializeWorkerTrapError(
+      new WebAssembly.RuntimeError("unreachable"),
+      "append_catalog_dedup",
+      null,
+    );
+    expect(first.nextTrap).toBe("append_catalog_dedup: unreachable");
+    expect(first.serialized.message).toContain("append_catalog_dedup");
+
+    const followUp = serializeWorkerTrapError(
+      new Error("recursive use of an object detected which would lead to unsafe aliasing in rust"),
+      "compute_positions_projected_f32",
+      first.nextTrap,
+    );
+    expect(followUp.nextTrap).toBe("append_catalog_dedup: unreachable");
+    expect(followUp.serialized.message).toContain("recursive use of an object detected");
+    expect(followUp.serialized.message).toContain("initial trap: append_catalog_dedup: unreachable");
+
+    const nonTrap = serializeWorkerTrapError(
+      { key: "error.catalog.invalid_format", message: "error.catalog.invalid_format" },
+      "load_catalog",
+      null,
+    );
+    expect(nonTrap.nextTrap).toBeNull();
+    expect(nonTrap.serialized.key).toBe("error.catalog.invalid_format");
   });
 
   it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {

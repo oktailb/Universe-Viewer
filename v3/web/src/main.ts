@@ -2213,9 +2213,9 @@ export async function bootstrap(): Promise<void> {
               colorBy: "color_index",
               colormap: "stellar_bv",
               sizeByMagnitude: true,
-              additive: false,
-              opacity: 0.92,
-              pointSizePx: 2.8,
+              additive: true,
+              opacity: 0.95,
+              pointSizePx: 3.4,
             });
           } else {
             filterState = {

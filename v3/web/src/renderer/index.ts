@@ -772,6 +772,11 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     gl.linkProgram(program);
     gl.deleteShader(vs);
     gl.deleteShader(fs);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const log = gl.getProgramInfoLog(program) ?? "link failed";
+      gl.deleteProgram(program);
+      throw new Error(`error.renderer.program_link: ${log}`);
+    }
     this.program = program;
 
     this.uMvp = gl.getUniformLocation(program, "u_mvp");

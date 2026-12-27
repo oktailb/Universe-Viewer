@@ -129,14 +129,14 @@ export function computeMagnitudeSizingBounds(mags: Float32Array): ScalarBounds {
   return { min, max, validCount, totalCount, useLog: false, invert: true };
 }
 
-/** Computes a cubic point-size multiplier from apparent magnitude (brighter -> dramatically larger). */
+/** Computes a point-size multiplier from apparent magnitude matching the WebGL2 PSF shader (`b^2.5`). */
 export function computeMagnitudeSizeMultiplier(mag: number, bounds: ScalarBounds): number {
   if (!Number.isFinite(mag) || bounds.validCount === 0) {
     return 1;
   }
   const span = Math.max(bounds.max - bounds.min, 0.5);
   const b = Math.max(0, Math.min(1, (bounds.max - mag) / span));
-  return 0.3 + 3.2 * b * b * b;
+  return 0.55 + 4.4 * b * b * Math.sqrt(b);
 }
 
 export interface ScalarBounds {

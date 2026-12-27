@@ -1384,7 +1384,7 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await expect(page.getByTestId("color-by-select")).toHaveValue("color_index");
     await expect(page.getByTestId("colormap-select")).toHaveValue("stellar_bv");
     await expect(page.getByTestId("size-by-mag-toggle")).toBeChecked();
-    await expect(page.getByTestId("additive-blend-toggle")).not.toBeChecked();
+    await expect(page.getByTestId("additive-blend-toggle")).toBeChecked();
     await page.getByTestId("filter-reset-btn").click();
     await expect(page.getByTestId("filter-status")).toContainText("4 / 4");
 

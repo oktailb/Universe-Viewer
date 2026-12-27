@@ -20,6 +20,10 @@ import {
   resetSimbadCache,
 } from "../../src/simbadLookup.js";
 import {
+  DEFAULT_FILTER_STATE,
+  evaluateCatalogFilterMask,
+} from "../../src/ui/filtersWindow.js";
+import {
   buildOnlineQueryPlan,
   buildOnlineQuerySpec,
   buildStellarMirrorCandidates,
@@ -1656,5 +1660,50 @@ describe("Frontend contracts", () => {
     const inflated = await decodeMaybeGzipBytes(combined);
     expect(inflated.trim().split("\n")).toHaveLength(4);
     expect(inflated).toContain("3,12,0,5,8,0.5");
+  });
+
+  it("evaluates multi-criteria catalog filter masks across mag, distance, color, spectral class, and epoch", () => {
+    const buffers = {
+      magnitude: new Float32Array([1.0, 5.5, 9.0, Number.NaN]),
+      distance: new Float32Array([50, 200, 800, 100]),
+      colorIndex: new Float32Array([0.0, 0.65, 1.6, 0.2]),
+      lookbackGyr: new Float32Array([1.0, 5.0, 10.0, 2.0]),
+    };
+    const epochOff = { enabled: false, minGyr: 0, maxGyr: 14, isolate: false };
+
+    const naked = evaluateCatalogFilterMask(
+      4,
+      { ...DEFAULT_FILTER_STATE, magMax: 6.5, hideMissing: true },
+      epochOff,
+      buffers,
+    );
+    expect(naked.matched).toBe(2);
+    expect(Array.from(naked.mask!)).toEqual([1, 1, 0, 0]);
+
+    const keepMissing = evaluateCatalogFilterMask(
+      4,
+      { ...DEFAULT_FILTER_STATE, magMax: 6.5, hideMissing: false },
+      epochOff,
+      buffers,
+    );
+    expect(keepMissing.matched).toBe(3);
+
+    const spectralG = evaluateCatalogFilterMask(
+      4,
+      { ...DEFAULT_FILTER_STATE, spectralClasses: ["G"] },
+      epochOff,
+      buffers,
+    );
+    expect(spectralG.matched).toBe(1);
+    expect(Array.from(spectralG.mask!)).toEqual([0, 1, 0, 0]);
+
+    const withEpoch = evaluateCatalogFilterMask(
+      4,
+      { ...DEFAULT_FILTER_STATE, distMax: 300 },
+      { enabled: true, minGyr: 3.0, maxGyr: 8.0, isolate: true },
+      buffers,
+    );
+    expect(withEpoch.matched).toBe(1);
+    expect(Array.from(withEpoch.mask!)).toEqual([0, 1, 0, 0]);
   });
 });

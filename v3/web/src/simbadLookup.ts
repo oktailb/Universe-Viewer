@@ -30,9 +30,20 @@ const UNREACHABLE_COOLDOWN_MS = 60_000;
 const CONE_RADIUS_DEG = 0.0028; // ~10 arcsec fallback cone for objects without usable ID.
 const SAFE_IDENT_RE = /^[A-Za-z0-9 +\-_.*/[\]]{1,64}$/;
 
+export type SimbadLookupStatus = "idle" | "ok" | "offline";
+
 const memoryCache = new Map<string, SimbadObjectInfo | null>();
 let cacheLoaded = false;
 let cooldownUntilMs = 0;
+let lastStatus: SimbadLookupStatus = "idle";
+
+/** Reports whether CDS SIMBAD TAP is idle, reachable, or currently in unreachable cooldown. */
+export function getSimbadStatus(): SimbadLookupStatus {
+  if (Date.now() < cooldownUntilMs) {
+    return "offline";
+  }
+  return lastStatus;
+}
 
 function isViteDevEnv(): boolean {
   return (
@@ -269,14 +280,19 @@ export async function lookupSimbadObject(
     if (!res.ok) {
       if (res.status >= 500 || res.status === 429) {
         cooldownUntilMs = Date.now() + UNREACHABLE_COOLDOWN_MS;
+        lastStatus = "offline";
       }
       return null;
     }
     const text = await res.text();
-    if (text.trimStart().startsWith("<")) {
+    const trimmed = text.trimStart();
+    if (trimmed.startsWith("<") || trimmed.includes("QUERY_STATUS=ERROR")) {
+      cooldownUntilMs = Date.now() + UNREACHABLE_COOLDOWN_MS;
+      lastStatus = "offline";
       return null;
     }
     const parsed = parseSimbadCsvResponse(text);
+    lastStatus = "ok";
     memoryCache.set(query.key, parsed);
     if (parsed !== null) {
       persistCache();
@@ -285,6 +301,7 @@ export async function lookupSimbadObject(
   } catch {
     if (!options?.signal?.aborted && (timedOut || !controller.signal.aborted)) {
       cooldownUntilMs = Date.now() + UNREACHABLE_COOLDOWN_MS;
+      lastStatus = "offline";
     }
     return null;
   } finally {
@@ -298,6 +315,7 @@ export function resetSimbadCache(): void {
   memoryCache.clear();
   cacheLoaded = false;
   cooldownUntilMs = 0;
+  lastStatus = "idle";
   try {
     if (typeof window !== "undefined" && window.localStorage) {
       window.localStorage.removeItem(SIMBAD_CACHE_KEY);

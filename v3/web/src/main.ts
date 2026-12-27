@@ -29,7 +29,7 @@ import {
   type RenderAppearance,
 } from "./renderer/colormap.js";
 import { decodeSceneHash, encodeSceneHash, type SceneShareState } from "./sceneState.js";
-import { lookupSimbadObject, type SimbadObjectInfo } from "./simbadLookup.js";
+import { getSimbadStatus, lookupSimbadObject, type SimbadObjectInfo } from "./simbadLookup.js";
 import {
   estimateSpectralInfo,
   hydrateRemoteObjectNames,
@@ -304,6 +304,15 @@ export async function bootstrap(): Promise<void> {
           appendRow(t("ui.hover.abs_mag"), absMag.toFixed(2));
         }
       }
+    }
+
+    if (simbad?.commonName) {
+      appendRow(t("ui.hover.name_source"), "SIMBAD");
+    } else if (offlineName) {
+      appendRow(t("ui.hover.name_source"), "IAU CSN");
+    }
+    if (simbadLookupEnabled && !simbad && getSimbadStatus() === "offline") {
+      appendRow(t("ui.hover.simbad_status"), t("ui.hover.simbad_offline"));
     }
 
     hoverTooltipEl.replaceChildren(frag);
@@ -1420,6 +1429,9 @@ export async function bootstrap(): Promise<void> {
         colorsController?.setDistanceUnit?.(nextMode === "galactic_pc" ? "pc" : "Mpc");
         filtersController?.setSpatialMode(nextMode);
         updateCameraHud();
+        if (nextMode === "galactic_pc") {
+          void hydrateRemoteObjectNames();
+        }
         if (enteredGalactic && appearance.colorBy === "solid") {
           colorsController?.setAppearance({
             ...appearance,
@@ -2064,7 +2076,8 @@ export async function bootstrap(): Promise<void> {
             { id: info.id, raDeg: info.ra_deg, decDeg: info.dec_deg },
             { signal: ac.signal },
           ).then((simbad) => {
-            if (seq !== hoverSeq || !simbad) return;
+            if (seq !== hoverSeq) return;
+            if (!simbad && getSimbadStatus() !== "offline") return;
             showHoverTooltip(info, clientX, clientY, simbad);
           });
         }, SIMBAD_DEBOUNCE_MS);

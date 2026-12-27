@@ -15,6 +15,7 @@ import {
 } from "../../src/starNames.js";
 import {
   buildSimbadQueryUrl,
+  getSimbadStatus,
   lookupSimbadObject,
   parseSimbadCsvResponse,
   resetSimbadCache,
@@ -1723,6 +1724,38 @@ describe("Frontend contracts", () => {
     expect(computeMagnitudeSizeMultiplier(-1.44, exact)).toBeGreaterThan(
       computeMagnitudeSizeMultiplier(5.0, exact),
     );
+  });
+
+  it("reports SIMBAD status transitions across errors, QUERY_STATUS=ERROR, and success", async () => {
+    resetSimbadCache();
+    expect(getSimbadStatus()).toBe("idle");
+
+    const errRes = await lookupSimbadObject(
+      { id: "HIP 32349" },
+      {
+        isDev: true,
+        fetchFn: async () => new Response("#INFO\tQUERY_STATUS=ERROR\n", { status: 200 }),
+      },
+    );
+    expect(errRes).toBeNull();
+    expect(getSimbadStatus()).toBe("offline");
+
+    resetSimbadCache();
+    expect(getSimbadStatus()).toBe("idle");
+
+    const okRes = await lookupSimbadObject(
+      { id: "HIP 32349" },
+      {
+        isDev: true,
+        fetchFn: async () =>
+          new Response(
+            "main_id,sp_type,otype,alias\n* alf CMa,A1V,**,NAME Sirius\n",
+            { status: 200 },
+          ),
+      },
+    );
+    expect(okRes?.commonName).toBe("Sirius");
+    expect(getSimbadStatus()).toBe("ok");
   });
 
   it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {

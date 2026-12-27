@@ -1644,3 +1644,70 @@ sirius,101.287,-16.716,379.21,-1.44,0.01
         "error.wasm.invalid_spatial_mode"
     );
 }
+
+#[test]
+fn session_merges_galaxies_onto_stars_and_handles_tiled_ab_diff() {
+    let mut session = UniverseSession::new();
+    let stars_csv = "\
+id,ra,dec,plx,mag,color_index
+1,101.287,-16.716,379.21,-1.44,0.01
+2,279.2347,38.7837,130.23,0.03,0.0
+";
+    assert_eq!(session.load_catalog_key(stars_csv, "csv").unwrap(), 2);
+    assert_eq!(session.spatial_mode_key(), "galactic_pc");
+    assert_eq!(
+        session
+            .compute_positions_projected_xyz_key("A", "orthogonal")
+            .unwrap()
+            .len(),
+        6
+    );
+
+    // Append galaxies (including duplicate ID "1" to exercise dedup merge) -> switches to cosmology.
+    let galaxies_csv = "\
+objid,ra,dec,z
+1,101.287,-16.716,0.2
+g1,180.0,0.0,0.15
+g2,181.0,1.0,0.45
+";
+    assert_eq!(
+        session.append_catalog_dedup_key(galaxies_csv, "csv").unwrap(),
+        4
+    );
+    assert_eq!(session.spatial_mode_key(), "cosmology");
+    assert_eq!(
+        session
+            .compute_positions_projected_xyz_key("A", "orthogonal")
+            .unwrap()
+            .len(),
+        12
+    );
+    assert_eq!(
+        session
+            .compute_object_scalars_key("A", "ab_diff")
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(session.slot_domain_status_key("A").is_ok());
+    assert!(session.compute_lookback_times_key("A").is_ok());
+
+    // Exercise tiled ab_diff while slot B cache is initially cold.
+    let key = uv_core::tiles::CatalogTileKey {
+        source_id: "sdss_dr17".to_string(),
+        filters_hash: "h".to_string(),
+        healpix_order: 2,
+        pix_id: 0,
+        z_shell_idx: 0,
+        lod_tier: 0,
+    };
+    let cid = key.canonical_id();
+    session
+        .upsert_catalog_tile_key(key, galaxies_csv, "csv", 1, false)
+        .unwrap();
+    let (_meta, pos, scalars) = session
+        .compute_single_tile_gpu_payload_key("A", &cid, "orthogonal", "ab_diff")
+        .unwrap();
+    assert_eq!(pos.len(), 9);
+    assert_eq!(scalars.len(), 3);
+}

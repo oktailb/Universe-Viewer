@@ -174,51 +174,60 @@ impl UniverseSession {
 
         let signature = model.metric_signature();
         let r0 = model.curvature_radius();
-        let cache = tile.slot_cache(slot_a).borrow();
-        let embedded = cache.embedded_4d.as_deref().unwrap_or(&[]);
-        let distances = cache.distances_mpc.as_deref().unwrap_or(&[]);
-        let point_count = embedded.len();
-        let mut positions = Vec::with_capacity(point_count * STRIDE_XYZ);
+        let token = metric.trim().to_ascii_lowercase();
+        let (point_count, positions, bounding_sphere, distance_scalars) = {
+            let cache = tile.slot_cache(slot_a).borrow();
+            let embedded = cache.embedded_4d.as_deref().unwrap_or(&[]);
+            let distances = cache.distances_mpc.as_deref().unwrap_or(&[]);
+            let point_count = embedded.len();
+            let mut positions = Vec::with_capacity(point_count * STRIDE_XYZ);
 
-        let mut min_xyz = [f64::INFINITY; 3];
-        let mut max_xyz = [f64::NEG_INFINITY; 3];
-        for (idx, &p) in embedded.iter().enumerate() {
-            let is_valid = distances.get(idx).is_none_or(|d| d.is_finite());
-            let xyz = if !angular_mode
-                && is_valid
-                && let Ok(proj) = project_4d_to_3d(p, signature, r0, mode)
-            {
-                proj
-            } else {
-                [p.x, p.y, p.z]
-            };
-            for k in 0..3 {
-                min_xyz[k] = min_xyz[k].min(xyz[k]);
-                max_xyz[k] = max_xyz[k].max(xyz[k]);
-                positions.push(xyz[k] as f32);
+            let mut min_xyz = [f64::INFINITY; 3];
+            let mut max_xyz = [f64::NEG_INFINITY; 3];
+            for (idx, &p) in embedded.iter().enumerate() {
+                let is_valid = distances.get(idx).is_none_or(|d| d.is_finite());
+                let xyz = if !angular_mode
+                    && is_valid
+                    && let Ok(proj) = project_4d_to_3d(p, signature, r0, mode)
+                {
+                    proj
+                } else {
+                    [p.x, p.y, p.z]
+                };
+                for k in 0..3 {
+                    min_xyz[k] = min_xyz[k].min(xyz[k]);
+                    max_xyz[k] = max_xyz[k].max(xyz[k]);
+                    positions.push(xyz[k] as f32);
+                }
             }
-        }
 
-        let bounding_sphere = if point_count > 0 && min_xyz[0].is_finite() {
-            let cx = 0.5 * (min_xyz[0] + max_xyz[0]);
-            let cy = 0.5 * (min_xyz[1] + max_xyz[1]);
-            let cz = 0.5 * (min_xyz[2] + max_xyz[2]);
-            let dx = 0.5 * (max_xyz[0] - min_xyz[0]);
-            let dy = 0.5 * (max_xyz[1] - min_xyz[1]);
-            let dz = 0.5 * (max_xyz[2] - min_xyz[2]);
-            let r = (dx * dx + dy * dy + dz * dz).sqrt();
-            [cx as f32, cy as f32, cz as f32, r as f32]
-        } else {
-            [0.0, 0.0, 0.0, 0.0]
+            let bounding_sphere = if point_count > 0 && min_xyz[0].is_finite() {
+                let cx = 0.5 * (min_xyz[0] + max_xyz[0]);
+                let cy = 0.5 * (min_xyz[1] + max_xyz[1]);
+                let cz = 0.5 * (min_xyz[2] + max_xyz[2]);
+                let dx = 0.5 * (max_xyz[0] - min_xyz[0]);
+                let dy = 0.5 * (max_xyz[1] - min_xyz[1]);
+                let dz = 0.5 * (max_xyz[2] - min_xyz[2]);
+                let r = (dx * dx + dy * dy + dz * dz).sqrt();
+                [cx as f32, cy as f32, cz as f32, r as f32]
+            } else {
+                [0.0, 0.0, 0.0, 0.0]
+            };
+
+            let distance_scalars = if token == SCALAR_METRIC_DISTANCE {
+                distances.iter().map(|&d| d as f32).collect()
+            } else {
+                Vec::new()
+            };
+            (point_count, positions, bounding_sphere, distance_scalars)
         };
 
-        let token = metric.trim().to_ascii_lowercase();
         let scalars = if token == "solid" || token.is_empty() {
             Vec::new()
         } else {
             match token.as_str() {
                 SCALAR_METRIC_REDSHIFT => tile.objects.iter().map(|o| o.redshift as f32).collect(),
-                SCALAR_METRIC_DISTANCE => distances.iter().map(|&d| d as f32).collect(),
+                SCALAR_METRIC_DISTANCE => distance_scalars,
                 SCALAR_METRIC_MAGNITUDE => tile
                     .objects
                     .iter()

@@ -46,26 +46,34 @@ impl UniverseSession {
         self.store_catalog(incoming)
     }
 
-    pub(super) fn merge_catalog_dedup(&mut self, incoming: Catalog) -> usize {
+    pub(super) fn merge_catalog_dedup(&mut self, mut incoming: Catalog) -> usize {
         let Some(existing) = self.catalog.as_mut() else {
             return self.store_catalog(incoming);
         };
-        let mut seen_digests: HashSet<(u64, u64)> = HashSet::with_capacity(existing.objects.len());
-        for obj in &existing.objects {
-            if let Some(id_str) = obj.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                seen_digests.insert(digest_id_128(id_str));
+        let has_incoming_ids = incoming
+            .objects
+            .iter()
+            .any(|o| o.id.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()));
+        if !has_incoming_ids {
+            existing.objects.append(&mut incoming.objects);
+        } else {
+            let mut seen_digests: HashSet<(u64, u64)> =
+                HashSet::with_capacity(existing.objects.len());
+            for obj in &existing.objects {
+                if let Some(id_str) = obj.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    seen_digests.insert(digest_id_128(id_str));
+                }
+            }
+            existing.objects.reserve(incoming.objects.len());
+            for obj in incoming.objects {
+                if let Some(id_str) = obj.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    && !seen_digests.insert(digest_id_128(id_str))
+                {
+                    continue;
+                }
+                existing.objects.push(obj);
             }
         }
-        existing.objects.reserve(incoming.objects.len());
-        for obj in incoming.objects {
-            if let Some(id_str) = obj.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                && !seen_digests.insert(digest_id_128(id_str))
-            {
-                continue;
-            }
-            existing.objects.push(obj);
-        }
-        existing.objects.shrink_to_fit();
         let total = existing.objects.len();
         self.spatial_mode = detect_spatial_mode(existing).to_string();
         self.invalidate_all_caches();

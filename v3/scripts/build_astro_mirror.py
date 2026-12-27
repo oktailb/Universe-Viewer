@@ -547,6 +547,9 @@ def build_gaia_dr3(
                 print(f"[gaia-dr3] Retry {attempt}/3 for {name} in {wait}s ({exc})")
                 time.sleep(wait)
 
+    if len(done) >= len(partitions):
+        repack_gaia_shards(gaia_dir)
+
     gaia_bytes = sum(p.stat().st_size for p in gaia_dir.glob("*.csv.gz"))
     shard_count = len(list(gaia_dir.glob("*.csv.gz")))
     return {
@@ -561,6 +564,22 @@ def build_gaia_dr3(
         "format": "csv.gz",
         "columns": ["id", "ra", "dec", "plx", "mag", "color_index"],
     }
+
+
+def repack_gaia_shards(gaia_dir: pathlib.Path) -> None:
+    """Rewrites concatenated multi-member `.csv.gz` shards into single-member gzip files."""
+    shards = sorted(gaia_dir.glob("gaia_ra_*.csv.gz"))
+    print(f"[gaia-dr3] Repacking {len(shards)} shards into single-member gzip files ...")
+    for shard in shards:
+        tmp = shard.with_suffix(".gz.repack.tmp")
+        with gzip.open(shard, "rb") as src, gzip.open(tmp, "wb", compresslevel=6) as dst:
+            while True:
+                chunk = src.read(1_048_576)
+                if not chunk:
+                    break
+                dst.write(chunk)
+        os.replace(tmp, shard)
+    print("[gaia-dr3] Repack complete.")
 
 
 def write_index_html(out_dir: pathlib.Path, manifest: dict[str, Any]) -> None:

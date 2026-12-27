@@ -57,6 +57,7 @@ import {
   extractFrustumPlanes,
   hexToRgb01,
   hexToRgbaCss,
+  isPickableObjectIndex,
   sanitizeDisplayPalette,
   sphereIntersectsFrustum,
   type Projection3DMode,
@@ -1705,5 +1706,22 @@ describe("Frontend contracts", () => {
     );
     expect(withEpoch.matched).toBe(1);
     expect(Array.from(withEpoch.mask!)).toEqual([0, 1, 0, 0]);
+  });
+
+  it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {
+    const sel = new Uint8Array([1, 1, 0, 1]);
+    const epoch = new Uint8Array([1, 0, 1, 1]);
+    const oob = new Uint8Array([0, 0, 0, 1]);
+
+    // Visible and kept everywhere.
+    expect(isPickableObjectIndex(0, true, sel, true, epoch, oob)).toBe(true);
+    // Excluded by active filter/epoch mask when isolated (hidden).
+    expect(isPickableObjectIndex(1, false, null, true, epoch, oob)).toBe(false);
+    // Still pickable when dimmed rather than hidden.
+    expect(isPickableObjectIndex(1, false, null, false, epoch, oob)).toBe(true);
+    // Excluded by isolated selection mask.
+    expect(isPickableObjectIndex(2, true, sel, true, epoch, oob)).toBe(false);
+    // Excluded as out-of-domain regardless of isolate flags.
+    expect(isPickableObjectIndex(3, false, null, false, null, oob)).toBe(false);
   });
 });

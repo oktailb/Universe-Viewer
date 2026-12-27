@@ -128,6 +128,26 @@ const COLOR_TOPOLOGY_FRAME: readonly [number, number, number] = [0.22, 0.74, 0.9
 const TOPOLOGY_FRAME_ALPHA = 0.52;
 const HORIZON_SEGMENTS = 72;
 
+export function isPickableObjectIndex(
+  index: number,
+  isolatedSelection: boolean,
+  selectionMask: Uint8Array | null,
+  isolateEpoch: boolean,
+  epochMask: Uint8Array | null,
+  oobMask: Uint8Array | null,
+): boolean {
+  if (oobMask && index < oobMask.length && oobMask[index] === 1) {
+    return false;
+  }
+  if (isolateEpoch && epochMask && index < epochMask.length && epochMask[index] !== 1) {
+    return false;
+  }
+  if (isolatedSelection && (!selectionMask || index >= selectionMask.length || selectionMask[index] !== 1)) {
+    return false;
+  }
+  return true;
+}
+
 function extractMaskedPositions(
   src: Float32Array,
   mask: Uint8Array | null,
@@ -1695,7 +1715,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const vpWidth = isSplit ? rect.width / 2 : rect.width;
     const vpOriginX = rightHalf ? rect.width / 2 : 0;
     const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
-    const buf = isSplit ? (rightHalf ? this.posB : this.posA) : alphaB > alphaA ? this.posB : this.posA;
+    const useB = isSplit ? rightHalf : alphaB > alphaA;
+    const buf = useB ? this.posB : this.posA;
+    const oobMask = useB ? this.oobMaskB : this.oobMaskA;
     const count = Math.floor(buf.length / POSITION_STRIDE);
     if (count <= 0) {
       return null;
@@ -1713,7 +1735,16 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     let bestIdx: number | null = null;
     let bestDistSq = RULER_PICK_RADIUS_PX * RULER_PICK_RADIUS_PX;
     for (let i = 0; i < count; i += 1) {
-      if (isolated && this.selectionMask?.[i] !== 1) {
+      if (
+        !isPickableObjectIndex(
+          i,
+          isolated,
+          this.selectionMask,
+          this.isolateEpoch,
+          this.epochMask,
+          oobMask,
+        )
+      ) {
         continue;
       }
       const base = i * POSITION_STRIDE;

@@ -103,6 +103,32 @@ export function sanitizeRenderAppearance(raw: unknown): RenderAppearance {
   };
 }
 
+/**
+ * Computes exact (unclipped min/max) apparent-magnitude sizing bounds across all finite entries.
+ * Unlike `computeScalarBounds` (which uses p2..p98), true extrema keep bright naked-eye beacons
+ * (Sirius, Vega, Rigel, Betelgeuse) distinct instead of clamping them to the same maximum size.
+ */
+export function computeMagnitudeSizingBounds(mags: Float32Array): ScalarBounds {
+  const totalCount = mags.length;
+  let min = Infinity;
+  let max = -Infinity;
+  let validCount = 0;
+  for (let i = 0; i < totalCount; i += 1) {
+    const v = mags[i];
+    if (!Number.isFinite(v)) continue;
+    validCount += 1;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  if (validCount === 0) {
+    return { min: 0, max: 1, validCount: 0, totalCount, useLog: false, invert: true };
+  }
+  if (max - min < MIN_SPAN_EPSILON) {
+    max = min + MIN_SPAN_EPSILON;
+  }
+  return { min, max, validCount, totalCount, useLog: false, invert: true };
+}
+
 /** Computes a cubic point-size multiplier from apparent magnitude (brighter -> dramatically larger). */
 export function computeMagnitudeSizeMultiplier(mag: number, bounds: ScalarBounds): number {
   if (!Number.isFinite(mag) || bounds.validCount === 0) {

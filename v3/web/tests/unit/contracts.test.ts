@@ -67,6 +67,7 @@ import {
   buildColormapGradientCss,
   buildColormapLutRgba,
   computeMagnitudeSizeMultiplier,
+  computeMagnitudeSizingBounds,
   computeScalarBounds,
   normalizeScalarToT,
   sampleLutRgbBytes,
@@ -1706,6 +1707,22 @@ describe("Frontend contracts", () => {
     );
     expect(withEpoch.matched).toBe(1);
     expect(Array.from(withEpoch.mask!)).toEqual([0, 1, 0, 0]);
+  });
+
+  it("preserves true min/max magnitude sizing bounds for rare bright stars", () => {
+    const mags = new Float32Array(201);
+    mags[0] = -1.44; // Sirius-like outlier must not be clipped by p2.
+    mags[1] = Number.NaN;
+    for (let i = 2; i < 201; i += 1) {
+      mags[i] = 5.0 + ((i - 2) / 198) * 1.5;
+    }
+    const exact = computeMagnitudeSizingBounds(mags);
+    expect(exact.min).toBeCloseTo(-1.44, 5);
+    expect(exact.max).toBeCloseTo(6.5, 5);
+    expect(exact.validCount).toBe(200);
+    expect(computeMagnitudeSizeMultiplier(-1.44, exact)).toBeGreaterThan(
+      computeMagnitudeSizeMultiplier(5.0, exact),
+    );
   });
 
   it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {

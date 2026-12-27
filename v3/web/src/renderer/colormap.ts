@@ -103,14 +103,14 @@ export function sanitizeRenderAppearance(raw: unknown): RenderAppearance {
   };
 }
 
-/** Computes a point-size multiplier from apparent magnitude (brighter -> larger). */
+/** Computes a cubic point-size multiplier from apparent magnitude (brighter -> dramatically larger). */
 export function computeMagnitudeSizeMultiplier(mag: number, bounds: ScalarBounds): number {
   if (!Number.isFinite(mag) || bounds.validCount === 0) {
     return 1;
   }
   const span = Math.max(bounds.max - bounds.min, 0.5);
   const b = Math.max(0, Math.min(1, (bounds.max - mag) / span));
-  return 0.45 + 1.85 * b * b;
+  return 0.3 + 3.2 * b * b * b;
 }
 
 export interface ScalarBounds {

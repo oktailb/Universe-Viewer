@@ -21,7 +21,7 @@ void main() {
   if (u_sizeByMag == 1 && !isnan(a_mag) && !isinf(a_mag)) {
     float span = max(u_magMax - u_magMin, 0.5);
     float b = clamp((u_magMax - a_mag) / span, 0.0, 1.0);
-    gl_PointSize = max(1.0, u_pointSize * (0.45 + 1.85 * b * b));
+    gl_PointSize = max(1.0, u_pointSize * (0.3 + 3.2 * b * b * b));
   } else {
     gl_PointSize = u_pointSize;
   }

@@ -1375,6 +1375,19 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("diagnostics-kind-select").selectOption("hr_diagram");
     await expect(page.getByTestId("diagnostics-status")).toContainText("4 / 4");
 
+    // 5. Fenêtre Filtres multi-critères + preset Œil nu (m <= 6.5).
+    await page.getByTestId("filters-toggle").click();
+    await expect(page.getByTestId("filters-window")).toBeVisible();
+    await expect(page.getByTestId("filter-status")).toContainText("4 / 4");
+    await page.getByTestId("filter-preset-naked-eye").click();
+    await expect(page.getByTestId("filter-status")).toContainText("3 / 4");
+    await expect(page.getByTestId("color-by-select")).toHaveValue("color_index");
+    await expect(page.getByTestId("colormap-select")).toHaveValue("stellar_bv");
+    await expect(page.getByTestId("size-by-mag-toggle")).toBeChecked();
+    await expect(page.getByTestId("additive-blend-toggle")).not.toBeChecked();
+    await page.getByTestId("filter-reset-btn").click();
+    await expect(page.getByTestId("filter-status")).toContainText("4 / 4");
+
     expect(pageErrors).toEqual([]);
   });
 });

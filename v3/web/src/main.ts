@@ -43,6 +43,15 @@ import {
   type SandboxFormulaSnapshot,
 } from "./reportExport.js";
 import { mountColorsWindow, type ColorsWindowController } from "./ui/colorsWindow.js";
+import {
+  DEFAULT_FILTER_STATE,
+  evaluateCatalogFilterMask,
+  hasActiveCatalogFilters,
+  mountFiltersWindow,
+  type CatalogFilterState,
+  type FilterPresetId,
+  type FiltersWindowController,
+} from "./ui/filtersWindow.js";
 import { SixViewsGridRenderer, type AxisBoxSelection, type HypercubeAxis } from "./renderer/sixViews.js";
 import {
   DEFAULT_ISOTROPIC_PARAMS,
@@ -146,6 +155,8 @@ export async function bootstrap(): Promise<void> {
   );
   const colorsWindow = document.querySelector<HTMLElement>("[data-testid='colors-window']");
   const colorsToggle = document.querySelector<HTMLButtonElement>("[data-testid='colors-toggle']");
+  const filtersWindowEl = document.querySelector<HTMLElement>("[data-testid='filters-window']");
+  const filtersToggle = document.querySelector<HTMLButtonElement>("[data-testid='filters-toggle']");
   const sandboxWindow = document.querySelector<HTMLElement>("[data-testid='sandbox-window']");
   const sandboxToggle = document.querySelector<HTMLButtonElement>("[data-testid='sandbox-toggle']");
   const diagnosticsWindowEl = document.querySelector<HTMLElement>(
@@ -370,6 +381,7 @@ export async function bootstrap(): Promise<void> {
   };
   let ui: DomUniverseUiController | null = null;
   let colorsController: ColorsWindowController | null = null;
+  let filtersController: FiltersWindowController | null = null;
   let sandboxController: SandboxWindowController | null = null;
   let onlineController: OnlineCatalogController | null = null;
   const tileCache = new PersistentTileCache();
@@ -451,7 +463,9 @@ export async function bootstrap(): Promise<void> {
   let dirtyScalarsB = false;
   let dirtyMags = false;
   let dirtyLookback = true;
+  let dirtyFilterBuffers = true;
   let dirtySelection = false;
+  let filterState: CatalogFilterState = { ...DEFAULT_FILTER_STATE, spectralClasses: [] };
   let lastAgeKey = "";
   let lastCausalKey = "";
   let omegaPlaneParams: OmegaPlaneParams = { ...DEFAULT_OMEGA_PLANE_PARAMS };
@@ -460,6 +474,10 @@ export async function bootstrap(): Promise<void> {
   let cachedScalarsA: Float32Array = new Float32Array(0);
   let cachedScalarsB: Float32Array = new Float32Array(0);
   let cachedMagsA: Float32Array = new Float32Array(0);
+  let cachedAbsMagsA: Float32Array = new Float32Array(0);
+  let cachedDistA: Float32Array = new Float32Array(0);
+  let cachedRedshiftA: Float32Array = new Float32Array(0);
+  let cachedColorIdxA: Float32Array = new Float32Array(0);
   let cachedLookbackA: Float32Array = new Float32Array(0);
   let cachedPresentAgeA: number | null = null;
   let cachedBasisA: Float32Array = new Float32Array(10);
@@ -852,13 +870,15 @@ export async function bootstrap(): Promise<void> {
       return;
     }
     const count = session.objectCount();
-    if (!epochSlice.enabled || count === 0) {
+    const active = hasActiveCatalogFilters(filterState, epochSlice);
+    if (count === 0) {
       renderer.setEpochMask?.(null, false);
       sixViews.setEpochMask(null, false);
-      ui.setEpochBounds?.(cachedPresentAgeA, null, count);
+      ui.setEpochBounds?.(cachedPresentAgeA, null, 0);
+      filtersController?.setMatchSummary(null, 0);
       return;
     }
-    if (dirtyLookback || cachedLookbackA.length !== count) {
+    if (epochSlice.enabled && (dirtyLookback || cachedLookbackA.length !== count)) {
       const [lb, age0] = await Promise.all([
         session.computeLookbackTimesF32("A"),
         session.getPresentAgeGyr("A"),
@@ -876,28 +896,60 @@ export async function bootstrap(): Promise<void> {
             ? maxFinite
             : null;
       dirtyLookback = false;
-      ui.setEpochBounds?.(cachedPresentAgeA, null, count);
     }
-    if (cachedPresentAgeA === null) {
+    if (!active) {
       renderer.setEpochMask?.(null, false);
       sixViews.setEpochMask(null, false);
-      ui.setEpochBounds?.(null, null, count);
+      ui.setEpochBounds?.(cachedPresentAgeA, null, count);
+      filtersController?.setEpochState(epochSlice, cachedPresentAgeA);
+      filtersController?.setMatchSummary(count, count);
       return;
     }
-    const lo = Math.min(epochSlice.minGyr, epochSlice.maxGyr);
-    const hi = Math.max(epochSlice.minGyr, epochSlice.maxGyr);
-    const mask = new Uint8Array(count);
-    let matched = 0;
-    for (let i = 0; i < count; i += 1) {
-      const tl = cachedLookbackA[i];
-      if (Number.isFinite(tl) && tl >= lo && tl <= hi) {
-        mask[i] = 1;
-        matched += 1;
-      }
+
+    const needMag = filterState.magMin !== null || filterState.magMax !== null;
+    const needAbs = filterState.absMagMin !== null || filterState.absMagMax !== null;
+    const needDist = filterState.distMin !== null || filterState.distMax !== null;
+    const needZ = filterState.zMin !== null || filterState.zMax !== null;
+    const needColor =
+      filterState.colorMin !== null ||
+      filterState.colorMax !== null ||
+      filterState.spectralClasses.length > 0;
+
+    if (needMag && (dirtyFilterBuffers || cachedMagsA.length !== count)) {
+      cachedMagsA = await session.computeObjectScalarsF32("A", "magnitude");
+      renderer.setMagnitudesA?.(cachedMagsA);
+      renderer.setMagnitudesB?.(cachedMagsA);
     }
-    renderer.setEpochMask?.(mask, epochSlice.isolate);
-    sixViews.setEpochMask(mask, epochSlice.isolate);
-    ui.setEpochBounds?.(cachedPresentAgeA, matched, count);
+    if (needAbs && (dirtyFilterBuffers || cachedAbsMagsA.length !== count)) {
+      cachedAbsMagsA = await session.computeObjectScalarsF32("A", "abs_magnitude");
+    }
+    if (needDist && (dirtyFilterBuffers || cachedDistA.length !== count)) {
+      cachedDistA = await session.computeObjectScalarsF32("A", "distance");
+    }
+    if (needZ && (dirtyFilterBuffers || cachedRedshiftA.length !== count)) {
+      cachedRedshiftA = await session.computeObjectScalarsF32("A", "redshift");
+    }
+    if (needColor && (dirtyFilterBuffers || cachedColorIdxA.length !== count)) {
+      cachedColorIdxA = await session.computeObjectScalarsF32("A", "color_index");
+    }
+    if (dirtyFilterBuffers && (needMag || needAbs || needDist || needZ || needColor)) {
+      dirtyFilterBuffers = false;
+    }
+
+    const { mask, matched } = evaluateCatalogFilterMask(count, filterState, epochSlice, {
+      magnitude: cachedMagsA,
+      absMagnitude: cachedAbsMagsA,
+      distance: cachedDistA,
+      redshift: cachedRedshiftA,
+      colorIndex: cachedColorIdxA,
+      lookbackGyr: cachedLookbackA,
+    });
+    const isolate = epochSlice.enabled ? (epochSlice.isolate || filterState.isolate) : filterState.isolate;
+    renderer.setEpochMask?.(mask, isolate);
+    sixViews.setEpochMask(mask, isolate);
+    ui.setEpochBounds?.(cachedPresentAgeA, epochSlice.enabled ? matched : null, count);
+    filtersController?.setEpochState(epochSlice, cachedPresentAgeA);
+    filtersController?.setMatchSummary(matched, count);
   };
 
   const flushScene = async (): Promise<void> => {
@@ -1125,7 +1177,7 @@ export async function bootstrap(): Promise<void> {
           sixViews.setOutOfDomainMasks(cachedOobMaskA, cachedOobMaskB, rA, rB);
           updateDomainBanner();
         }
-        if (epochSlice.enabled || dirtyLookback) {
+        if (epochSlice.enabled || hasActiveCatalogFilters(filterState, epochSlice) || dirtyLookback || dirtyFilterBuffers) {
           await syncEpochSliceFilter();
         }
         if (appearance.sizeByMagnitude && (dirtyMags || cachedMagsA.length !== count)) {
@@ -1357,6 +1409,7 @@ export async function bootstrap(): Promise<void> {
     dirtyB = true;
     dirtyCompare = true;
     dirtyLookback = true;
+    dirtyFilterBuffers = true;
     dirtySixA = true;
     dirtySixB = true;
     if (session) {
@@ -1365,6 +1418,7 @@ export async function bootstrap(): Promise<void> {
         const enteredGalactic = nextMode === "galactic_pc" && spatialMode !== "galactic_pc";
         spatialMode = nextMode;
         colorsController?.setDistanceUnit?.(nextMode === "galactic_pc" ? "pc" : "Mpc");
+        filtersController?.setSpatialMode(nextMode);
         updateCameraHud();
         if (enteredGalactic && appearance.colorBy === "solid") {
           colorsController?.setAppearance({
@@ -2128,6 +2182,71 @@ export async function bootstrap(): Promise<void> {
     bindFloatingToggle(colorsToggle, colorsWindow);
   }
 
+  if (filtersToggle && filtersWindowEl) {
+    filtersToggle.textContent = t("ui.filters.toggle");
+    filtersController = mountFiltersWindow(
+      filtersWindowEl,
+      () => {
+        filtersWindowEl.hidden = true;
+        filtersToggle.classList.remove("active");
+      },
+      {
+        onFiltersChange: (next) => {
+          filterState = next;
+          void syncEpochSliceFilter();
+        },
+        onEpochChange: (next) => {
+          epochSlice = next;
+          void syncEpochSliceFilter();
+        },
+        onApplyPreset: (preset: FilterPresetId) => {
+          if (preset === "naked_eye") {
+            filterState = {
+              ...DEFAULT_FILTER_STATE,
+              magMax: 6.5,
+              isolate: true,
+              hideMissing: true,
+              spectralClasses: [],
+            };
+            colorsController?.setAppearance({
+              ...appearance,
+              colorBy: "color_index",
+              colormap: "stellar_bv",
+              sizeByMagnitude: true,
+              additive: false,
+              opacity: 0.92,
+              pointSizePx: 2.8,
+            });
+          } else {
+            filterState = {
+              ...DEFAULT_FILTER_STATE,
+              magMax: 10.0,
+              isolate: true,
+              hideMissing: true,
+              spectralClasses: [],
+            };
+            colorsController?.setAppearance({
+              ...appearance,
+              colorBy: "color_index",
+              colormap: "stellar_bv",
+              sizeByMagnitude: true,
+              additive: true,
+              opacity: 0.35,
+              pointSizePx: 1.8,
+            });
+          }
+          epochSlice = { ...epochSlice, enabled: false };
+          filtersController?.setEpochState(epochSlice, cachedPresentAgeA);
+          filtersController?.setFiltersState(filterState);
+          void syncEpochSliceFilter();
+        },
+      },
+    );
+    bindFloatingToggle(filtersToggle, filtersWindowEl, () => {
+      void syncEpochSliceFilter();
+    });
+  }
+
   if (sandboxToggle && sandboxWindow) {
     sandboxToggle.textContent = t("ui.sandbox.toggle");
     sandboxController = mountSandboxWindow(
@@ -2757,6 +2876,7 @@ export async function bootstrap(): Promise<void> {
     }
     if (omegaToggle) omegaToggle.textContent = t("ui.omega_plane.toggle");
     if (colorsToggle) colorsToggle.textContent = t("ui.colors.toggle");
+    if (filtersToggle) filtersToggle.textContent = t("ui.filters.toggle");
     if (sandboxToggle) sandboxToggle.textContent = t("ui.sandbox.toggle");
     if (diagnosticsToggle) diagnosticsToggle.textContent = t("ui.diagnostics.toggle");
     if (exportGroupLabel) exportGroupLabel.textContent = t("ui.export.group");
@@ -2794,6 +2914,7 @@ export async function bootstrap(): Promise<void> {
     ui?.refreshLocale();
     sixViews.refreshLocale();
     colorsController?.refreshLocale();
+    filtersController?.refreshLocale();
     diagnosticsWindow.refreshLocale();
     onlineController?.refreshLocale();
     sandboxController?.refreshLocale();

@@ -1622,14 +1622,21 @@ async function tryFetchOktailStaticMirror(
   let loadedObjects = initialLoaded;
   let isFirstLoaded = !mergeMode;
 
-  const fetchBytes = async (url: string, reqTimeoutMs: number): Promise<Response | null> => {
+  const fetchBytes = async (
+    url: string,
+    reqTimeoutMs: number,
+    allowSoftFail = false,
+  ): Promise<Response | null> => {
     const sig = createSliceSignal(reqTimeoutMs, signal);
     try {
       return await fetch(url, { signal: sig.signal });
     } catch (err) {
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-      if (explicit) throw err;
-      return null;
+      console.warn("[onlineCatalogs] oktail-mirror fetch failed", { url, err });
+      if (allowSoftFail || !explicit) {
+        return null;
+      }
+      throw new OnlineCatalogError("error.online.network");
     } finally {
       sig.cleanup();
     }
@@ -1722,13 +1729,21 @@ async function tryFetchOktailStaticMirror(
       phase: "fetching",
       mirror: `oktail-mirror (${gaiaMeta.partitionsDone}/${gaiaMeta.partitionsTotal ?? "?"})`,
     });
-    const shardRes = await fetchBytes(`${base}/gaia_dr3/${shardName}`, Math.min(timeoutMs, 20_000));
+    const shardRes = await fetchBytes(
+      `${base}/gaia_dr3/${shardName}`,
+      Math.min(timeoutMs, 20_000),
+      true,
+    );
     if (shardRes && shardRes.ok) {
-      const text = await decodeMaybeGzipBytes(new Uint8Array(await shardRes.arrayBuffer()));
-      const filtered = filterStellarCsv(text, params, remaining);
-      if (filtered.count > 0) {
-        loadedObjects = await handlers.onSliceCsv(filtered.csv, isFirstLoaded, mergeMode);
-        isFirstLoaded = false;
+      try {
+        const text = await decodeMaybeGzipBytes(new Uint8Array(await shardRes.arrayBuffer()));
+        const filtered = filterStellarCsv(text, params, remaining);
+        if (filtered.count > 0) {
+          loadedObjects = await handlers.onSliceCsv(filtered.csv, isFirstLoaded, mergeMode);
+          isFirstLoaded = false;
+        }
+      } catch (err) {
+        console.warn("[onlineCatalogs] oktail-mirror shard decode skipped", { shardName, err });
       }
     }
     slicesCompleted += 1;

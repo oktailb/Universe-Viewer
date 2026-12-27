@@ -1616,6 +1616,9 @@ describe("Frontend contracts", () => {
           { status: 200 },
         );
       }
+      if (url.includes("/gaia_dr3/gaia_ra_001")) {
+        throw new TypeError("Failed to fetch");
+      }
       if (url.includes("/gaia_dr3/gaia_ra_")) {
         return new Response(sampleCsv, { status: 200 });
       }

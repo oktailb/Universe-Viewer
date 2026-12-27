@@ -1497,16 +1497,72 @@ interface OktailManifest {
   };
 }
 
-/** Decompresses raw gzip bytes (magic `0x1f 0x8b`), or decodes plain UTF-8 if already inflated. */
+async function inflateSingleGzipMember(chunk: Uint8Array): Promise<string> {
+  const stream = new Blob([chunk.slice().buffer])
+    .stream()
+    .pipeThrough(new DecompressionStream("gzip"));
+  return await new Response(stream).text();
+}
+
+function looksLikeGzipHeader(bytes: Uint8Array, pos: number): boolean {
+  if (pos + 10 >= bytes.length) return false;
+  if (bytes[pos] !== 0x1f || bytes[pos + 1] !== 0x8b || bytes[pos + 2] !== 0x08) {
+    return false;
+  }
+  const flg = bytes[pos + 3];
+  if ((flg & 0xe0) !== 0) return false;
+  const xfl = bytes[pos + 8];
+  if (xfl !== 0 && xfl !== 2 && xfl !== 4) return false;
+  const os = bytes[pos + 9];
+  return os <= 13 || os === 255;
+}
+
+/**
+ * Decompresses raw gzip bytes (magic `0x1f 0x8b`), supporting both single-member and
+ * concatenated multi-member RFC 1952 archives (as produced by `gzip.open(..., "ab")`),
+ * or decodes plain UTF-8 if the server already inflated the response.
+ */
 export async function decodeMaybeGzipBytes(bytes: Uint8Array): Promise<string> {
   if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
     if (typeof DecompressionStream !== "function" || typeof Blob !== "function") {
       throw new OnlineCatalogError("error.online.network");
     }
-    const stream = new Blob([bytes.slice().buffer])
-      .stream()
-      .pipeThrough(new DecompressionStream("gzip"));
-    return await new Response(stream).text();
+    try {
+      return await inflateSingleGzipMember(bytes);
+    } catch {
+      // Fall back to RFC 1952 multi-member splitting: each member must pass deflate + CRC32 + ISIZE.
+      const candidates: number[] = [];
+      for (let i = 10; i < bytes.length - 10; i += 1) {
+        if (looksLikeGzipHeader(bytes, i)) {
+          candidates.push(i);
+        }
+      }
+      candidates.push(bytes.length);
+
+      const parts: string[] = [];
+      let pos = 0;
+      let candIdx = 0;
+      while (pos < bytes.length) {
+        let matched = false;
+        for (let j = candIdx; j < candidates.length; j += 1) {
+          const end = candidates[j];
+          if (end <= pos + 18) continue;
+          try {
+            parts.push(await inflateSingleGzipMember(bytes.subarray(pos, end)));
+            pos = end;
+            candIdx = j + 1;
+            matched = true;
+            break;
+          } catch {
+            // Keep scanning candidate boundaries until deflate + CRC32 + ISIZE pass cleanly.
+          }
+        }
+        if (!matched) {
+          throw new OnlineCatalogError("error.online.network");
+        }
+      }
+      return parts.join("");
+    }
   }
   return new TextDecoder().decode(bytes);
 }
@@ -1626,10 +1682,14 @@ async function tryFetchOktailStaticMirror(
     url: string,
     reqTimeoutMs: number,
     allowSoftFail = false,
+    noCache = false,
   ): Promise<Response | null> => {
     const sig = createSliceSignal(reqTimeoutMs, signal);
     try {
-      return await fetch(url, { signal: sig.signal });
+      return await fetch(url, {
+        signal: sig.signal,
+        ...(noCache ? { cache: "no-cache" as const } : {}),
+      });
     } catch (err) {
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       console.warn("[onlineCatalogs] oktail-mirror fetch failed", { url, err });
@@ -1679,7 +1739,7 @@ async function tryFetchOktailStaticMirror(
   }
 
   // Gaia DR3: inspect manifest.json first so `auto` only switches when all partitions are mirrored.
-  const manRes = await fetchBytes(`${base}/manifest.json`, Math.min(timeoutMs, 8_000));
+  const manRes = await fetchBytes(`${base}/manifest.json`, Math.min(timeoutMs, 8_000), false, true);
   if (!manRes || !manRes.ok) {
     if (explicit) throw new OnlineCatalogError("error.online.http", { status: manRes?.status ?? 0 });
     return null;
@@ -1733,6 +1793,7 @@ async function tryFetchOktailStaticMirror(
       `${base}/gaia_dr3/${shardName}`,
       Math.min(timeoutMs, 20_000),
       true,
+      !isComplete,
     );
     if (shardRes && shardRes.ok) {
       try {

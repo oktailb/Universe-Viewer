@@ -25,6 +25,7 @@ import {
   buildStellarMirrorCandidates,
   buildTileQuerySpec,
   computeOnlineFiltersHash,
+  decodeMaybeGzipBytes,
   filterStellarCsv,
   isStellarSource,
   DEFAULT_ONLINE_QUERY_PARAMS,
@@ -1645,5 +1646,15 @@ describe("Frontend contracts", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+
+    // Verify concatenated multi-member gzip decoding (as produced by Python gzip.open(..., "ab")).
+    const zlib = await import("node:zlib");
+    const m1 = zlib.gzipSync(Buffer.from("id,ra,dec,plx,mag,color_index\n1,10,0,5,8,0.5\n"));
+    const m2 = zlib.gzipSync(Buffer.from("2,11,0,5,8,0.5\n"));
+    const m3 = zlib.gzipSync(Buffer.from("3,12,0,5,8,0.5\n"));
+    const combined = new Uint8Array(Buffer.concat([m1, m2, m3]));
+    const inflated = await decodeMaybeGzipBytes(combined);
+    expect(inflated.trim().split("\n")).toHaveLength(4);
+    expect(inflated).toContain("3,12,0,5,8,0.5");
   });
 });

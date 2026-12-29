@@ -1957,6 +1957,49 @@ describe("Frontend contracts", () => {
     expect(resolveObjectTypeHint("IC 1101")).toBe("G");
   });
 
+  it("fetches Harris globular clusters from oktail.org mirror as a parallax stellar source", async () => {
+    const zlib = await import("node:zlib");
+    const origFetch = globalThis.fetch;
+    try {
+      const sample = [
+        "id,ra,dec,plx,mag,color_index",
+        "NGC 5139,201.6970,-47.4795,0.1923,3.68,0.78",
+        "NGC 6205,250.4235,36.4613,0.1408,5.78,0.68",
+      ].join("\n");
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/reference/globular_clusters.csv.gz")) {
+          return new Response(zlib.gzipSync(Buffer.from(sample)), { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+
+      expect(isStellarSource("globular_clusters")).toBe(true);
+      let loaded = 0;
+      const res = await fetchOnlineCatalogChunked(
+        {
+          ...DEFAULT_ONLINE_QUERY_PARAMS,
+          source: "globular_clusters",
+          mirror: "oktail-mirror",
+          raDeg: 180,
+          decDeg: 0,
+          radiusDeg: 180,
+          zMin: 0,
+          zMax: 100000,
+          limit: 500,
+        },
+        {
+          onSliceCsv: (csv) => {
+            loaded += csv.split("\n").length - 1;
+            return loaded;
+          },
+        },
+      );
+      expect(res.loadedObjects).toBe(2);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {
     const sel = new Uint8Array([1, 1, 0, 1]);
     const epoch = new Uint8Array([1, 0, 1, 1]);

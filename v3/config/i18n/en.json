@@ -466,6 +466,7 @@
     "ui.online.source.gaia_qso_static": "Gaia DR3 — QSO candidates (local npm run dev proxy required)",
     "ui.online.source.hipparcos_stars": "Hipparcos — Nearby stars (direct CORS)",
     "ui.online.source.gaia_dr3_stars": "Gaia DR3 — Stars / Milky Way (multi-mirror)",
+    "ui.online.source.globular_clusters": "Globular clusters (Harris VII/202, oktail.org)",
     "ui.online.mirror.label": "Mirror / Server",
     "ui.online.mirror.auto": "Auto (failover across mirrors)",
     "ui.online.stream_stellar_disabled": "Unavailable for stellar parallax catalogs (use Download and load).",

@@ -68,6 +68,7 @@ export const SOURCE_FRESHNESS_POLICIES: Readonly<Record<OnlineSourceId, SourceFr
   gaia_qso: { releaseTag: "Gaia-DR3", ttlMs: LONG_TTL_MS, versionCheckIntervalMs: 7 * DAY_MS, isFrozenRelease: true },
   hipparcos_stars: { releaseTag: "Hipparcos-1997", ttlMs: LONG_TTL_MS, versionCheckIntervalMs: 7 * DAY_MS, isFrozenRelease: true },
   gaia_dr3_stars: { releaseTag: "Gaia-DR3", ttlMs: LONG_TTL_MS, versionCheckIntervalMs: 7 * DAY_MS, isFrozenRelease: true },
+  globular_clusters: { releaseTag: "Harris-2010", ttlMs: LONG_TTL_MS, versionCheckIntervalMs: 7 * DAY_MS, isFrozenRelease: true },
 };
 
 export function getSourceFreshnessPolicy(sourceId: string): SourceFreshnessPolicy {

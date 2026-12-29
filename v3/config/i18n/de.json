@@ -466,6 +466,7 @@
     "ui.online.source.gaia_qso_static": "Gaia DR3 — QSO-Kandidaten (lokaler Proxy npm run dev nötig)",
     "ui.online.source.hipparcos_stars": "Hipparcos — Nahe Sterne (direktes CORS)",
     "ui.online.source.gaia_dr3_stars": "Gaia DR3 — Sterne / Milchstraße (Multi-Mirror)",
+    "ui.online.source.globular_clusters": "Kugelsternhaufen (Harris VII/202, oktail.org)",
     "ui.online.mirror.label": "Mirror / Server",
     "ui.online.mirror.auto": "Auto (Failover zwischen Mirrors)",
     "ui.online.stream_stellar_disabled": "Für stellare Parallaxen-Kataloge nicht verfügbar (Herunterladen und laden nutzen).",

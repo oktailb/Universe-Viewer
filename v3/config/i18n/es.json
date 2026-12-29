@@ -466,6 +466,7 @@
     "ui.online.source.gaia_qso_static": "Gaia DR3 — Candidatos QSO (requiere proxy local npm run dev)",
     "ui.online.source.hipparcos_stars": "Hipparcos — Estrellas cercanas (directo CORS)",
     "ui.online.source.gaia_dr3_stars": "Gaia DR3 — Estrellas / Vía Láctea (multi-espejo)",
+    "ui.online.source.globular_clusters": "Cúmulos globulares (Harris VII/202, oktail.org)",
     "ui.online.mirror.label": "Espejo / Servidor",
     "ui.online.mirror.auto": "Auto (conmutación entre espejos)",
     "ui.online.stream_stellar_disabled": "No disponible para catálogos estelares por paralaje (use Descargar y cargar).",

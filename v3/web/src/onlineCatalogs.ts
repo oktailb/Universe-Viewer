@@ -21,12 +21,17 @@ export type OnlineSourceId =
   | "simbad_extragal"
   | "gaia_qso"
   | "hipparcos_stars"
-  | "gaia_dr3_stars";
+  | "gaia_dr3_stars"
+  | "globular_clusters";
 export type SliceStrategy = "auto" | "sky" | "redshift";
 
-/** Returns `true` when `source` serves heliocentric stellar parallaxes (`Plx` in mas). */
+/** Returns `true` when `source` serves heliocentric stellar/cluster parallaxes (`Plx` in mas). */
 export function isStellarSource(source: OnlineSourceId): boolean {
-  return source === "hipparcos_stars" || source === "gaia_dr3_stars";
+  return (
+    source === "hipparcos_stars" ||
+    source === "gaia_dr3_stars" ||
+    source === "globular_clusters"
+  );
 }
 
 export interface OnlineSourceMeta {
@@ -114,6 +119,12 @@ export const ONLINE_CATALOG_SOURCES: readonly OnlineSourceMeta[] = [
     labelKey: "ui.online.source.gaia_dr3_stars",
     requiresDevProxy: false,
     serverMaxSlice: 50000,
+  },
+  {
+    id: "globular_clusters",
+    labelKey: "ui.online.source.globular_clusters",
+    requiresDevProxy: false,
+    serverMaxSlice: 5000,
   },
 ];
 
@@ -493,7 +504,8 @@ type VizierSourceId =
   | "sixdfgs_galaxy"
   | "twodfgrs_galaxy"
   | "hipparcos_stars"
-  | "gaia_dr3_stars";
+  | "gaia_dr3_stars"
+  | "globular_clusters";
 
 type ProxyTapSourceId = "desi_dr1_galaxy" | "desi_dr1_qso" | "simbad_extragal";
 
@@ -610,6 +622,18 @@ const ADQL_TABLE_SPECS: Readonly<Record<VizierSourceId | ProxyTapSourceId, AdqlT
     decCol: "DE_ICRS",
     zExpr: "Plx",
     extraWhere: " AND Plx > 0",
+    requiresDevProxy: false,
+    isParallax: true,
+  },
+  globular_clusters: {
+    endpoint: VIZIER_TAP_ENDPOINT,
+    table: '"VII/202/catalog"',
+    selectCols:
+      'ID AS id, RAJ2000 AS ra, DEJ2000 AS dec, (1.0 / Rsun) AS Plx, Vt AS mag, "B-V" AS color_index',
+    raCol: "RAJ2000",
+    decCol: "DEJ2000",
+    zExpr: "(1.0 / Rsun)",
+    extraWhere: " AND Rsun > 0",
     requiresDevProxy: false,
     isParallax: true,
   },
@@ -1832,7 +1856,11 @@ async function tryFetchOktailStaticMirror(
     }
   };
 
-  if (params.source === "hipparcos_stars") {
+  if (params.source === "hipparcos_stars" || params.source === "globular_clusters") {
+    const isGlobular = params.source === "globular_clusters";
+    const relPath = isGlobular
+      ? "reference/globular_clusters.csv.gz"
+      : "hipparcos/hipparcos_full.csv.gz";
     handlers.onProgress?.({
       sliceIndex: 1,
       totalSlices: 1,
@@ -1841,7 +1869,7 @@ async function tryFetchOktailStaticMirror(
       phase: "fetching",
       mirror: "oktail-mirror",
     });
-    const res = await fetchBytes(`${base}/hipparcos/hipparcos_full.csv.gz`, Math.min(timeoutMs, 20_000));
+    const res = await fetchBytes(`${base}/${relPath}`, Math.min(timeoutMs, 20_000));
     if (!res || !res.ok) {
       if (explicit) throw new OnlineCatalogError("error.online.http", { status: res?.status ?? 0 });
       return null;

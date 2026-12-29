@@ -466,6 +466,7 @@
     "ui.online.source.gaia_qso_static": "Gaia DR3 — Candidats QSO (proxy local npm run dev requis)",
     "ui.online.source.hipparcos_stars": "Hipparcos — Étoiles proches (direct CORS)",
     "ui.online.source.gaia_dr3_stars": "Gaia DR3 — Étoiles / Voie lactée (multi-miroirs)",
+    "ui.online.source.globular_clusters": "Amas globulaires (Harris VII/202, oktail.org)",
     "ui.online.mirror.label": "Miroir / Serveur",
     "ui.online.mirror.auto": "Auto (bascule entre miroirs)",
     "ui.online.stream_stellar_disabled": "Non disponible pour les catalogues stellaires à parallaxe (utilisez Télécharger et charger).",

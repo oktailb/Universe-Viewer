@@ -170,6 +170,8 @@ export interface WasmSessionHandle {
   ): { xyz: [number, number, number]; proj_xyzt: [number, number, number, number] };
   compute_omega_plane_curves(omMax: number, samples: number): OmegaPlaneCurvesDto;
   get_object_info(index: number): CatalogObjectInfoDto;
+  find_object_index?(query: string): number | undefined;
+  search_object_ids?(query: string, limit: number): string[];
   get_tile_object_info?(
     slot: string,
     canonicalId: string,
@@ -891,6 +893,16 @@ export class WasmSessionClient {
 
   getObjectInfo(index: number): Promise<CatalogObjectInfoDto> {
     return this.rpc("get_object_info", [index]);
+  }
+
+  async findObjectIndex(query: string): Promise<number | null> {
+    const res = await this.rpc<number | null | undefined>("find_object_index", [query]);
+    return typeof res === "number" && Number.isFinite(res) ? res : null;
+  }
+
+  async searchObjectIds(query: string, limit = 8): Promise<string[]> {
+    const res = await this.rpc<string[]>("search_object_ids", [query, limit]);
+    return Array.isArray(res) ? res : [];
   }
 
   getTileObjectInfo(

@@ -265,6 +265,67 @@ export function resolveObjectTypeHint(rawId: string | null | undefined): string 
   return ngcKey ? (ngcIcTypeMap[ngcKey] ?? null) : null;
 }
 
+export interface NamedObjectSuggestion {
+  id: string;
+  name: string;
+  source: "iau" | "messier" | "openngc";
+}
+
+/**
+ * Searches built-in and remote-hydrated common names (`IAU CSN`, `Messier`, `OpenNGC`)
+ * by name or identifier. Ranks exact matches before prefix matches before substring matches.
+ */
+export function searchNamedObjects(query: string, limit = 12): NamedObjectSuggestion[] {
+  const trimmed = query.trim();
+  if (!trimmed || limit <= 0) return [];
+  const qLower = trimmed.toLowerCase();
+  const qCompact = qLower.replace(/\s+/g, "");
+  const qHip = qCompact.startsWith("hip") ? qCompact.slice(3).replace(/^0+/, "") : "";
+
+  const ranked: Array<{ rank: number; item: NamedObjectSuggestion }> = [];
+  const pushIfMatch = (id: string, name: string, source: NamedObjectSuggestion["source"]): void => {
+    const nLower = name.toLowerCase();
+    const idLower = id.toLowerCase();
+    const displayId = source === "iau" ? `hip${idLower}` : idLower;
+    let rank = -1;
+    if (nLower === qLower || idLower === qCompact || displayId === qCompact) {
+      rank = 0;
+    } else if (nLower.startsWith(qLower)) {
+      rank = 1;
+    } else if (
+      idLower.startsWith(qCompact) ||
+      displayId.startsWith(qCompact) ||
+      (qHip && idLower.startsWith(qHip))
+    ) {
+      rank = 2;
+    } else if (nLower.includes(qLower)) {
+      rank = 3;
+    } else if (idLower.includes(qCompact) || displayId.includes(qCompact)) {
+      rank = 4;
+    }
+    if (rank >= 0) {
+      ranked.push({ rank, item: { id, name, source } });
+    }
+  };
+
+  for (const [id, name] of Object.entries(hipMap)) {
+    pushIfMatch(id, name, "iau");
+  }
+  for (const [id, name] of Object.entries(messierMap)) {
+    pushIfMatch(id, name, "messier");
+  }
+  for (const [id, name] of Object.entries(ngcIcMap)) {
+    pushIfMatch(id, name, "openngc");
+  }
+
+  ranked.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    if (a.item.name.length !== b.item.name.length) return a.item.name.length - b.item.name.length;
+    return a.item.id.localeCompare(b.item.id);
+  });
+  return ranked.slice(0, limit).map((r) => r.item);
+}
+
 export interface SpectralEstimate {
   /** Coarse Harvard spectral class (`O`, `B`, `A`, `F`, `G`, `K`, `M`). */
   spectralClass: string;

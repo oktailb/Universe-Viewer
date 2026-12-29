@@ -1390,4 +1390,52 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("recherche un objet avec autocomplétion, épingle son infobulle et bascule en vue depuis cet objet", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.getByTestId("wasm-status")).toHaveAttribute("data-state", "ready");
+
+    const starsCsv = [
+      "id,ra,dec,plx,mag,bp_rp",
+      "30438,95.9879,-52.6957,10.55,-0.74,0.15",
+      "32349,101.2872,-16.7161,379.21,-1.46,0.00",
+    ].join("\n");
+    await page.getByTestId("catalog-file-input").setInputFiles({
+      name: "stars_search.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(starsCsv, "utf8"),
+    });
+    await expect(page.getByTestId("catalog-status")).toContainText("2");
+
+    const searchInput = page.getByTestId("object-search-input");
+    await searchInput.fill("canop");
+    const firstSuggestion = page.getByTestId("object-search-item").first();
+    await expect(firstSuggestion).toBeVisible();
+    await expect(firstSuggestion).toContainText("Canopus");
+    await firstSuggestion.dispatchEvent("pointerdown");
+
+    const tooltip = page.getByTestId("object-hover-tooltip");
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toHaveClass(/is-pinned/);
+    await expect(tooltip).toContainText("Canopus");
+    await expect(page.getByTestId("object-tooltip-close")).toBeVisible();
+
+    await page.getByTestId("object-view-from-btn").click();
+    await expect(tooltip).toBeHidden();
+    await expect(page.getByTestId("camera-hud")).toContainText("Observateur");
+
+    await searchInput.fill("32349");
+    await searchInput.press("Enter");
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText("Sirius");
+    await page.getByTestId("object-tooltip-close").click();
+    await expect(tooltip).toBeHidden();
+
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -38,6 +38,7 @@ import {
   hydrateRemoteOpenNgc,
   resolveCommonObjectName,
   resolveObjectTypeHint,
+  searchNamedObjects,
 } from "./starNames.js";
 import type { ExportMetadataHeader } from "./svgExport.js";
 import {
@@ -191,6 +192,15 @@ export async function bootstrap(): Promise<void> {
     "[data-testid='domain-warning-banner']",
   );
   const cameraHudEl = document.querySelector<HTMLElement>("[data-testid='camera-hud']");
+  const objectSearchInput = document.querySelector<HTMLInputElement>(
+    "[data-testid='object-search-input']",
+  );
+  const objectSearchResults = document.querySelector<HTMLUListElement>(
+    "[data-testid='object-search-results']",
+  );
+  const objectSearchStatus = document.querySelector<HTMLElement>(
+    "[data-testid='object-search-status']",
+  );
   const hoverTooltipEl = document.querySelector<HTMLElement>(
     "[data-testid='object-hover-tooltip']",
   );
@@ -3035,6 +3045,10 @@ export async function bootstrap(): Promise<void> {
     }
     if (shareLinkBtn) shareLinkBtn.textContent = t("ui.share.link");
     if (aboutToggle) aboutToggle.textContent = t("ui.about.toggle");
+    if (objectSearchInput) {
+      objectSearchInput.placeholder = t("ui.search.placeholder");
+      objectSearchInput.setAttribute("aria-label", t("ui.search.aria"));
+    }
     if (statusEl.dataset.state === "ready" && wasmVersion) {
       statusEl.textContent = t("ui.wasm.status.ready", { version: wasmVersion });
     } else if (statusEl.dataset.state === "missing-wasm") {
@@ -3045,6 +3059,190 @@ export async function bootstrap(): Promise<void> {
     statusEl.title = statusEl.textContent ?? "";
   };
   syncHeaderLocale();
+
+  if (objectSearchInput && objectSearchResults && objectSearchStatus) {
+    interface SearchOption {
+      queryId: string;
+      primary: string;
+      meta: string;
+    }
+    let searchTimer: ReturnType<typeof setTimeout> | null = null;
+    let searchStatusTimer: ReturnType<typeof setTimeout> | null = null;
+    let searchSeq = 0;
+    let searchOptions: SearchOption[] = [];
+    let activeSearchIdx = -1;
+
+    const closeSearchDropdown = (): void => {
+      searchOptions = [];
+      activeSearchIdx = -1;
+      objectSearchResults.hidden = true;
+      objectSearchResults.replaceChildren();
+    };
+    const showSearchStatus = (msg: string): void => {
+      closeSearchDropdown();
+      if (searchStatusTimer !== null) clearTimeout(searchStatusTimer);
+      objectSearchStatus.textContent = msg;
+      objectSearchStatus.hidden = false;
+      searchStatusTimer = setTimeout(() => {
+        objectSearchStatus.hidden = true;
+        searchStatusTimer = null;
+      }, 3500);
+    };
+    const hideSearchStatus = (): void => {
+      if (searchStatusTimer !== null) {
+        clearTimeout(searchStatusTimer);
+        searchStatusTimer = null;
+      }
+      objectSearchStatus.hidden = true;
+    };
+    const syncActiveOptionClass = (): void => {
+      const items = objectSearchResults.querySelectorAll<HTMLLIElement>("li");
+      items.forEach((el, idx) => {
+        el.classList.toggle("is-active", idx === activeSearchIdx);
+      });
+    };
+    const selectSearchOption = (queryId: string, label: string): void => {
+      closeSearchDropdown();
+      hideSearchStatus();
+      if (!session) {
+        showSearchStatus(t("ui.search.not_found", { query: label }));
+        return;
+      }
+      void session.findObjectIndex(queryId).then((idx) => {
+        if (idx === null) {
+          showSearchStatus(t("ui.search.not_found", { query: label }));
+          return;
+        }
+        objectSearchInput.value = label;
+        if (activeViewMode === "six") {
+          activeViewMode = "morph";
+          if (canvas) canvas.hidden = false;
+          if (sixViewsRoot) sixViewsRoot.hidden = true;
+          ui?.setProjection3dVisible(true);
+          ui?.setViewState(activeViewMode, projection3dMode, currentMorph, isoParams);
+          renderer.setViewMode(activeViewMode);
+        }
+        const hit: HoverHit = { kind: "catalog", index: idx };
+        const worldPos = renderer.getObjectWorldPosition(hit);
+        if (worldPos) {
+          renderer.lookAtPoint(worldPos, true);
+          updateCameraHud();
+        }
+        const vpRect = canvas?.getBoundingClientRect();
+        const cx = vpRect ? vpRect.left + vpRect.width * 0.5 + 12 : window.innerWidth * 0.5;
+        const cy = vpRect ? vpRect.top + vpRect.height * 0.5 - 24 : window.innerHeight * 0.5;
+        fetchAndShowTooltip(hit, cx, cy, true);
+      });
+    };
+    const renderSearchOptions = (opts: SearchOption[]): void => {
+      searchOptions = opts;
+      activeSearchIdx = opts.length > 0 ? 0 : -1;
+      if (opts.length === 0) {
+        closeSearchDropdown();
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      opts.forEach((opt, idx) => {
+        const li = document.createElement("li");
+        li.className = idx === activeSearchIdx ? "header-search-item is-active" : "header-search-item";
+        li.dataset.testid = "object-search-item";
+        li.setAttribute("role", "option");
+        const primary = document.createElement("span");
+        primary.textContent = opt.primary;
+        const meta = document.createElement("span");
+        meta.className = "header-search-item-meta";
+        meta.textContent = opt.meta;
+        li.append(primary, meta);
+        li.addEventListener("pointerdown", (ev) => {
+          ev.preventDefault();
+          selectSearchOption(opt.queryId, opt.primary);
+        });
+        frag.append(li);
+      });
+      objectSearchResults.replaceChildren(frag);
+      objectSearchResults.hidden = false;
+    };
+    const refreshSearchSuggestions = (raw: string): void => {
+      const q = raw.trim();
+      hideSearchStatus();
+      if (!q) {
+        closeSearchDropdown();
+        return;
+      }
+      const seq = ++searchSeq;
+      const named = searchNamedObjects(q, 10);
+      const idPromise = session ? session.searchObjectIds(q, 8) : Promise.resolve<string[]>([]);
+      void idPromise.then((catalogIds) => {
+        if (seq !== searchSeq) return;
+        const seen = new Set<string>();
+        const merged: SearchOption[] = [];
+        const add = (queryId: string, primary: string, meta: string): void => {
+          const norm = queryId.toLowerCase().replace(/\s+/g, "").replace(/^hip0*/, "");
+          if (seen.has(norm)) return;
+          seen.add(norm);
+          merged.push({ queryId, primary, meta });
+        };
+        for (const item of named) {
+          const meta = item.source === "iau" ? `HIP ${item.id}` : item.id;
+          add(item.id, item.name, meta);
+        }
+        for (const cid of catalogIds) {
+          const common = resolveCommonObjectName(cid);
+          add(cid, common ?? cid, common ? cid : "");
+        }
+        renderSearchOptions(merged.slice(0, 12));
+      });
+    };
+
+    objectSearchInput.addEventListener("focus", () => {
+      void Promise.all([hydrateRemoteObjectNames(), hydrateRemoteOpenNgc()]).then((res) => {
+        if ((res[0] || res[1]) && objectSearchInput.value.trim()) {
+          refreshSearchSuggestions(objectSearchInput.value);
+        }
+      });
+    });
+    objectSearchInput.addEventListener("input", () => {
+      if (searchTimer !== null) clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        searchTimer = null;
+        refreshSearchSuggestions(objectSearchInput.value);
+      }, 90);
+    });
+    objectSearchInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown") {
+        if (searchOptions.length > 0) {
+          ev.preventDefault();
+          activeSearchIdx = (activeSearchIdx + 1) % searchOptions.length;
+          syncActiveOptionClass();
+        }
+      } else if (ev.key === "ArrowUp") {
+        if (searchOptions.length > 0) {
+          ev.preventDefault();
+          activeSearchIdx = (activeSearchIdx - 1 + searchOptions.length) % searchOptions.length;
+          syncActiveOptionClass();
+        }
+      } else if (ev.key === "Escape") {
+        closeSearchDropdown();
+        hideSearchStatus();
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        if (searchOptions.length > 0) {
+          const chosen = searchOptions[Math.max(0, activeSearchIdx)];
+          selectSearchOption(chosen.queryId, chosen.primary);
+        } else if (objectSearchInput.value.trim()) {
+          const raw = objectSearchInput.value.trim();
+          selectSearchOption(raw, raw);
+        }
+      }
+    });
+    document.addEventListener("pointerdown", (ev) => {
+      const target = ev.target;
+      if (target instanceof Node && !objectSearchInput.parentElement?.contains(target)) {
+        closeSearchDropdown();
+        hideSearchStatus();
+      }
+    });
+  }
 
   onLocaleChange(() => {
     syncHeaderLocale();

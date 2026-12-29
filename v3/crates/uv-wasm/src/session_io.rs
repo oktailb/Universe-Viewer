@@ -14,6 +14,68 @@ use crate::{
     UniverseSession, parse_format_key,
 };
 
+fn strip_ascii_ws_lower(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn extract_hip_digits(compact: &str) -> Option<&str> {
+    let digits = compact.strip_prefix("hip").unwrap_or(compact);
+    if !digits.is_empty() && digits.len() <= 6 && digits.bytes().all(|b| b.is_ascii_digit()) {
+        let trimmed = digits.trim_start_matches('0');
+        return Some(if trimmed.is_empty() { "0" } else { trimmed });
+    }
+    None
+}
+
+fn normalize_deep_sky_key(compact: &str) -> Option<String> {
+    for prefix in ["ngc", "ic", "m"] {
+        if let Some(rest) = compact.strip_prefix(prefix)
+            && !rest.is_empty()
+            && rest.len() <= 5
+            && rest.bytes().all(|b| b.is_ascii_digit())
+        {
+            let trimmed = rest.trim_start_matches('0');
+            let num = if trimmed.is_empty() { "0" } else { trimmed };
+            return Some(format!("{prefix}{num}"));
+        }
+    }
+    None
+}
+
+fn catalog_id_matches_exact(
+    candidate: &str,
+    query_lower: &str,
+    query_compact: &str,
+    query_hip: Option<&str>,
+    query_ds: Option<&str>,
+) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.eq_ignore_ascii_case(query_lower) {
+        return true;
+    }
+    let cand_compact = strip_ascii_ws_lower(trimmed);
+    if cand_compact == query_compact {
+        return true;
+    }
+    if let Some(q_digits) = query_hip
+        && extract_hip_digits(&cand_compact) == Some(q_digits)
+    {
+        return true;
+    }
+    if let Some(q_ds) = query_ds
+        && normalize_deep_sky_key(&cand_compact).as_deref() == Some(q_ds)
+    {
+        return true;
+    }
+    false
+}
+
 fn detect_spatial_mode(catalog: &Catalog) -> &'static str {
     if !catalog.objects.is_empty()
         && catalog.objects.iter().any(|o| o.parallax_mas.is_some())
@@ -50,10 +112,11 @@ impl UniverseSession {
         let Some(existing) = self.catalog.as_mut() else {
             return self.store_catalog(incoming);
         };
-        let has_incoming_ids = incoming
-            .objects
-            .iter()
-            .any(|o| o.id.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()));
+        let has_incoming_ids = incoming.objects.iter().any(|o| {
+            o.id.as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+        });
         if !has_incoming_ids {
             existing.objects.append(&mut incoming.objects);
         } else {
@@ -84,6 +147,89 @@ impl UniverseSession {
     pub fn release_slot_cache_key(&self, slot: &str) -> Result<(), &'static str> {
         self.slot_cache(slot)?.borrow_mut().invalidate();
         Ok(())
+    }
+
+    /// Finds the first object index in the active catalog whose ID matches `query`
+    /// (case-insensitive, ignoring whitespace, normalizing `HIP`/`NGC`/`IC`/`M` prefixes).
+    pub fn find_object_index_key(&self, query: &str) -> Option<usize> {
+        let catalog = self.catalog.as_ref()?;
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let query_lower = trimmed.to_ascii_lowercase();
+        let query_compact = strip_ascii_ws_lower(trimmed);
+        let query_hip = extract_hip_digits(&query_compact);
+        let query_ds = normalize_deep_sky_key(&query_compact);
+        catalog.objects.iter().position(|obj| {
+            obj.id.as_deref().is_some_and(|id| {
+                catalog_id_matches_exact(
+                    id,
+                    &query_lower,
+                    &query_compact,
+                    query_hip,
+                    query_ds.as_deref(),
+                )
+            })
+        })
+    }
+
+    /// Returns up to `limit` unique catalog object IDs matching `query` (prefix matches first,
+    /// then substring matches). Stops early once `limit` prefix matches are found.
+    pub fn search_object_ids_key(&self, query: &str, limit: usize) -> Vec<String> {
+        let Some(catalog) = self.catalog.as_ref() else {
+            return Vec::new();
+        };
+        let trimmed = query.trim();
+        if trimmed.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let cap = limit.min(50);
+        let query_lower = trimmed.to_ascii_lowercase();
+        let query_compact = strip_ascii_ws_lower(trimmed);
+        let query_ds = normalize_deep_sky_key(&query_compact);
+        let mut prefix_hits: Vec<String> = Vec::with_capacity(cap);
+        let mut substr_hits: Vec<String> = Vec::with_capacity(cap);
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for obj in &catalog.objects {
+            let Some(raw_id) = obj.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let cand_lower = raw_id.to_ascii_lowercase();
+            let cand_compact = strip_ascii_ws_lower(raw_id);
+            let cand_ds = normalize_deep_sky_key(&cand_compact);
+            let is_ds_prefix = query_ds
+                .as_deref()
+                .zip(cand_ds.as_deref())
+                .is_some_and(|(q, c)| c.starts_with(q));
+            let is_prefix = cand_lower.starts_with(&query_lower)
+                || cand_compact.starts_with(&query_compact)
+                || is_ds_prefix;
+            let is_substr = is_prefix
+                || cand_lower.contains(&query_lower)
+                || cand_compact.contains(&query_compact);
+            if !is_substr {
+                continue;
+            }
+            if is_prefix {
+                if seen.insert(raw_id.to_string()) {
+                    prefix_hits.push(raw_id.to_string());
+                    if prefix_hits.len() >= cap {
+                        break;
+                    }
+                }
+            } else if substr_hits.len() < cap && seen.insert(raw_id.to_string()) {
+                substr_hits.push(raw_id.to_string());
+            }
+        }
+        for hit in substr_hits {
+            if prefix_hits.len() >= cap {
+                break;
+            }
+            prefix_hits.push(hit);
+        }
+        prefix_hits
     }
 
     /// Parses and stores a catalog in session memory (native-testable core).

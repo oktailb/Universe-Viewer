@@ -15,6 +15,7 @@ import {
   hydrateRemoteOpenNgc,
   resolveCommonObjectName,
   resolveObjectTypeHint,
+  searchNamedObjects,
 } from "../../src/starNames.js";
 import {
   buildSimbadQueryUrl,
@@ -2096,5 +2097,20 @@ describe("Frontend contracts", () => {
     renderer.setPositionsA(new Float32Array([1, 2, 3, 40, -50, 60]));
     expect(renderer.getObjectWorldPosition({ kind: "catalog", index: 1 })).toEqual([40, -50, 60]);
     expect(renderer.getObjectWorldPosition({ kind: "catalog", index: 9 })).toBeNull();
+  });
+
+  it("ranks named object autocomplete suggestions for common names and HIP prefixes", () => {
+    expect(searchNamedObjects("")).toEqual([]);
+    const canopus = searchNamedObjects("canop", 5);
+    expect(canopus.length).toBeGreaterThan(0);
+    expect(canopus[0].name.toLowerCase()).toContain("canopus");
+    expect(canopus[0].source).toBe("iau");
+
+    const hipHits = searchNamedObjects("HIP 30438", 5);
+    expect(hipHits.length).toBeGreaterThan(0);
+    expect(hipHits[0].id).toBe("30438");
+
+    const m31 = searchNamedObjects("M31", 5);
+    expect(m31.some((e) => e.id === "M31")).toBe(true);
   });
 });

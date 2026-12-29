@@ -21,6 +21,30 @@
             <button id="filters-toggle" type="button" class="header-btn header-seg-btn" data-testid="filters-toggle"></button>
             <button id="omega-toggle" type="button" class="header-btn header-seg-btn" data-testid="omega-plane-toggle"></button>
           </div>
+          <div class="header-group header-search-group">
+            <input
+              id="object-search-input"
+              type="search"
+              class="header-search-input"
+              data-testid="object-search-input"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <ul
+              id="object-search-results"
+              class="header-search-results"
+              data-testid="object-search-results"
+              role="listbox"
+              hidden
+            ></ul>
+            <div
+              id="object-search-status"
+              class="header-search-status"
+              data-testid="object-search-status"
+              role="status"
+              hidden
+            ></div>
+          </div>
           <div class="header-group">
             <span id="export-group-label" class="header-group-label"></span>
             <button id="export-png-btn" type="button" class="header-btn header-seg-btn header-seg-compact" data-testid="export-png-btn"></button>

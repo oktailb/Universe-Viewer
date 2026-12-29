@@ -1908,6 +1908,17 @@ impl UniverseSession {
         serde_wasm_bindgen::to_value(&info).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
     }
 
+    /// Finds the first catalog object index matching `query` (case-insensitive, prefix-normalized).
+    pub fn find_object_index(&self, query: &str) -> Option<usize> {
+        self.find_object_index_key(query)
+    }
+
+    /// Searches up to `limit` unique catalog object IDs matching `query` (prefix matches first).
+    pub fn search_object_ids(&self, query: &str, limit: usize) -> Result<JsValue, JsValue> {
+        let ids = self.search_object_ids_key(query, limit);
+        serde_wasm_bindgen::to_value(&ids).map_err(|_| JsValue::from_str(ERR_SERIALIZE))
+    }
+
     /// Returns metadata and slot observables for an object inside a resident HEALPix tile.
     pub fn get_tile_object_info(
         &self,

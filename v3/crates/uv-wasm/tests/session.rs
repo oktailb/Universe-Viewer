@@ -1671,7 +1671,9 @@ g1,180.0,0.0,0.15
 g2,181.0,1.0,0.45
 ";
     assert_eq!(
-        session.append_catalog_dedup_key(galaxies_csv, "csv").unwrap(),
+        session
+            .append_catalog_dedup_key(galaxies_csv, "csv")
+            .unwrap(),
         4
     );
     assert_eq!(session.spatial_mode_key(), "cosmology");
@@ -1710,4 +1712,35 @@ g2,181.0,1.0,0.45
         .unwrap();
     assert_eq!(pos.len(), 9);
     assert_eq!(scalars.len(), 3);
+}
+
+#[test]
+fn finds_and_searches_catalog_object_ids_with_normalization() {
+    let mut session = UniverseSession::new();
+    let csv = "\
+id,ra,dec,z
+30438,95.9879,-52.6957,0.0
+NGC 0224,10.6847,41.2687,0.001
+M31,10.6847,41.2687,0.001
+SDSS-J123,180.0,0.0,1.2
+foo_30438,181.0,1.0,0.5
+";
+    session.load_catalog_key(csv, "csv").unwrap();
+
+    assert_eq!(session.find_object_index_key("30438"), Some(0));
+    assert_eq!(session.find_object_index_key("HIP 30438"), Some(0));
+    assert_eq!(session.find_object_index_key("hip030438"), Some(0));
+    assert_eq!(session.find_object_index_key("NGC224"), Some(1));
+    assert_eq!(session.find_object_index_key("m 31"), Some(2));
+    assert_eq!(session.find_object_index_key("sdss-j123"), Some(3));
+    assert_eq!(session.find_object_index_key("unknown_id"), None);
+    assert_eq!(session.find_object_index_key("   "), None);
+
+    let hits = session.search_object_ids_key("30438", 5);
+    assert_eq!(hits, vec!["30438".to_string(), "foo_30438".to_string()]);
+    assert_eq!(
+        session.search_object_ids_key("ngc2", 5),
+        vec!["NGC 0224".to_string()]
+    );
+    assert_eq!(session.search_object_ids_key(" ", 5), Vec::<String>::new());
 }

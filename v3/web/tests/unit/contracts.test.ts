@@ -11,7 +11,9 @@ import { formatErrorMessage, inferCatalogFormat } from "../../src/main.js";
 import {
   estimateSpectralInfo,
   hydrateRemoteObjectNames,
+  hydrateRemoteOpenNgc,
   resolveCommonObjectName,
+  resolveObjectTypeHint,
 } from "../../src/starNames.js";
 import {
   buildSimbadQueryUrl,
@@ -1931,6 +1933,28 @@ describe("Frontend contracts", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("hydrates OpenNGC names and types for NGC/IC/Messier identifiers", async () => {
+    const ok = await hydrateRemoteOpenNgc("https://oktail.org/astro/reference/openngc.json", {
+      force: true,
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            messier: { M42: "Great Orion Nebula" },
+            objects: [
+              { id: "NGC0224", type: "G", m: "M31", name: "Andromeda Galaxy, Great Nebula" },
+              { id: "IC1101", type: "G" },
+            ],
+          }),
+          { status: 200 },
+        ),
+    });
+    expect(ok).toBe(true);
+    expect(resolveCommonObjectName("NGC 224")).toBe("Andromeda Galaxy · M31");
+    expect(resolveCommonObjectName("M42")).toBe("Great Orion Nebula");
+    expect(resolveObjectTypeHint("NGC224")).toBe("G");
+    expect(resolveObjectTypeHint("IC 1101")).toBe("G");
   });
 
   it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {

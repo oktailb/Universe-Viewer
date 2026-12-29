@@ -15,15 +15,75 @@ interface ObjectNamesConfig {
 }
 
 const REMOTE_OBJECT_NAMES_URL = "https://oktail.org/astro/object_names.json";
+const REMOTE_OPENNGC_URL = "https://oktail.org/astro/reference/openngc.json";
 const STORAGE_CACHE_KEY = "uv3.objectNames.v1";
+const OPENNGC_CACHE_KEY = "uv3.openNgc.v1";
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 5_000;
+
+interface OpenNgcEntry {
+  id: string;
+  type?: string;
+  m?: string;
+  name?: string;
+}
+
+interface OpenNgcPayload {
+  messier?: Record<string, string>;
+  objects?: OpenNgcEntry[];
+}
 
 const baseCatalog = objectNamesData as ObjectNamesConfig;
 let activeSource = baseCatalog.source;
 const hipMap: Record<string, string> = { ...baseCatalog.hip };
 const messierMap: Record<string, string> = { ...baseCatalog.messier };
+const ngcIcMap: Record<string, string> = {};
+const ngcIcTypeMap: Record<string, string> = {};
 let hydrationStarted = false;
+let openNgcHydrationStarted = false;
+
+function normalizeDeepSkyKey(raw: string): string | null {
+  const m = raw.trim().match(/^(NGC|IC)\s*0*(\d{1,5})$/i);
+  if (!m) return null;
+  return `${m[1].toUpperCase()}${m[2]}`;
+}
+
+function mergeOpenNgc(payload: OpenNgcPayload): boolean {
+  let added = false;
+  if (payload.messier && typeof payload.messier === "object") {
+    for (const [k, v] of Object.entries(payload.messier)) {
+      if (typeof v === "string" && v.trim()) {
+        messierMap[k.toUpperCase().replace(/\s+/g, "")] = v.trim();
+        added = true;
+      }
+    }
+  }
+  if (Array.isArray(payload.objects)) {
+    for (const entry of payload.objects) {
+      if (!entry || typeof entry.id !== "string") continue;
+      const key = normalizeDeepSkyKey(entry.id);
+      if (!key) continue;
+      if (typeof entry.type === "string" && entry.type.trim()) {
+        ngcIcTypeMap[key] = entry.type.trim();
+      }
+      const labelParts: string[] = [];
+      if (typeof entry.name === "string" && entry.name.trim()) {
+        labelParts.push(entry.name.split(",")[0].trim());
+      }
+      if (typeof entry.m === "string" && entry.m.trim()) {
+        const mNorm = entry.m.toUpperCase().replace(/\s+/g, "");
+        if (!labelParts.some((p) => p.toUpperCase().includes(mNorm))) {
+          labelParts.push(mNorm);
+        }
+      }
+      if (labelParts.length > 0) {
+        ngcIcMap[key] = labelParts.join(" · ");
+        added = true;
+      }
+    }
+  }
+  return added;
+}
 
 function mergeCatalog(data: Partial<ObjectNamesConfig>): boolean {
   let added = false;
@@ -110,8 +170,70 @@ export async function hydrateRemoteObjectNames(
 }
 
 /**
- * Resolves a human-readable common name for a Hipparcos numeric/HIP identifier or Messier code.
- * Returns `null` when no offline/hydrated entry exists.
+ * Hydrates OpenNGC deep-sky common names (`NGC`/`IC`/`Messier`) and object types once from
+ * `https://oktail.org/astro/reference/openngc.json` (cached 24h in `localStorage`).
+ */
+export async function hydrateRemoteOpenNgc(
+  url = REMOTE_OPENNGC_URL,
+  options?: { fetchFn?: typeof fetch; force?: boolean },
+): Promise<boolean> {
+  if (openNgcHydrationStarted && !options?.force) {
+    return Object.keys(ngcIcMap).length > 0;
+  }
+  openNgcHydrationStarted = true;
+
+  try {
+    if (typeof window !== "undefined" && window.localStorage && !options?.force) {
+      const raw = window.localStorage.getItem(OPENNGC_CACHE_KEY);
+      if (raw) {
+        const cached = JSON.parse(raw) as { savedAt: number; payload: OpenNgcPayload };
+        if (cached && Date.now() - cached.savedAt < CACHE_TTL_MS && cached.payload) {
+          return mergeOpenNgc(cached.payload);
+        }
+      }
+    }
+  } catch {
+    // Ignore storage failures.
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const fn = options?.fetchFn ?? fetch;
+    const res = await fn(url, { signal: controller.signal });
+    if (!res.ok) return false;
+    const payload = (await res.json()) as OpenNgcPayload;
+    const ok = mergeOpenNgc(payload);
+    if (ok) {
+      try {
+        if (typeof window !== "undefined" && window.localStorage) {
+          // Persist only compact named/Messier subset to stay well inside localStorage quotas.
+          const compact: OpenNgcPayload = {
+            messier: payload.messier,
+            objects: Array.isArray(payload.objects)
+              ? payload.objects.filter((o) => o && (o.name || o.m))
+              : [],
+          };
+          window.localStorage.setItem(
+            OPENNGC_CACHE_KEY,
+            JSON.stringify({ savedAt: Date.now(), payload: compact }),
+          );
+        }
+      } catch {
+        // Ignore storage quota failures.
+      }
+    }
+    return ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Resolves a human-readable common name for a Hipparcos numeric/HIP identifier, Messier code,
+ * or OpenNGC `NGC`/`IC` identifier. Returns `null` when no offline/hydrated entry exists.
  */
 export function resolveCommonObjectName(rawId: string | null | undefined): string | null {
   if (!rawId) return null;
@@ -128,7 +250,19 @@ export function resolveCommonObjectName(rawId: string | null | undefined): strin
     return messierMap[`M${messierMatch[1]}`] ?? null;
   }
 
+  const ngcKey = normalizeDeepSkyKey(trimmed);
+  if (ngcKey) {
+    return ngcIcMap[ngcKey] ?? null;
+  }
+
   return null;
+}
+
+/** Returns an OpenNGC morphological/object type tag (`G`, `PN`, `OC`, `GC`, etc.) if hydrated. */
+export function resolveObjectTypeHint(rawId: string | null | undefined): string | null {
+  if (!rawId) return null;
+  const ngcKey = normalizeDeepSkyKey(rawId);
+  return ngcKey ? (ngcIcTypeMap[ngcKey] ?? null) : null;
 }
 
 export interface SpectralEstimate {

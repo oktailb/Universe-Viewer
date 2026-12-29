@@ -33,7 +33,9 @@ import { getSimbadStatus, lookupSimbadObject, type SimbadObjectInfo } from "./si
 import {
   estimateSpectralInfo,
   hydrateRemoteObjectNames,
+  hydrateRemoteOpenNgc,
   resolveCommonObjectName,
+  resolveObjectTypeHint,
 } from "./starNames.js";
 import type { ExportMetadataHeader } from "./svgExport.js";
 import {
@@ -283,6 +285,11 @@ export async function bootstrap(): Promise<void> {
     }
     if (simbad?.objectType) {
       appendRow(t("ui.hover.simbad_type"), simbad.objectType);
+    } else {
+      const ngcType = resolveObjectTypeHint(rawId);
+      if (ngcType) {
+        appendRow(t("ui.hover.simbad_type"), `${ngcType} (OpenNGC)`);
+      }
     }
     if (typeof info.color_index === "number" && Number.isFinite(info.color_index)) {
       appendRow(t("ui.hover.color_index"), `${info.color_index.toFixed(2)} mag`);
@@ -309,7 +316,7 @@ export async function bootstrap(): Promise<void> {
     if (simbad?.commonName) {
       appendRow(t("ui.hover.name_source"), "SIMBAD");
     } else if (offlineName) {
-      appendRow(t("ui.hover.name_source"), "IAU CSN");
+      appendRow(t("ui.hover.name_source"), /^(?:NGC|IC)\b/i.test(rawId) ? "OpenNGC" : "IAU CSN");
     }
     if (simbadLookupEnabled && !simbad && getSimbadStatus() === "offline") {
       appendRow(t("ui.hover.simbad_status"), t("ui.hover.simbad_offline"));
@@ -1431,6 +1438,7 @@ export async function bootstrap(): Promise<void> {
         updateCameraHud();
         if (nextMode === "galactic_pc") {
           void hydrateRemoteObjectNames();
+          void hydrateRemoteOpenNgc();
         }
         if (enteredGalactic && appearance.colorBy === "solid") {
           colorsController?.setAppearance({
@@ -1887,6 +1895,7 @@ export async function bootstrap(): Promise<void> {
       renderer.setHoverPickEnabled(enabled);
       if (enabled) {
         void hydrateRemoteObjectNames();
+        void hydrateRemoteOpenNgc();
       } else {
         hideHoverTooltip();
       }

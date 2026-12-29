@@ -165,6 +165,7 @@
     "ui.hover.name_source": "Name source",
     "ui.hover.simbad_status": "SIMBAD",
     "ui.hover.simbad_offline": "Unavailable (timed out)",
+    "ui.hover.close": "Close tooltip",
     "ui.view.center_label": "Quick recenter",
     "ui.view.center_origin": "Origin (0,0)",
     "ui.view.center_earth": "Earth",

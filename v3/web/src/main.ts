@@ -20,6 +20,7 @@ import {
   DEFAULT_DISPLAY_PALETTE,
   WebGl2CosmographyRenderer,
   type DisplayPalette,
+  type HoverHit,
   type Projection3DMode,
   type ViewMode,
 } from "./renderer/index.js";
@@ -198,6 +199,13 @@ export async function bootstrap(): Promise<void> {
   let hoverSeq = 0;
   let simbadTimer: ReturnType<typeof setTimeout> | null = null;
   let simbadAbort: AbortController | null = null;
+  let pinnedHover: {
+    info: CatalogObjectInfoDto;
+    hit: HoverHit;
+    clientX: number;
+    clientY: number;
+    simbad: SimbadObjectInfo | null;
+  } | null = null;
   const SIMBAD_DEBOUNCE_MS = 250;
   const cancelPendingSimbad = (): void => {
     if (simbadTimer !== null) {
@@ -209,11 +217,16 @@ export async function bootstrap(): Promise<void> {
       simbadAbort = null;
     }
   };
-  const hideHoverTooltip = (): void => {
+  const hideHoverTooltip = (unpin = false): void => {
+    if (!unpin && pinnedHover !== null) {
+      return;
+    }
+    pinnedHover = null;
     hoverSeq += 1;
     cancelPendingSimbad();
     if (hoverTooltipEl) {
       hoverTooltipEl.hidden = true;
+      hoverTooltipEl.classList.remove("is-pinned");
     }
   };
   const showHoverTooltip = (
@@ -221,10 +234,16 @@ export async function bootstrap(): Promise<void> {
     clientX: number,
     clientY: number,
     simbad: SimbadObjectInfo | null = null,
+    hit: HoverHit | null = null,
+    pinned = false,
   ): void => {
-    if (!hoverTooltipEl || !hoverInfoEnabled || activeViewMode === "six") {
+    if (!hoverTooltipEl || (!hoverInfoEnabled && !pinned) || activeViewMode === "six") {
       return;
     }
+    if (pinned && hit) {
+      pinnedHover = { info, hit, clientX, clientY, simbad };
+    }
+    hoverTooltipEl.classList.toggle("is-pinned", pinned);
     const title = document.createElement("div");
     title.className = "object-hover-title";
     const rawId = info.id?.trim() || "";
@@ -235,7 +254,25 @@ export async function bootstrap(): Promise<void> {
       : rawId || t("ui.hover.object", { index: info.index });
 
     const frag = document.createDocumentFragment();
-    frag.append(title);
+    if (pinned) {
+      const header = document.createElement("div");
+      header.className = "object-hover-header";
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "object-hover-close";
+      closeBtn.dataset.testid = "object-tooltip-close";
+      closeBtn.setAttribute("aria-label", t("ui.hover.close"));
+      closeBtn.title = t("ui.hover.close");
+      closeBtn.textContent = "×";
+      closeBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        hideHoverTooltip(true);
+      });
+      header.append(title, closeBtn);
+      frag.append(header);
+    } else {
+      frag.append(title);
+    }
     const appendRow = (label: string, value: string): void => {
       const row = document.createElement("div");
       row.className = "object-hover-row";
@@ -1783,7 +1820,7 @@ export async function bootstrap(): Promise<void> {
       renderer.setViewMode(mode);
       updateCameraHud();
       if (isSix) {
-        hideHoverTooltip();
+        hideHoverTooltip(true);
       }
       if (isSix && appearance.colorBy !== "solid" && cachedScalarsA.length !== activeObjectCount()) {
         dirtyScalarsA = true;
@@ -2072,10 +2109,13 @@ export async function bootstrap(): Promise<void> {
     },
   });
 
-  renderer.setOnObjectPick((index) => handleRulerPick(index));
-  renderer.setOnObjectHover((hit, clientX, clientY) => {
-    if (!hit || !hoverInfoEnabled || !session || activeViewMode === "six") {
-      hideHoverTooltip();
+  const fetchAndShowTooltip = (
+    hit: HoverHit,
+    clientX: number,
+    clientY: number,
+    pinned: boolean,
+  ): void => {
+    if (!session || activeViewMode === "six") {
       return;
     }
     const seq = ++hoverSeq;
@@ -2087,11 +2127,11 @@ export async function bootstrap(): Promise<void> {
     void req
       .then((info) => {
         if (seq !== hoverSeq) return;
-        showHoverTooltip(info, clientX, clientY);
+        showHoverTooltip(info, clientX, clientY, null, hit, pinned);
         if (!simbadLookupEnabled) return;
         simbadTimer = setTimeout(() => {
           simbadTimer = null;
-          if (seq !== hoverSeq || !hoverInfoEnabled || !simbadLookupEnabled) return;
+          if (seq !== hoverSeq || (!hoverInfoEnabled && !pinned) || !simbadLookupEnabled) return;
           const ac = new AbortController();
           simbadAbort = ac;
           void lookupSimbadObject(
@@ -2100,13 +2140,37 @@ export async function bootstrap(): Promise<void> {
           ).then((simbad) => {
             if (seq !== hoverSeq) return;
             if (!simbad && getSimbadStatus() !== "offline") return;
-            showHoverTooltip(info, clientX, clientY, simbad);
+            showHoverTooltip(info, clientX, clientY, simbad, hit, pinned);
           });
         }, SIMBAD_DEBOUNCE_MS);
       })
       .catch(() => {
-        if (seq === hoverSeq) hideHoverTooltip();
+        if (seq === hoverSeq) hideHoverTooltip(pinned);
       });
+  };
+
+  renderer.setOnObjectPick((index) => handleRulerPick(index));
+  renderer.setOnObjectHover((hit, clientX, clientY) => {
+    if (pinnedHover !== null) {
+      return;
+    }
+    if (!hit || !hoverInfoEnabled || !session || activeViewMode === "six") {
+      hideHoverTooltip();
+      return;
+    }
+    fetchAndShowTooltip(hit, clientX, clientY, false);
+  });
+  renderer.setOnObjectClick?.((hit, clientX, clientY) => {
+    if (!hit || !session || activeViewMode === "six") {
+      hideHoverTooltip(true);
+      return;
+    }
+    fetchAndShowTooltip(hit, clientX, clientY, true);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && pinnedHover !== null) {
+      hideHoverTooltip(true);
+    }
   });
 
   if (sixViewsRoot) {
@@ -2954,6 +3018,16 @@ export async function bootstrap(): Promise<void> {
     onlineController?.refreshLocale();
     sandboxController?.refreshLocale();
     aboutController?.refreshLocale();
+    if (pinnedHover !== null) {
+      showHoverTooltip(
+        pinnedHover.info,
+        pinnedHover.clientX,
+        pinnedHover.clientY,
+        pinnedHover.simbad,
+        pinnedHover.hit,
+        true,
+      );
+    }
   });
 
   try {

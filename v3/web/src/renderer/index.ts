@@ -516,6 +516,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private onObjectHover:
     | ((hit: HoverHit | null, clientX: number, clientY: number) => void)
     | null = null;
+  private onObjectClick:
+    | ((hit: HoverHit | null, clientX: number, clientY: number) => void)
+    | null = null;
   private lastHoverTimeMs = 0;
   private earthVisible = false;
   private earthPosA: [number, number, number] = [0, 0, 0];
@@ -654,13 +657,16 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       e.type === "pointerup" &&
       this.dragging &&
       !this.panDragging &&
-      !this.movedSinceDown &&
-      this.rulerMode &&
-      this.onObjectPick
+      !this.movedSinceDown
     ) {
-      const picked = this.pickObjectAtClientPos(e.clientX, e.clientY);
-      if (picked !== null) {
-        this.onObjectPick(picked);
+      if (this.rulerMode && this.onObjectPick) {
+        const picked = this.pickObjectAtClientPos(e.clientX, e.clientY);
+        if (picked !== null) {
+          this.onObjectPick(picked);
+        }
+      } else if (!this.rulerMode && this.onObjectClick) {
+        const hit = this.pickHoverTargetAtClientPos(e.clientX, e.clientY);
+        this.onObjectClick(hit, e.clientX, e.clientY);
       }
     }
     this.dragging = false;
@@ -1767,6 +1773,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     cb: ((hit: HoverHit | null, clientX: number, clientY: number) => void) | null,
   ): void {
     this.onObjectHover = cb;
+  }
+
+  setOnObjectClick(
+    cb: ((hit: HoverHit | null, clientX: number, clientY: number) => void) | null,
+  ): void {
+    this.onObjectClick = cb;
   }
 
   private pickHoverTargetAtClientPos(clientX: number, clientY: number): HoverHit | null {

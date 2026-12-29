@@ -145,6 +145,9 @@ export interface CosmographyRenderer {
   setOnObjectHover?(
     cb: ((hit: HoverHit | null, clientX: number, clientY: number) => void) | null,
   ): void;
+  setOnObjectClick?(
+    cb: ((hit: HoverHit | null, clientX: number, clientY: number) => void) | null,
+  ): void;
   setEarthMarkerVisible?(visible: boolean): void;
   setEarthPositions?(a: readonly [number, number, number], b: readonly [number, number, number]): void;
   setConstellationOverlay?(vertices: Float32Array | null, visible: boolean): void;

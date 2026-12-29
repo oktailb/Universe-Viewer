@@ -165,6 +165,7 @@
     "ui.hover.name_source": "Fuente del nombre",
     "ui.hover.simbad_status": "SIMBAD",
     "ui.hover.simbad_offline": "No disponible (tiempo agotado)",
+    "ui.hover.close": "Cerrar información",
     "ui.view.center_label": "Centrado rápido",
     "ui.view.center_origin": "Origen (0,0)",
     "ui.view.center_earth": "Tierra",

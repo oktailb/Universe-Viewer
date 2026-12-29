@@ -360,6 +360,46 @@ export async function bootstrap(): Promise<void> {
       appendRow(t("ui.hover.simbad_status"), t("ui.hover.simbad_offline"));
     }
 
+    if (pinned && hit) {
+      const actions = document.createElement("div");
+      actions.className = "object-hover-actions";
+      const centerBtn = document.createElement("button");
+      centerBtn.type = "button";
+      centerBtn.className = "object-hover-action-btn";
+      centerBtn.dataset.testid = "object-center-btn";
+      centerBtn.textContent = t("ui.hover.center_on");
+      centerBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const worldPos = renderer.getObjectWorldPosition(hit);
+        if (!worldPos) return;
+        renderer.lookAtPoint(worldPos, true);
+        updateCameraHud();
+      });
+      const viewFromBtn = document.createElement("button");
+      viewFromBtn.type = "button";
+      viewFromBtn.className = "object-hover-action-btn primary";
+      viewFromBtn.dataset.testid = "object-view-from-btn";
+      viewFromBtn.textContent = t("ui.hover.view_from");
+      viewFromBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const worldPos = renderer.getObjectWorldPosition(hit);
+        if (!worldPos) return;
+        if (activeViewMode === "six") {
+          activeViewMode = "morph";
+          if (canvas) canvas.hidden = false;
+          if (sixViewsRoot) sixViewsRoot.hidden = true;
+          ui?.setProjection3dVisible(true);
+          ui?.setViewState(activeViewMode, projection3dMode, currentMorph, isoParams);
+          renderer.setViewMode(activeViewMode);
+        }
+        renderer.setObserverEyeMode(true, worldPos);
+        updateCameraHud();
+        hideHoverTooltip(true);
+      });
+      actions.append(centerBtn, viewFromBtn);
+      frag.append(actions);
+    }
+
     hoverTooltipEl.replaceChildren(frag);
     hoverTooltipEl.hidden = false;
     const rect = hoverTooltipEl.getBoundingClientRect();

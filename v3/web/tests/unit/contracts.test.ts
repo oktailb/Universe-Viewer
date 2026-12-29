@@ -60,6 +60,7 @@ import {
   computeCameraDragDeltas,
   computeClipPlanes,
   computeCrossfadeAlphas,
+  computeLookAtAngles,
   computeObserverCursorZoomAngles,
   computeOrbitCursorZoomShift,
   computeTileLodStride,
@@ -2077,5 +2078,23 @@ describe("Frontend contracts", () => {
     expect(isPickableObjectIndex(2, true, sel, true, epoch, oob)).toBe(false);
     // Excluded as out-of-domain regardless of isolate flags.
     expect(isPickableObjectIndex(3, false, null, false, null, oob)).toBe(false);
+  });
+
+  it("computes look-at angles and resolves catalog object world positions", () => {
+    expect(computeLookAtAngles([10, 20, 30], [10, 20, 30])).toBeNull();
+    const north = computeLookAtAngles([0, 0, 0], [0, 10, 0]);
+    expect(north).not.toBeNull();
+    expect(north!.yaw).toBeCloseTo(Math.PI / 2, 5);
+    expect(north!.pitch).toBeCloseTo(0, 5);
+
+    const up = computeLookAtAngles([0, 0, 0], [10, 0, 10]);
+    expect(up).not.toBeNull();
+    expect(up!.yaw).toBeCloseTo(0, 5);
+    expect(up!.pitch).toBeCloseTo(Math.PI / 4, 5);
+
+    const renderer = new WebGl2CosmographyRenderer();
+    renderer.setPositionsA(new Float32Array([1, 2, 3, 40, -50, 60]));
+    expect(renderer.getObjectWorldPosition({ kind: "catalog", index: 1 })).toEqual([40, -50, 60]);
+    expect(renderer.getObjectWorldPosition({ kind: "catalog", index: 9 })).toBeNull();
   });
 });

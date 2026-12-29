@@ -152,6 +152,8 @@ export interface CosmographyRenderer {
   setEarthPositions?(a: readonly [number, number, number], b: readonly [number, number, number]): void;
   setConstellationOverlay?(vertices: Float32Array | null, visible: boolean): void;
   focusTarget?(target: readonly [number, number, number] | null): void;
+  getObjectWorldPosition?(hit: HoverHit): [number, number, number] | null;
+  lookAtPoint?(target: readonly [number, number, number], zoomIn?: boolean): void;
   setObserverEyeMode?(enabled: boolean, eyePos?: readonly [number, number, number]): void;
   getObserverEyeMode?(): boolean;
   getCameraFrustumState?(): CameraFrustumSnapshot;

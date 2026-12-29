@@ -604,6 +604,38 @@ input[type="file"]::file-selector-button:hover {
   color: var(--text);
 }
 
+.object-hover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.45rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.object-hover-action-btn {
+  flex: 1 1 auto;
+  padding: 0.24rem 0.48rem;
+  font-size: 0.69rem;
+  font-weight: 500;
+  color: var(--text);
+  background: rgba(30, 41, 59, 0.78);
+  border: 1px solid rgba(94, 194, 247, 0.35);
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.object-hover-action-btn:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: var(--accent);
+}
+
+.object-hover-action-btn.primary {
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--accent);
+}
+
 .report-domain-warning {
   font-size: 0.82rem;
   color: #9f1239;

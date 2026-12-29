@@ -166,6 +166,8 @@
     "ui.hover.simbad_status": "SIMBAD",
     "ui.hover.simbad_offline": "Indisponible (délai dépassé)",
     "ui.hover.close": "Fermer l'infobulle",
+    "ui.hover.center_on": "Centrer",
+    "ui.hover.view_from": "Voir depuis cet objet",
     "ui.view.center_label": "Recentrer la caméra",
     "ui.view.center_origin": "Origine (0,0)",
     "ui.view.center_earth": "Terre",

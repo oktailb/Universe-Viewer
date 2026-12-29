@@ -166,6 +166,8 @@
     "ui.hover.simbad_status": "SIMBAD",
     "ui.hover.simbad_offline": "Nicht erreichbar (Zeitüberschreitung)",
     "ui.hover.close": "Infobox schließen",
+    "ui.hover.center_on": "Zentrieren",
+    "ui.hover.view_from": "Von diesem Objekt aus",
     "ui.view.center_label": "Schnell zentrieren",
     "ui.view.center_origin": "Ursprung (0,0)",
     "ui.view.center_earth": "Erde",

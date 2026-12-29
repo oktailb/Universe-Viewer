@@ -237,6 +237,28 @@ export function computeObserverCursorZoomAngles(
   return { yaw: Math.atan2(nfy / nfLen, nfx / nfLen), pitch: nextPitch };
 }
 
+/**
+ * Computes first-person observer `(yaw, pitch)` looking from `eye` toward `target`.
+ * Returns `null` when the two positions coincide.
+ */
+export function computeLookAtAngles(
+  eye: readonly [number, number, number],
+  target: readonly [number, number, number],
+): { yaw: number; pitch: number } | null {
+  const dx = target[0] - eye[0];
+  const dy = target[1] - eye[1];
+  const dz = target[2] - eye[2];
+  const len = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(len) || len <= 1e-6) {
+    return null;
+  }
+  const pitch = Math.max(
+    -MAX_PITCH_RAD,
+    Math.min(MAX_PITCH_RAD, Math.asin(Math.max(-1, Math.min(1, dz / len)))),
+  );
+  return { yaw: Math.atan2(dy, dx), pitch };
+}
+
 function extractMaskedPositions(
   src: Float32Array,
   mask: Uint8Array | null,
@@ -773,6 +795,77 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.targetX = clampTarget(target[0]);
     this.targetY = clampTarget(target[1]);
     this.targetZ = clampTarget(target[2]);
+    this.render();
+    this.onCameraChange?.();
+  }
+
+  getObjectWorldPosition(hit: HoverHit): [number, number, number] | null {
+    const { alphaA, alphaB } = computeCrossfadeAlphas(this.morph);
+    const preferB = this.viewMode !== "split" && alphaB > alphaA;
+    if (hit.kind === "catalog") {
+      const buf =
+        preferB && this.posB.length >= POSITION_STRIDE
+          ? this.posB
+          : this.posA.length >= POSITION_STRIDE
+            ? this.posA
+            : this.posB;
+      const base = hit.index * POSITION_STRIDE;
+      if (hit.index < 0 || base + 2 >= buf.length) {
+        return null;
+      }
+      const x = buf[base];
+      const y = buf[base + 1];
+      const z = buf[base + 2];
+      return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? [x, y, z] : null;
+    }
+    const primaryMap = preferB && this.gpuTilesB.size > 0 ? this.gpuTilesB : this.gpuTilesA;
+    const secondaryMap = primaryMap === this.gpuTilesA ? this.gpuTilesB : this.gpuTilesA;
+    const tile = primaryMap.get(hit.tileId) ?? secondaryMap.get(hit.tileId);
+    if (!tile) {
+      return null;
+    }
+    const base = hit.index * POSITION_STRIDE;
+    if (hit.index < 0 || base + 2 >= tile.positions.length) {
+      return null;
+    }
+    const x = tile.positions[base];
+    const y = tile.positions[base + 1];
+    const z = tile.positions[base + 2];
+    return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? [x, y, z] : null;
+  }
+
+  lookAtPoint(target: readonly [number, number, number], zoomIn = true): void {
+    const safeTarget: [number, number, number] = [
+      Math.max(-MAX_CAMERA_DISTANCE_MPC, Math.min(MAX_CAMERA_DISTANCE_MPC, target[0])),
+      Math.max(-MAX_CAMERA_DISTANCE_MPC, Math.min(MAX_CAMERA_DISTANCE_MPC, target[1])),
+      Math.max(-MAX_CAMERA_DISTANCE_MPC, Math.min(MAX_CAMERA_DISTANCE_MPC, target[2])),
+    ];
+    if (this.observerEyeMode) {
+      const angles = computeLookAtAngles(this.observerEyePos, safeTarget);
+      if (angles) {
+        this.yaw = angles.yaw;
+        this.pitch = angles.pitch;
+      }
+      if (zoomIn) {
+        const searchFovRad = (25 * Math.PI) / 180;
+        this.observerFovRad = Math.min(this.observerFovRad, searchFovRad);
+      }
+    } else {
+      this.targetX = safeTarget[0];
+      this.targetY = safeTarget[1];
+      this.targetZ = safeTarget[2];
+      if (zoomIn) {
+        const distFromOrigin = Math.hypot(safeTarget[0], safeTarget[1], safeTarget[2]);
+        const suggested =
+          distFromOrigin > 0
+            ? Math.max(MIN_CAMERA_DISTANCE_MPC, distFromOrigin * 0.6)
+            : Math.max(MIN_CAMERA_DISTANCE_MPC, this.distance * 0.25);
+        this.distance = Math.max(
+          MIN_CAMERA_DISTANCE_MPC,
+          Math.min(MAX_CAMERA_DISTANCE_MPC, Math.min(this.distance, suggested)),
+        );
+      }
+    }
     this.render();
     this.onCameraChange?.();
   }

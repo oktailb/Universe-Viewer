@@ -979,11 +979,12 @@ def build_sixdfgs(out_dir: pathlib.Path, timeout: int) -> dict[str, Any]:
         out_dir=out_dir,
         label="6dfgs",
         rel_path="sixdfgs/sixdfgs_full.csv.gz",
-        query="?-source=VII/259/spectra&-oc.form=dec&-out=targetname&-out=RAJ2000&-out=DEJ2000&-out=cz&-out=q_cz&-out.max=unlimited&q_cz=>=3",
-        id_cols=("targetname", "id"),
+        query="?-source=VII/259/6dfgs&-oc.form=dec&-out=6dFGS&-out=RAJ2000&-out=DEJ2000&-out=cz&-out=q_cz&-out=bjmag&-out.max=unlimited",
+        id_cols=("6dfgs", "target", "targetname", "id"),
         ra_cols=("raj2000", "ra"),
         dec_cols=("dej2000", "dec"),
         z_cols=("cz",),
+        mag_cols=("bjmag", "mag"),
         cz_to_z=True,
         min_q=("q_cz", 3),
         timeout=timeout,
@@ -995,12 +996,12 @@ def build_twodfgrs(out_dir: pathlib.Path, timeout: int) -> dict[str, Any]:
         out_dir=out_dir,
         label="2dfgrs",
         rel_path="twodfgrs/twodfgrs_full.csv.gz",
-        query="?-source=VII/250/2dfgrs&-oc.form=dec&-out=seqnum&-out=RAJ2000&-out=DEJ2000&-out=z&-out=q_z&-out=bjmag&-out.max=unlimited&q_z=>=3",
-        id_cols=("seqnum", "id"),
+        query="?-source=VII/250/2dfgrs&-oc.form=dec&-out=SeqNum&-out=RAJ2000&-out=DEJ2000&-out=z&-out=q_z&-out=Bjmag&-out.max=unlimited",
+        id_cols=("seqnum", "name", "id"),
         ra_cols=("raj2000", "ra"),
         dec_cols=("dej2000", "dec"),
         z_cols=("z",),
-        mag_cols=("bjmag", "mag"),
+        mag_cols=("bjmag", "bj", "mag"),
         min_q=("q_z", 3),
         timeout=timeout,
     )
@@ -1103,6 +1104,27 @@ def build_sdss_specobj(
 
 def build_gaia_qso(out_dir: pathlib.Path, timeout: int, delay_ms: int, max_slices: int | None) -> dict[str, Any]:
     def fetch_slice(lo: float, hi: float, req_timeout: int):
+        # Prefer VizieR I/356/qsocand mirror (reliable when ESA/ARI/AIP TAP endpoints return 503).
+        viz_query = (
+            "?-source=I/356/qsocand&-oc.form=dec&-out=Source&-out=RA_ICRS&-out=DE_ICRS"
+            f"&-out=z&-out=Gmag&-out.max={DEFAULT_SLICE_LIMIT}&RA_ICRS={lo:.5f}..{hi:.5f}"
+        )
+        try:
+            hdr, rows, src = _fetch_vizier_asu_table(viz_query, req_timeout, "gaia_qso")
+            lines = _extract_extragal_csv_lines(
+                hdr,
+                rows,
+                id_cols=("source", "source_id", "id"),
+                ra_cols=("ra_icrs", "raj2000", "ra"),
+                dec_cols=("de_icrs", "dej2000", "dec"),
+                z_cols=("z", "zqsoc", "redshift_qsoc"),
+                mag_cols=("gmag", "mag"),
+                ra_bounds=(lo, hi),
+            )
+            return len(rows), lines, src
+        except Exception as exc:
+            print(f"[gaia_qso] VizieR I/356/qsocand failed ({exc}), trying Gaia TAP mirrors ...")
+
         sql = (
             f"SELECT TOP {DEFAULT_SLICE_LIMIT} q.source_id AS id, g.ra, g.dec, "
             "q.redshift_qsoc AS z, g.phot_g_mean_mag AS mag "
@@ -1112,7 +1134,7 @@ def build_gaia_qso(out_dir: pathlib.Path, timeout: int, delay_ms: int, max_slice
         hdr, rows, src = _fetch_tap_csv_table(
             GAIA_TAP_MIRRORS,
             lambda b: f"{b}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY={urllib.parse.quote(sql, safe='')}",
-            req_timeout,
+            min(req_timeout, 30),
             "gaia_qso",
         )
         lines = _extract_extragal_csv_lines(

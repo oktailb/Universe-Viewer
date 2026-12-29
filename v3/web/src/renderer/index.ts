@@ -127,6 +127,9 @@ const TOPOLOGY_REPLICA_ALPHA_FACTOR = 0.22;
 const TOPOLOGY_FRAME_HEX = "#38bdf8";
 const COLOR_TOPOLOGY_FRAME: readonly [number, number, number] = [0.22, 0.74, 0.97];
 const TOPOLOGY_FRAME_ALPHA = 0.52;
+const CONSTELLATION_LINE_HEX = "#7cb4ff";
+const COLOR_CONSTELLATIONS: readonly [number, number, number] = [0.49, 0.71, 1.0];
+const CONSTELLATION_LINE_ALPHA = 0.30;
 const HORIZON_SEGMENTS = 72;
 
 export function isPickableObjectIndex(
@@ -305,6 +308,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private bufRulerA: WebGLBuffer | null = null;
   private bufRulerB: WebGLBuffer | null = null;
   private bufEarth: WebGLBuffer | null = null;
+  private bufConstellations: WebGLBuffer | null = null;
   private vaoA: WebGLVertexArrayObject | null = null;
   private vaoB: WebGLVertexArrayObject | null = null;
   private vaoIso: WebGLVertexArrayObject | null = null;
@@ -323,6 +327,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private vaoRulerA: WebGLVertexArrayObject | null = null;
   private vaoRulerB: WebGLVertexArrayObject | null = null;
   private vaoEarth: WebGLVertexArrayObject | null = null;
+  private vaoConstellations: WebGLVertexArrayObject | null = null;
   private bufScalarA: WebGLBuffer | null = null;
   private bufScalarB: WebGLBuffer | null = null;
   private bufScalarSelA: WebGLBuffer | null = null;
@@ -415,6 +420,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private oobRadiusB = 0;
   private posRulerA: Float32Array = new Float32Array(0);
   private posRulerB: Float32Array = new Float32Array(0);
+  private constellationVerts: Float32Array = new Float32Array(0);
+  private constellationsVisible = false;
   private selectionMask: Uint8Array | null = null;
   private isolateSelection = false;
   private rulerMode = false;
@@ -923,6 +930,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const earth = createPointVao(false);
     this.vaoEarth = earth.vao;
     this.bufEarth = earth.buf;
+    const constellations = createPointVao(false);
+    this.vaoConstellations = constellations.vao;
+    this.bufConstellations = constellations.buf;
 
     const lutTex = gl.createTexture();
     if (lutTex) {
@@ -1716,6 +1726,15 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     }
   }
 
+  setConstellationOverlay(vertices: Float32Array | null, visible: boolean): void {
+    if (vertices !== null) {
+      this.constellationVerts = vertices;
+      this.uploadBuffer(this.bufConstellations, vertices);
+    }
+    this.constellationsVisible = visible;
+    this.render();
+  }
+
   private pickObjectAtClientPos(clientX: number, clientY: number): number | null {
     const canvas = this.canvas;
     if (!canvas) {
@@ -1924,6 +1943,31 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     };
 
     const isolated = this.isolateSelection && this.selectionMask !== null;
+    if (
+      this.constellationsVisible &&
+      this.constellationVerts.length >= POSITION_STRIDE * 2 &&
+      this.vaoConstellations
+    ) {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      gl.disableVertexAttribArray(1);
+      gl.disableVertexAttribArray(2);
+      gl.uniform1i(this.uUseScalarMap, 0);
+      gl.uniform1i(this.uSizeByMag, 0);
+      gl.uniform4f(
+        this.uColor,
+        COLOR_CONSTELLATIONS[0],
+        COLOR_CONSTELLATIONS[1],
+        COLOR_CONSTELLATIONS[2],
+        CONSTELLATION_LINE_ALPHA,
+      );
+      gl.bindVertexArray(this.vaoConstellations);
+      gl.drawArrays(
+        gl.LINES,
+        0,
+        Math.floor(this.constellationVerts.length / POSITION_STRIDE),
+      );
+    }
     if (this.appearance.additive) {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.depthMask(false);
@@ -2353,6 +2397,26 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     };
 
     const isolated = this.isolateSelection && this.selectionMask !== null;
+    if (this.constellationsVisible && this.constellationVerts.length >= POSITION_STRIDE * 2) {
+      const nC = Math.floor(this.constellationVerts.length / POSITION_STRIDE);
+      ctx.save();
+      ctx.strokeStyle = CONSTELLATION_LINE_HEX;
+      ctx.globalAlpha = CONSTELLATION_LINE_ALPHA;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = 0; i + 1 < nC; i += 2) {
+        const b0 = i * POSITION_STRIDE;
+        const b1 = (i + 1) * POSITION_STRIDE;
+        const x0 = cx + ((this.constellationVerts[b0] - this.targetX) * rx + (this.constellationVerts[b0 + 1] - this.targetY) * ry + (this.constellationVerts[b0 + 2] - this.targetZ) * rz) * scale;
+        const y0 = cy - ((this.constellationVerts[b0] - this.targetX) * ux + (this.constellationVerts[b0 + 1] - this.targetY) * uy + (this.constellationVerts[b0 + 2] - this.targetZ) * uz) * scale;
+        const x1 = cx + ((this.constellationVerts[b1] - this.targetX) * rx + (this.constellationVerts[b1 + 1] - this.targetY) * ry + (this.constellationVerts[b1 + 2] - this.targetZ) * rz) * scale;
+        const y1 = cy - ((this.constellationVerts[b1] - this.targetX) * ux + (this.constellationVerts[b1 + 1] - this.targetY) * uy + (this.constellationVerts[b1 + 2] - this.targetZ) * uz) * scale;
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
     if (this.isoVisible) {
       plot(this.posIso, COLOR_ISOTROPIC, ISOTROPIC_POINT_ALPHA, Math.max(2, pointPx));
     }
@@ -3007,6 +3071,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteBuffer(this.bufRulerA);
       this.gl.deleteBuffer(this.bufRulerB);
       this.gl.deleteBuffer(this.bufEarth);
+      this.gl.deleteBuffer(this.bufConstellations);
       this.gl.deleteVertexArray(this.vaoA);
       this.gl.deleteVertexArray(this.vaoB);
       this.gl.deleteVertexArray(this.vaoIso);
@@ -3025,6 +3090,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteVertexArray(this.vaoRulerA);
       this.gl.deleteVertexArray(this.vaoRulerB);
       this.gl.deleteVertexArray(this.vaoEarth);
+      this.gl.deleteVertexArray(this.vaoConstellations);
       this.gl.deleteProgram(this.program);
       if (this.quadBuf) this.gl.deleteBuffer(this.quadBuf);
       if (this.instProgram) this.gl.deleteProgram(this.instProgram);

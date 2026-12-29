@@ -146,6 +146,7 @@
     "ui.view.localize_zoom": "Localize Zoom (marco entre vistas)",
     "ui.view.hover_info": "Información del objeto al pasar el cursor",
     "ui.view.simbad_lookup": "Enriquecer nombres vía SIMBAD en línea",
+    "ui.view.show_constellations": "Mostrar las 88 constelaciones UAI (oktail.org)",
     "ui.hover.object": "Objeto #{index}",
     "ui.hover.ra_dec": "AR / Dec",
     "ui.hover.redshift": "z",

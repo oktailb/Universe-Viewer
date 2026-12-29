@@ -146,6 +146,7 @@
     "ui.view.localize_zoom": "Localize Zoom (cadre inter-vues)",
     "ui.view.hover_info": "Infobulle objet au survol",
     "ui.view.simbad_lookup": "Enrichir les noms via SIMBAD en ligne",
+    "ui.view.show_constellations": "Afficher les 88 constellations IAU (oktail.org)",
     "ui.hover.object": "Objet #{index}",
     "ui.hover.ra_dec": "AD / Déc",
     "ui.hover.redshift": "z",

@@ -146,6 +146,7 @@
     "ui.view.localize_zoom": "Localize Zoom (Ansichtsrahmen)",
     "ui.view.hover_info": "Objektinfo beim Überfahren anzeigen",
     "ui.view.simbad_lookup": "Namen online über SIMBAD anreichern",
+    "ui.view.show_constellations": "88 IAU-Sternbilder anzeigen (oktail.org)",
     "ui.hover.object": "Objekt #{index}",
     "ui.hover.ra_dec": "RA / Dek",
     "ui.hover.redshift": "z",

@@ -174,6 +174,7 @@ export interface UiCallbacks {
   onLocalizeZoomToggle?: (enabled: boolean) => void;
   onHoverInfoToggle?: (enabled: boolean) => void;
   onSimbadLookupToggle?: (enabled: boolean) => void;
+  onConstellationsToggle?: (visible: boolean) => void;
   onCenterOrigin?: () => void;
   onCenterEarth?: () => void;
   onPlaceCameraOrigin?: () => void;

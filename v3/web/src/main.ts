@@ -30,6 +30,7 @@ import {
 } from "./renderer/colormap.js";
 import { decodeSceneHash, encodeSceneHash, type SceneShareState } from "./sceneState.js";
 import { getSimbadStatus, lookupSimbadObject, type SimbadObjectInfo } from "./simbadLookup.js";
+import { loadConstellationVerticesPc } from "./constellations.js";
 import {
   estimateSpectralInfo,
   hydrateRemoteObjectNames,
@@ -1905,6 +1906,18 @@ export async function bootstrap(): Promise<void> {
       if (!enabled) {
         cancelPendingSimbad();
       }
+    },
+    onConstellationsToggle: (visible: boolean) => {
+      if (!visible) {
+        renderer.setConstellationOverlay?.(null, false);
+        return;
+      }
+      renderer.setConstellationOverlay?.(null, true);
+      void loadConstellationVerticesPc().then((verts) => {
+        if (verts) {
+          renderer.setConstellationOverlay?.(verts, true);
+        }
+      });
     },
     onCenterOrigin: () => {
       if (activeViewMode === "six") {

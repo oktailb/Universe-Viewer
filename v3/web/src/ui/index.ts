@@ -580,6 +580,19 @@ export class DomUniverseUiController implements UniverseUiController {
       this.callbacks.onHoverInfoToggle?.(hoverCheckbox.checked);
     });
 
+    const constRow = document.createElement("label");
+    constRow.className = "checkbox-row";
+    const constCheckbox = document.createElement("input");
+    constCheckbox.type = "checkbox";
+    constCheckbox.checked = false;
+    constCheckbox.dataset.testid = "constellations-toggle";
+    constCheckbox.addEventListener("change", () => {
+      this.callbacks.onConstellationsToggle?.(constCheckbox.checked);
+    });
+    const constText = document.createElement("span");
+    this.bindText(constText, "ui.view.show_constellations");
+    constRow.append(constCheckbox, constText);
+
     const centerLabel = document.createElement("label");
     this.bindText(centerLabel, "ui.view.center_label");
     const centerRow = document.createElement("div");
@@ -641,6 +654,7 @@ export class DomUniverseUiController implements UniverseUiController {
       localizeRow,
       hoverRow,
       simbadRow,
+      constRow,
       centerLabel,
       centerRow,
       placeLabel,

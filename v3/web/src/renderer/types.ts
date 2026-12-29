@@ -147,6 +147,7 @@ export interface CosmographyRenderer {
   ): void;
   setEarthMarkerVisible?(visible: boolean): void;
   setEarthPositions?(a: readonly [number, number, number], b: readonly [number, number, number]): void;
+  setConstellationOverlay?(vertices: Float32Array | null, visible: boolean): void;
   focusTarget?(target: readonly [number, number, number] | null): void;
   setObserverEyeMode?(enabled: boolean, eyePos?: readonly [number, number, number]): void;
   getObserverEyeMode?(): boolean;

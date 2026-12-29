@@ -8,6 +8,7 @@ import {
   t,
 } from "../../src/i18n.js";
 import { formatErrorMessage, inferCatalogFormat } from "../../src/main.js";
+import { buildConstellationVerticesPc } from "../../src/constellations.js";
 import {
   estimateSpectralInfo,
   hydrateRemoteObjectNames,
@@ -1998,6 +1999,37 @@ describe("Frontend contracts", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("projects IAU constellation GeoJSON lines onto the Galactic sphere matching Sgr A* and NGP", () => {
+    const verts = buildConstellationVerticesPc(
+      {
+        lines: {
+          features: [
+            {
+              id: "TEST",
+              geometry: {
+                type: "MultiLineString",
+                coordinates: [
+                  [
+                    [266.4051, -28.93617], // Sgr A* -> +X
+                    [192.85948, 27.12825], // North Galactic Pole -> +Z
+                  ],
+                ],
+              },
+            },
+          ],
+        },
+      },
+      1000,
+    );
+    expect(verts.length).toBe(6);
+    expect(verts[0]).toBeGreaterThan(990);
+    expect(Math.abs(verts[1])).toBeLessThan(20);
+    expect(Math.abs(verts[2])).toBeLessThan(20);
+    expect(Math.abs(verts[3])).toBeLessThan(20);
+    expect(Math.abs(verts[4])).toBeLessThan(20);
+    expect(verts[5]).toBeGreaterThan(990);
   });
 
   it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {

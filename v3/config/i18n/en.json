@@ -146,6 +146,7 @@
     "ui.view.localize_zoom": "Localize Zoom (cross-view frame)",
     "ui.view.hover_info": "Object info tooltip on hover",
     "ui.view.simbad_lookup": "Enrich names via SIMBAD online",
+    "ui.view.show_constellations": "Show 88 IAU constellations (oktail.org)",
     "ui.hover.object": "Object #{index}",
     "ui.hover.ra_dec": "RA / Dec",
     "ui.hover.redshift": "z",

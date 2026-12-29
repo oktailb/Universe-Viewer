@@ -11,6 +11,7 @@ import {
   OnlineCatalogError,
   STELLAR_MIRROR_OPTIONS,
   fetchOnlineCatalogChunked,
+  hasOktailMirrorSource,
   isStellarSource,
   type ChunkProgressEvent,
   type OnlineQueryParams,
@@ -82,10 +83,25 @@ export function mountOnlineCatalogWindow(
 
   const syncMirrorOptions = (srcId: OnlineSourceId): void => {
     const stellar = isStellarSource(srcId);
-    mirrorWrap.hidden = !stellar;
-    if (!stellar) return;
+    const hasOktail = hasOktailMirrorSource(srcId);
+    mirrorWrap.hidden = !stellar && !hasOktail;
+    if (mirrorWrap.hidden) return;
     const prev = mirrorSelect.value || "auto";
     mirrorSelect.replaceChildren();
+    if (!stellar) {
+      for (const [val, label] of [
+        ["auto", t("ui.online.mirror.auto")],
+        ["oktail-mirror", "oktail.org (miroir statique CORS)"],
+      ] as const) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = label;
+        mirrorSelect.append(opt);
+      }
+      const stillExists = Array.from(mirrorSelect.options).some((o) => o.value === prev);
+      mirrorSelect.value = stillExists ? prev : "auto";
+      return;
+    }
     const isGaia = srcId === "gaia_dr3_stars";
     for (const m of STELLAR_MIRROR_OPTIONS) {
       if (m.gaiaOnly && !isGaia) continue;

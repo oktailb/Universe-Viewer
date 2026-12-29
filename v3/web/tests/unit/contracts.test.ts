@@ -37,6 +37,8 @@ import {
   extractSyncStateFromText,
   fetchHttpByteRange,
   fetchOnlineCatalogChunked,
+  filterExtragalacticCsv,
+  hasOktailMirrorSource,
   normalizeAsuTsv,
   resetVizierFallbackState,
   resolveVizierFallbackUrl,
@@ -1787,6 +1789,83 @@ describe("Frontend contracts", () => {
     );
     expect(nonTrap.nextTrap).toBeNull();
     expect(nonTrap.serialized.key).toBe("error.catalog.invalid_format");
+  });
+
+  it("filters extragalactic oktail.org CSV shards including quoted comma IDs and fetches manifest-backed sources", async () => {
+    const zlib = await import("node:zlib");
+    const csv = [
+      "id,ra,dec,z,mag",
+      '"NGC,1",180.0,0.0,0.05,12.1',
+      "g2,180.5,0.2,0.50,18.2",
+      "g3,10.0,0.0,0.20,16.0",
+      "g4,180.1,0.1,2.50,20.0",
+    ].join("\n");
+    const filtered = filterExtragalacticCsv(
+      csv,
+      {
+        ...DEFAULT_ONLINE_QUERY_PARAMS,
+        source: "sdss_galaxy",
+        raDeg: 180,
+        decDeg: 0,
+        radiusDeg: 10,
+        zMin: 0.01,
+        zMax: 1.0,
+        magMax: 19,
+      },
+      10,
+    );
+    expect(filtered.count).toBe(2);
+    expect(filtered.csv).toContain('"NGC,1"');
+    expect(filtered.csv).toContain("g2");
+    expect(hasOktailMirrorSource("desi_dr1_galaxy")).toBe(true);
+    expect(hasOktailMirrorSource("simbad_extragal")).toBe(false);
+
+    const origFetch = globalThis.fetch;
+    try {
+      const gzPayload = zlib.gzipSync(Buffer.from(csv, "utf-8"));
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith("/manifest.json")) {
+          return new Response(
+            JSON.stringify({
+              datasets: {
+                twomrs: { path: "twomrs/twomrs_full.csv.gz", complete: true, rows: 4 },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (u.endsWith("/twomrs/twomrs_full.csv.gz")) {
+          return new Response(gzPayload, { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+
+      const slices: string[] = [];
+      const res = await fetchOnlineCatalogChunked(
+        {
+          ...DEFAULT_ONLINE_QUERY_PARAMS,
+          source: "twomrs_galaxy",
+          mirror: "oktail-mirror",
+          raDeg: 180,
+          decDeg: 0,
+          radiusDeg: 180,
+          zMin: 0,
+          zMax: 1.0,
+          limit: 10,
+        },
+        {
+          onSliceCsv: (s) => {
+            slices.push(s);
+            return s.split("\n").length - 1;
+          },
+        },
+      );
+      expect(res.loadedObjects).toBe(3);
+      expect(slices).toHaveLength(1);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {

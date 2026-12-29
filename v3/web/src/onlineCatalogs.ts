@@ -1482,19 +1482,41 @@ async function fetchSliceCsvWithRetry(
   throw new OnlineCatalogError("error.online.network");
 }
 
+export const OKTAIL_EXTRAGAL_DATASETS: Readonly<Partial<Record<OnlineSourceId, string>>> = {
+  twomrs_galaxy: "twomrs",
+  sixdfgs_galaxy: "sixdfgs",
+  twodfgrs_galaxy: "twodfgrs",
+  milliquas_qso: "milliquas",
+  sdss_qso: "sdss_qso",
+  sdss_galaxy: "sdss_galaxy",
+  gaia_qso: "gaia_qso",
+  glade_plus: "glade_plus",
+  desi_dr1_galaxy: "desi_dr1_galaxy",
+  desi_dr1_qso: "desi_dr1_qso",
+};
+
+/** Returns `true` when `source` can be fetched from the static `oktail.org/astro` mirror. */
+export function hasOktailMirrorSource(source: OnlineSourceId): boolean {
+  return isStellarSource(source) || Boolean(OKTAIL_EXTRAGAL_DATASETS[source]);
+}
+
+interface OktailDatasetMeta {
+  path?: string;
+  prefix?: string;
+  profile?: string;
+  buckets?: number;
+  partitionsDone?: number;
+  partitionsTotal?: number;
+  stripsDone?: number;
+  stripsTotal?: number;
+  shards?: number;
+  rows?: number;
+  complete?: boolean;
+}
+
 interface OktailManifest {
   baseUrl?: string;
-  datasets?: {
-    hipparcos?: { path?: string; rows?: number };
-    gaia_dr3?: {
-      path?: string;
-      profile?: string;
-      partitionsDone?: number;
-      partitionsTotal?: number;
-      shards?: number;
-      rows?: number;
-    };
-  };
+  datasets?: Record<string, OktailDatasetMeta | undefined>;
 }
 
 async function inflateSingleGzipMember(chunk: Uint8Array): Promise<string> {
@@ -1657,6 +1679,65 @@ export function filterStellarCsv(
   return { csv: count > 0 ? kept.join("\n") : "", count };
 }
 
+/**
+ * Filters a compact extragalactic CSV (`id,ra,dec,z,mag`) client-side against cone geometry,
+ * redshift bounds (`zMin..zMax`), optional `magMax`, and `maxKeep`.
+ */
+export function filterExtragalacticCsv(
+  csv: string,
+  params: Required<OnlineQueryParams>,
+  maxKeep: number,
+): { csv: string; count: number } {
+  if (maxKeep <= 0) return { csv: "", count: 0 };
+  const lines = csv.split(/\r?\n/);
+  if (lines.length < 2) return { csv: "", count: 0 };
+  const header = lines[0].trim();
+  const cols = header.split(",").map((c) => c.trim().toLowerCase());
+  const raIdx = cols.indexOf("ra");
+  const decIdx = cols.indexOf("dec");
+  const zIdx = cols.indexOf("z");
+  const magIdx = cols.indexOf("mag");
+  if (raIdx < 0 || decIdx < 0 || zIdx < 0) return { csv: "", count: 0 };
+
+  const zMin = Math.min(params.zMin, params.zMax);
+  const zMax = Math.max(params.zMin, params.zMax);
+  const useCone = params.radiusDeg < FULL_SKY_RADIUS_DEG;
+  const deg2rad = Math.PI / 180;
+  const cosMaxAngle = Math.cos(params.radiusDeg * deg2rad);
+  const ra0 = params.raDeg * deg2rad;
+  const dec0 = params.decDeg * deg2rad;
+  const sinDec0 = Math.sin(dec0);
+  const cosDec0 = Math.cos(dec0);
+  const useMagMax = params.magMax < 30 && magIdx >= 0;
+
+  const kept: string[] = [header];
+  for (let i = 1; i < lines.length && kept.length - 1 < maxKeep; i += 1) {
+    const raw = lines[i].trim();
+    if (!raw) continue;
+    const parts = raw.split(",");
+    // Handle quoted IDs that may contain commas by reading from the tail when needed.
+    const offset = parts.length - cols.length;
+    if (offset < 0) continue;
+    const zVal = Number(parts[zIdx + offset]);
+    if (!Number.isFinite(zVal) || zVal < zMin || zVal > zMax) continue;
+    if (useMagMax && parts[magIdx + offset]) {
+      const mag = Number(parts[magIdx + offset]);
+      if (Number.isFinite(mag) && mag > params.magMax) continue;
+    }
+    if (useCone) {
+      const ra = Number(parts[raIdx + offset]) * deg2rad;
+      const dec = Number(parts[decIdx + offset]) * deg2rad;
+      if (!Number.isFinite(ra) || !Number.isFinite(dec)) continue;
+      const cosAng =
+        sinDec0 * Math.sin(dec) + cosDec0 * Math.cos(dec) * Math.cos(ra - ra0);
+      if (cosAng < cosMaxAngle) continue;
+    }
+    kept.push(raw);
+  }
+  const count = kept.length - 1;
+  return { csv: count > 0 ? kept.join("\n") : "", count };
+}
+
 async function tryFetchOktailStaticMirror(
   params: Required<OnlineQueryParams>,
   handlers: {
@@ -1669,10 +1750,14 @@ async function tryFetchOktailStaticMirror(
   signal?: AbortSignal,
   baseUrl = OKTAIL_MIRROR_BASE_URL,
 ): Promise<ChunkFetchResult | null> {
-  if (!isStellarSource(params.source)) return null;
+  if (!hasOktailMirrorSource(params.source)) return null;
   const chosen = (params.mirror ?? "auto").trim();
   const explicit = chosen === "oktail-mirror";
-  if (chosen !== "auto" && !explicit) return null;
+  if (isStellarSource(params.source)) {
+    if (chosen !== "auto" && !explicit) return null;
+  } else if (!explicit) {
+    return null;
+  }
 
   const base = baseUrl.replace(/\/+$/, "");
   let loadedObjects = initialLoaded;
@@ -1736,6 +1821,121 @@ async function tryFetchOktailStaticMirror(
       mirror: "oktail-mirror",
     });
     return { loadedObjects, slicesCompleted: 1, totalSlices: 1, cancelled: false };
+  }
+
+  const extragalKey = OKTAIL_EXTRAGAL_DATASETS[params.source];
+  if (extragalKey) {
+    const manRes = await fetchBytes(`${base}/manifest.json`, Math.min(timeoutMs, 8_000), false, true);
+    if (!manRes || !manRes.ok) {
+      throw new OnlineCatalogError("error.online.http", { status: manRes?.status ?? 0 });
+    }
+    const manifest = (await manRes.json().catch(() => null)) as OktailManifest | null;
+    const meta = manifest?.datasets?.[extragalKey];
+    if (!meta || !meta.path) {
+      throw new OnlineCatalogError("error.online.empty_result");
+    }
+    const targetCap = mergeMode ? initialLoaded + params.limit : params.limit;
+    if (meta.path.endsWith(".csv.gz")) {
+      handlers.onProgress?.({
+        sliceIndex: 1,
+        totalSlices: 1,
+        loadedObjects,
+        targetObjects: params.limit,
+        phase: "fetching",
+        mirror: "oktail-mirror",
+      });
+      const res = await fetchBytes(`${base}/${meta.path.replace(/^\/+/, "")}`, Math.min(timeoutMs, 30_000));
+      if (!res || !res.ok) {
+        throw new OnlineCatalogError("error.online.http", { status: res?.status ?? 0 });
+      }
+      const text = await decodeMaybeGzipBytes(new Uint8Array(await res.arrayBuffer()));
+      const remaining = Math.max(0, targetCap - loadedObjects);
+      const filtered = filterExtragalacticCsv(text, params, remaining);
+      if (filtered.count > 0) {
+        loadedObjects = await handlers.onSliceCsv(filtered.csv, isFirstLoaded, mergeMode);
+      }
+      if (loadedObjects === 0) {
+        throw new OnlineCatalogError("error.online.empty_result");
+      }
+      handlers.onProgress?.({
+        sliceIndex: 1,
+        totalSlices: 1,
+        loadedObjects,
+        targetObjects: params.limit,
+        phase: "done",
+        mirror: "oktail-mirror",
+      });
+      return { loadedObjects, slicesCompleted: 1, totalSlices: 1, cancelled: false };
+    }
+
+    const bucketCount = Math.max(1, Number(meta.buckets ?? meta.shards ?? 16));
+    const prefix = meta.prefix ?? `${extragalKey}_ra_`;
+    const dirPath = meta.path.replace(/^\/+|\/+$/g, "");
+    const bucketIds = computeOverlappingRaBuckets(
+      params.raDeg,
+      params.decDeg,
+      params.radiusDeg,
+      bucketCount,
+    );
+    const totalSlices = Math.max(1, bucketIds.length);
+    let slicesCompleted = 0;
+    const isComplete = Boolean(meta.complete);
+    const tag =
+      typeof meta.stripsDone === "number" && typeof meta.stripsTotal === "number"
+        ? `oktail-mirror (${meta.stripsDone}/${meta.stripsTotal})`
+        : "oktail-mirror";
+
+    for (let i = 0; i < bucketIds.length; i += 1) {
+      if (signal?.aborted) {
+        return { loadedObjects, slicesCompleted, totalSlices, cancelled: true };
+      }
+      const remaining = Math.max(0, targetCap - loadedObjects);
+      if (remaining <= 0) {
+        slicesCompleted = totalSlices;
+        break;
+      }
+      const shardName = `${prefix}${String(bucketIds[i]).padStart(3, "0")}.csv.gz`;
+      handlers.onProgress?.({
+        sliceIndex: i + 1,
+        totalSlices,
+        loadedObjects,
+        targetObjects: params.limit,
+        phase: "fetching",
+        mirror: tag,
+      });
+      const shardRes = await fetchBytes(
+        `${base}/${dirPath}/${shardName}`,
+        Math.min(timeoutMs, 30_000),
+        true,
+        !isComplete,
+      );
+      if (shardRes && shardRes.ok) {
+        try {
+          const text = await decodeMaybeGzipBytes(new Uint8Array(await shardRes.arrayBuffer()));
+          const filtered = filterExtragalacticCsv(text, params, remaining);
+          if (filtered.count > 0) {
+            loadedObjects = await handlers.onSliceCsv(filtered.csv, isFirstLoaded, mergeMode);
+            isFirstLoaded = false;
+          }
+        } catch (err) {
+          console.warn("[onlineCatalogs] oktail-mirror shard decode skipped", { shardName, err });
+        }
+      }
+      slicesCompleted += 1;
+    }
+
+    if (loadedObjects === 0) {
+      throw new OnlineCatalogError("error.online.empty_result");
+    }
+    handlers.onProgress?.({
+      sliceIndex: totalSlices,
+      totalSlices,
+      loadedObjects,
+      targetObjects: params.limit,
+      phase: "done",
+      mirror: "oktail-mirror",
+    });
+    return { loadedObjects, slicesCompleted, totalSlices, cancelled: false };
   }
 
   // Gaia DR3: inspect manifest.json first so `auto` only switches when all partitions are mirrored.
@@ -1852,7 +2052,11 @@ export async function fetchOnlineCatalogChunked(
   const mergeMode = Boolean(options?.mergeExisting || startIndex > 0);
   let loadedObjects = Math.max(0, Math.round(options?.initialLoadedObjects ?? 0));
 
-  if (startIndex === 0 && isStellarSource(params.source)) {
+  if (
+    startIndex === 0 &&
+    (isStellarSource(params.source) ||
+      ((params.mirror ?? "auto").trim() === "oktail-mirror" && hasOktailMirrorSource(params.source)))
+  ) {
     try {
       const oktailResult = await tryFetchOktailStaticMirror(
         params,

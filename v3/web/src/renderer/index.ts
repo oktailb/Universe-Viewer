@@ -769,6 +769,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     if (this.rulerMode) {
       return;
     }
+    this.onObjectClick?.(null, 0, 0);
     this.resetView();
   };
 

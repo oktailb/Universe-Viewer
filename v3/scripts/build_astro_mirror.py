@@ -37,11 +37,32 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
 DEFAULT_BASE_URL = "https://oktail.org/astro"
 USER_AGENT = "UniverseViewerMirrorBuilder/1.0 (+https://oktail.org/astro)"
+SPEED_OF_LIGHT_KM_S = 299792.458
+SDSS_SQL_URL = "https://skyserver.sdss.org/dr17/SkyServerWS/SearchTools/SqlSearch"
+DATALAB_TAP_URL = "https://datalab.noirlab.edu/tap/sync"
+GAIA_TAP_MIRRORS = (
+    "https://gea.esac.esa.int/tap-server/tap/sync",
+    "https://gaia.ari.uni-heidelberg.de/tap/sync",
+    "https://gaia.aip.de/tap/sync",
+)
+OPENNGC_URLS = (
+    "https://raw.githubusercontent.com/mattiaverga/OpenNGC/master/database_files/NGC.csv",
+    "https://raw.githubusercontent.com/mattiaverga/OpenNGC/master/database_files/addendum.csv",
+)
+CONSTELLATION_LINES_URL = (
+    "https://raw.githubusercontent.com/ofrohn/d3-celestial/master/data/constellations.lines.json"
+)
+CONSTELLATION_META_URL = (
+    "https://raw.githubusercontent.com/ofrohn/d3-celestial/master/data/constellations.json"
+)
+EXTRA_STATE_FILE = ".mirror_state_extra.json"
+DEFAULT_SLICE_LIMIT = 50_000
 
 IAU_CSN_URLS = (
     "https://raw.githubusercontent.com/mirandadam/iau-starnames/master/catalog_data/IAU-CSN.json",
@@ -108,7 +129,7 @@ HTACCESS_CONTENT = """# Universe Viewer V3 static catalog mirror configuration
 </IfModule>
 
 # Protect internal state and builder script from public download
-<FilesMatch "^(\\.mirror_state\\.json|build_astro_mirror\\.py)$">
+<FilesMatch "^(\\.mirror_state.*\\.json|build_astro_mirror\\.py)$">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>
@@ -566,10 +587,12 @@ def build_gaia_dr3(
     }
 
 
-def repack_gaia_shards(gaia_dir: pathlib.Path) -> None:
+def repack_gzip_shards(shard_dir: pathlib.Path, pattern: str, label: str) -> None:
     """Rewrites concatenated multi-member `.csv.gz` shards into single-member gzip files."""
-    shards = sorted(gaia_dir.glob("gaia_ra_*.csv.gz"))
-    print(f"[gaia-dr3] Repacking {len(shards)} shards into single-member gzip files ...")
+    shards = sorted(shard_dir.glob(pattern))
+    if not shards:
+        return
+    print(f"[{label}] Repacking {len(shards)} shards into single-member gzip files ...")
     for shard in shards:
         tmp = shard.with_suffix(".gz.repack.tmp")
         with gzip.open(shard, "rb") as src, gzip.open(tmp, "wb", compresslevel=6) as dst:
@@ -579,7 +602,695 @@ def repack_gaia_shards(gaia_dir: pathlib.Path) -> None:
                     break
                 dst.write(chunk)
         os.replace(tmp, shard)
-    print("[gaia-dr3] Repack complete.")
+    print(f"[{label}] Repack complete.")
+
+
+def repack_gaia_shards(gaia_dir: pathlib.Path) -> None:
+    """Rewrites concatenated multi-member Gaia `.csv.gz` shards into single-member gzip files."""
+    repack_gzip_shards(gaia_dir, "gaia_ra_*.csv.gz", "gaia-dr3")
+
+
+def _parse_sexagesimal_deg(raw: str, is_ra: bool) -> float | None:
+    s = raw.strip()
+    if not s:
+        return None
+    try:
+        val = float(s)
+        return val
+    except ValueError:
+        pass
+    sign = -1.0 if s.startswith("-") else 1.0
+    parts = re.split(r"[:\s]+", s.lstrip("+-"))
+    if len(parts) < 2:
+        return None
+    try:
+        h_or_d = float(parts[0])
+        m = float(parts[1])
+        sec = float(parts[2]) if len(parts) >= 3 else 0.0
+    except ValueError:
+        return None
+    deg = h_or_d + m / 60.0 + sec / 3600.0
+    return (deg * 15.0) if is_ra else (sign * deg)
+
+
+def _csv_escape(value: str) -> str:
+    clean = value.strip()
+    if any(ch in clean for ch in (",", '"', "\r", "\n")):
+        return '"' + clean.replace('"', '""') + '"'
+    return clean
+
+
+def _parse_asu_tsv_table(raw_text: str) -> tuple[list[str], list[list[str]]]:
+    if re.search(r"#INFO\s+QUERY_STATUS=ERROR\b", raw_text, re.IGNORECASE):
+        raise RuntimeError("VizieR mirror returned QUERY_STATUS=ERROR")
+    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    if len(lines) < 2:
+        raise RuntimeError("VizieR asu-tsv returned no tabular data")
+    header = [h.strip().lower() for h in lines[0].split("\t")]
+    if not any("ra" in c for c in header):
+        raise RuntimeError(f"VizieR asu-tsv missing RA header: {lines[0][:120]}")
+    rows: list[list[str]] = []
+    skipped_units = False
+    for ln in lines[1:]:
+        if re.fullmatch(r"[-\s\t]+", ln):
+            skipped_units = True
+            continue
+        if not skipped_units:
+            skipped_units = True
+            continue
+        rows.append([c.strip() for c in ln.split("\t")])
+    return header, rows
+
+
+def _fetch_vizier_asu_table(query: str, timeout: int, label: str) -> tuple[list[str], list[list[str]], str]:
+    last_exc: Exception | None = None
+    for base in VIZIER_ASU_MIRRORS:
+        url = base + query
+        try:
+            with _http_open(url, timeout=timeout) as resp:
+                text = resp.read().decode("utf-8", errors="replace")
+            header, rows = _parse_asu_tsv_table(text)
+            return header, rows, base
+        except Exception as exc:
+            last_exc = exc
+            print(f"[{label}] Mirror {base} failed ({exc}), trying next ...")
+    raise RuntimeError(f"[{label}] All VizieR mirrors failed: {last_exc}")
+
+
+def _fetch_tap_csv_table(
+    urls: tuple[str, ...],
+    query_param_builder,
+    timeout: int,
+    label: str,
+) -> tuple[list[str], list[list[str]], str]:
+    last_exc: Exception | None = None
+    for base in urls:
+        url = query_param_builder(base)
+        try:
+            with _http_open(url, timeout=timeout) as resp:
+                text = resp.read().decode("utf-8", errors="replace")
+            stripped = text.lstrip()
+            if stripped.startswith("<") or re.search(r"QUERY_STATUS=ERROR\b", stripped, re.IGNORECASE):
+                raise RuntimeError(f"TAP error response: {stripped[:160]}")
+            lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+            if not lines:
+                raise RuntimeError("Empty TAP CSV response")
+            reader = csv.reader(lines)
+            header = [c.strip().lower() for c in next(reader)]
+            if "ra" not in header and not any(c.endswith("_ra") for c in header):
+                raise RuntimeError(f"Missing RA column in header: {header}")
+            return header, list(reader), base
+        except Exception as exc:
+            last_exc = exc
+            print(f"[{label}] Endpoint {base} failed ({exc}), trying next ...")
+    raise RuntimeError(f"[{label}] All TAP endpoints failed: {last_exc}")
+
+
+def _extract_extragal_csv_lines(
+    header: list[str],
+    rows: list[list[str]],
+    id_cols: tuple[str, ...],
+    ra_cols: tuple[str, ...],
+    dec_cols: tuple[str, ...],
+    z_cols: tuple[str, ...],
+    mag_cols: tuple[str, ...] = (),
+    cz_to_z: bool = False,
+    ra_bounds: tuple[float, float] | None = None,
+    min_q: tuple[str, int] | None = None,
+) -> list[bytes]:
+    idx = {name: i for i, name in enumerate(header)}
+    id_i = next((idx[c] for c in id_cols if c in idx), None)
+    ra_i = next((idx[c] for c in ra_cols if c in idx), None)
+    dec_i = next((idx[c] for c in dec_cols if c in idx), None)
+    z_i = next((idx[c] for c in z_cols if c in idx), None)
+    mag_i = next((idx[c] for c in mag_cols if c in idx), None)
+    q_i = idx.get(min_q[0]) if min_q else None
+    if ra_i is None or dec_i is None or z_i is None:
+        raise RuntimeError(f"Missing required extragalactic columns in {header}")
+    out: list[bytes] = []
+    for cols in rows:
+        if len(cols) <= max(ra_i, dec_i, z_i):
+            continue
+        if q_i is not None and min_q is not None:
+            if q_i >= len(cols) or not cols[q_i].strip():
+                continue
+            try:
+                if int(float(cols[q_i])) < min_q[1]:
+                    continue
+            except ValueError:
+                continue
+        try:
+            ra = float(cols[ra_i])
+            dec = float(cols[dec_i])
+            z_raw = float(cols[z_i])
+        except ValueError:
+            continue
+        if not (0.0 <= ra <= 360.0 and -90.0 <= dec <= 90.0):
+            continue
+        ra_norm = ra % 360.0
+        if ra_bounds is not None and not (ra_bounds[0] <= ra_norm < ra_bounds[1]):
+            continue
+        z_val = (z_raw / SPEED_OF_LIGHT_KM_S) if cz_to_z else z_raw
+        if not (-0.01 <= z_val <= 20.0):
+            continue
+        mag_s = cols[mag_i].strip() if mag_i is not None and mag_i < len(cols) else ""
+        if mag_s in ("null", "NaN", "nan"):
+            mag_s = ""
+        id_s = _csv_escape(cols[id_i]) if id_i is not None and id_i < len(cols) else ""
+        out.append(f"{id_s},{ra_norm:.6f},{dec:.6f},{z_val:.6f},{mag_s}\n".encode("utf-8"))
+    return out
+
+
+def _write_single_csv_gz(target: pathlib.Path, header_line: bytes, lines: list[bytes]) -> int:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".gz.tmp")
+    with gzip.open(tmp, "wb", compresslevel=9) as gz:
+        gz.write(header_line)
+        gz.writelines(lines)
+    os.replace(tmp, target)
+    return target.stat().st_size
+
+
+def _load_extra_state(out_dir: pathlib.Path) -> dict[str, Any]:
+    path = out_dir / EXTRA_STATE_FILE
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def _save_extra_state(out_dir: pathlib.Path, state: dict[str, Any]) -> None:
+    _atomic_write_text(out_dir / EXTRA_STATE_FILE, json.dumps(state, indent=2) + "\n")
+
+
+def _build_single_vizier_extragal(
+    out_dir: pathlib.Path,
+    label: str,
+    rel_path: str,
+    query: str,
+    id_cols: tuple[str, ...],
+    ra_cols: tuple[str, ...],
+    dec_cols: tuple[str, ...],
+    z_cols: tuple[str, ...],
+    mag_cols: tuple[str, ...] = (),
+    cz_to_z: bool = False,
+    min_q: tuple[str, int] | None = None,
+    timeout: int = 90,
+) -> dict[str, Any]:
+    print(f"[{label}] Downloading full catalog via VizieR asu-tsv ...")
+    header, rows, source = _fetch_vizier_asu_table(query, max(timeout, 90), label)
+    lines = _extract_extragal_csv_lines(
+        header,
+        rows,
+        id_cols=id_cols,
+        ra_cols=ra_cols,
+        dec_cols=dec_cols,
+        z_cols=z_cols,
+        mag_cols=mag_cols,
+        cz_to_z=cz_to_z,
+        min_q=min_q,
+    )
+    target = out_dir / rel_path
+    size = _write_single_csv_gz(target, b"id,ra,dec,z,mag\n", lines)
+    print(f"[{label}] OK: {len(lines):,} objects from {source} ({size / 1_048_576:.2f} MB)")
+    return {
+        "path": rel_path,
+        "source": source,
+        "rows": len(lines),
+        "bytes": size,
+        "format": "csv.gz",
+        "columns": ["id", "ra", "dec", "z", "mag"],
+        "complete": True,
+    }
+
+
+def _build_ra_sharded_extragal(
+    out_dir: pathlib.Path,
+    dataset_key: str,
+    subdir: str,
+    prefix: str,
+    buckets: int,
+    coarse_step_deg: float,
+    min_width_deg: float,
+    fetch_slice,
+    timeout: int,
+    delay_ms: int,
+    max_slices: int | None,
+) -> dict[str, Any]:
+    shard_dir = out_dir / subdir
+    shard_dir.mkdir(parents=True, exist_ok=True)
+    extra_state = _load_extra_state(out_dir)
+    ds_state = extra_state.setdefault(
+        dataset_key,
+        {"buckets": buckets, "done_ranges": [], "rows": 0, "source": ""},
+    )
+    if int(ds_state.get("buckets", buckets)) != buckets:
+        raise RuntimeError(
+            f"Existing {dataset_key} state uses buckets={ds_state['buckets']}; "
+            f"delete {subdir}/ and remove {dataset_key} from {EXTRA_STATE_FILE} to change."
+        )
+    done_set = {tuple(r) for r in ds_state.get("done_ranges", [])}
+    total_rows = int(ds_state.get("rows", 0))
+    used_source = str(ds_state.get("source", ""))
+
+    coarse_ranges: list[tuple[float, float]] = []
+    cur = 0.0
+    while cur < 360.0 - 1e-9:
+        nxt = min(360.0, cur + coarse_step_deg)
+        coarse_ranges.append((round(cur, 4), round(nxt, 4)))
+        cur = nxt
+
+    pending = [r for r in coarse_ranges if r not in done_set]
+    if max_slices is not None:
+        pending = pending[: max(0, max_slices)]
+    print(
+        f"[{dataset_key}] {len(done_set)}/{len(coarse_ranges)} coarse RA strips done, "
+        f"processing {len(pending)} ({buckets} buckets, step={coarse_step_deg}°)"
+    )
+
+    processed = 0
+    for ra_lo, ra_hi in pending:
+        stack: list[tuple[float, float]] = [(ra_lo, ra_hi)]
+        strip_kept = 0
+        while stack:
+            lo, hi = stack.pop()
+            for attempt in range(1, 4):
+                try:
+                    raw_rows_count, lines, src = fetch_slice(lo, hi, timeout)
+                    used_source = src
+                    break
+                except Exception as exc:
+                    if attempt >= 3:
+                        raise RuntimeError(f"[{dataset_key}] Failed RA [{lo}, {hi}) after 3 attempts: {exc}") from exc
+                    wait = attempt * 4
+                    print(f"[{dataset_key}] Retry {attempt}/3 RA [{lo},{hi}) in {wait}s ({exc})")
+                    time.sleep(wait)
+
+            if raw_rows_count >= DEFAULT_SLICE_LIMIT and (hi - lo) > min_width_deg:
+                mid = round(0.5 * (lo + hi), 5)
+                if lo < mid < hi:
+                    stack.append((mid, hi))
+                    stack.append((lo, mid))
+                    if delay_ms > 0:
+                        time.sleep(delay_ms / 1000.0)
+                    continue
+
+            by_bucket: dict[int, list[bytes]] = {}
+            for line in lines:
+                ra_tok = line.rsplit(b",", 4)[1]
+                try:
+                    ra_val = float(ra_tok)
+                except ValueError:
+                    continue
+                b_idx = min(buckets - 1, max(0, int(((ra_val % 360.0) / 360.0) * buckets)))
+                by_bucket.setdefault(b_idx, []).append(line)
+
+            for b_idx, b_lines in by_bucket.items():
+                shard = shard_dir / f"{prefix}{b_idx:03d}.csv.gz"
+                need_hdr = not shard.exists()
+                with gzip.open(shard, "ab", compresslevel=6) as gz:
+                    if need_hdr:
+                        gz.write(b"id,ra,dec,z,mag\n")
+                    gz.writelines(b_lines)
+            strip_kept += len(lines)
+            if delay_ms > 0:
+                time.sleep(delay_ms / 1000.0)
+
+        done_set.add((ra_lo, ra_hi))
+        total_rows += strip_kept
+        processed += 1
+        ds_state["done_ranges"] = [list(r) for r in sorted(done_set)]
+        ds_state["rows"] = total_rows
+        ds_state["source"] = used_source
+        _save_extra_state(out_dir, extra_state)
+        print(
+            f"[{dataset_key}] ({processed}/{len(pending)}) RA [{ra_lo:g},{ra_hi:g}): "
+            f"+{strip_kept:,} · total={total_rows:,}"
+        )
+
+    complete = len(done_set) >= len(coarse_ranges)
+    if complete:
+        repack_gzip_shards(shard_dir, f"{prefix}*.csv.gz", dataset_key)
+
+    total_bytes = sum(p.stat().st_size for p in shard_dir.glob(f"{prefix}*.csv.gz"))
+    shard_count = len(list(shard_dir.glob(f"{prefix}*.csv.gz")))
+    return {
+        "path": f"{subdir}/",
+        "prefix": prefix,
+        "source": used_source,
+        "buckets": buckets,
+        "shards": shard_count,
+        "stripsDone": len(done_set),
+        "stripsTotal": len(coarse_ranges),
+        "complete": complete,
+        "rows": total_rows,
+        "bytes": total_bytes,
+        "format": "csv.gz",
+        "columns": ["id", "ra", "dec", "z", "mag"],
+    }
+
+
+def build_twomrs(out_dir: pathlib.Path, timeout: int) -> dict[str, Any]:
+    return _build_single_vizier_extragal(
+        out_dir=out_dir,
+        label="2mrs",
+        rel_path="twomrs/twomrs_full.csv.gz",
+            query="?-source=J/ApJS/199/26/table3&-oc.form=dec&-out=ID&-out=RAJ2000&-out=DEJ2000&-out=cz&-out=Ktmag&-out.max=unlimited",
+        id_cols=("id",),
+        ra_cols=("raj2000", "ra"),
+        dec_cols=("dej2000", "dec"),
+        z_cols=("cz",),
+        mag_cols=("ktmag", "mag"),
+        cz_to_z=True,
+        timeout=timeout,
+    )
+
+
+def build_sixdfgs(out_dir: pathlib.Path, timeout: int) -> dict[str, Any]:
+    return _build_single_vizier_extragal(
+        out_dir=out_dir,
+        label="6dfgs",
+        rel_path="sixdfgs/sixdfgs_full.csv.gz",
+        query="?-source=VII/259/spectra&-oc.form=dec&-out=targetname&-out=RAJ2000&-out=DEJ2000&-out=cz&-out=q_cz&-out.max=unlimited&q_cz=>=3",
+        id_cols=("targetname", "id"),
+        ra_cols=("raj2000", "ra"),
+        dec_cols=("dej2000", "dec"),
+        z_cols=("cz",),
+        cz_to_z=True,
+        min_q=("q_cz", 3),
+        timeout=timeout,
+    )
+
+
+def build_twodfgrs(out_dir: pathlib.Path, timeout: int) -> dict[str, Any]:
+    return _build_single_vizier_extragal(
+        out_dir=out_dir,
+        label="2dfgrs",
+        rel_path="twodfgrs/twodfgrs_full.csv.gz",
+        query="?-source=VII/250/2dfgrs&-oc.form=dec&-out=seqnum&-out=RAJ2000&-out=DEJ2000&-out=z&-out=q_z&-out=bjmag&-out.max=unlimited&q_z=>=3",
+        id_cols=("seqnum", "id"),
+        ra_cols=("raj2000", "ra"),
+        dec_cols=("dej2000", "dec"),
+        z_cols=("z",),
+        mag_cols=("bjmag", "mag"),
+        min_q=("q_z", 3),
+        timeout=timeout,
+    )
+
+
+def build_milliquas(out_dir: pathlib.Path, timeout: int, delay_ms: int, max_slices: int | None) -> dict[str, Any]:
+    def fetch_slice(lo: float, hi: float, req_timeout: int):
+        query = (
+            "?-source=VII/294/catalog&-oc.form=dec&-out=Name&-out=RAJ2000&-out=DEJ2000&-out=z&-out=Rmag"
+            f"&-out.max={DEFAULT_SLICE_LIMIT}&RAJ2000={lo:.5f}..{hi:.5f}"
+        )
+        hdr, rows, src = _fetch_vizier_asu_table(query, req_timeout, "milliquas")
+        lines = _extract_extragal_csv_lines(
+            hdr,
+            rows,
+            id_cols=("name", "id"),
+            ra_cols=("raj2000", "ra"),
+            dec_cols=("dej2000", "dec"),
+            z_cols=("z",),
+            mag_cols=("rmag", "mag"),
+            ra_bounds=(lo, hi),
+        )
+        return len(rows), lines, src
+
+    return _build_ra_sharded_extragal(
+        out_dir, "milliquas", "milliquas", "milliquas_ra_", 16, 15.0, 0.05, fetch_slice, timeout, delay_ms, max_slices
+    )
+
+
+def build_glade_plus(out_dir: pathlib.Path, timeout: int, delay_ms: int, max_slices: int | None) -> dict[str, Any]:
+    def fetch_slice(lo: float, hi: float, req_timeout: int):
+        query = (
+            "?-source=VII/291/gladep&-oc.form=dec&-out=recno&-out=RAJ2000&-out=DEJ2000&-out=zcmb&-out=Bmag"
+            f"&-out.max={DEFAULT_SLICE_LIMIT}&RAJ2000={lo:.5f}..{hi:.5f}"
+        )
+        hdr, rows, src = _fetch_vizier_asu_table(query, req_timeout, "glade_plus")
+        lines = _extract_extragal_csv_lines(
+            hdr,
+            rows,
+            id_cols=("recno", "id"),
+            ra_cols=("raj2000", "ra"),
+            dec_cols=("dej2000", "dec"),
+            z_cols=("zcmb", "z"),
+            mag_cols=("bmag", "mag"),
+            ra_bounds=(lo, hi),
+        )
+        return len(rows), lines, src
+
+    return _build_ra_sharded_extragal(
+        out_dir, "glade_plus", "glade_plus", "glade_ra_", 64, 5.0, 0.05, fetch_slice, timeout, delay_ms, max_slices
+    )
+
+
+def build_sdss_specobj(
+    out_dir: pathlib.Path,
+    dataset_key: str,
+    subdir: str,
+    prefix: str,
+    sdss_class: str,
+    buckets: int,
+    coarse_step_deg: float,
+    timeout: int,
+    delay_ms: int,
+    max_slices: int | None,
+) -> dict[str, Any]:
+    def fetch_slice(lo: float, hi: float, req_timeout: int):
+        sql_photo = (
+            f"SELECT TOP {DEFAULT_SLICE_LIMIT} specObjID AS id, ra, dec, z, modelMag_r AS mag "
+            f"FROM SpecPhoto WHERE class = '{sdss_class}' AND zWarning = 0 "
+            f"AND ra >= {lo:.5f} AND ra < {hi:.5f}"
+        )
+        sql_fallback = (
+            f"SELECT TOP {DEFAULT_SLICE_LIMIT} specObjID AS id, ra, dec, z "
+            f"FROM SpecObj WHERE class = '{sdss_class}' AND zWarning = 0 "
+            f"AND ra >= {lo:.5f} AND ra < {hi:.5f}"
+        )
+        try:
+            hdr, rows, src = _fetch_tap_csv_table(
+                (SDSS_SQL_URL,),
+                lambda b: f"{b}?format=csv&cmd={urllib.parse.quote(sql_photo, safe='')}",
+                req_timeout,
+                dataset_key,
+            )
+        except Exception:
+            hdr, rows, src = _fetch_tap_csv_table(
+                (SDSS_SQL_URL,),
+                lambda b: f"{b}?format=csv&cmd={urllib.parse.quote(sql_fallback, safe='')}",
+                req_timeout,
+                dataset_key,
+            )
+        lines = _extract_extragal_csv_lines(
+            hdr, rows, id_cols=("id",), ra_cols=("ra",), dec_cols=("dec",), z_cols=("z",), mag_cols=("mag",), ra_bounds=(lo, hi)
+        )
+        return len(rows), lines, src
+
+    return _build_ra_sharded_extragal(
+        out_dir, dataset_key, subdir, prefix, buckets, coarse_step_deg, 0.02, fetch_slice, timeout, delay_ms, max_slices
+    )
+
+
+def build_gaia_qso(out_dir: pathlib.Path, timeout: int, delay_ms: int, max_slices: int | None) -> dict[str, Any]:
+    def fetch_slice(lo: float, hi: float, req_timeout: int):
+        sql = (
+            f"SELECT TOP {DEFAULT_SLICE_LIMIT} q.source_id AS id, g.ra, g.dec, "
+            "q.redshift_qsoc AS z, g.phot_g_mean_mag AS mag "
+            "FROM gaiadr3.qso_candidates AS q JOIN gaiadr3.gaia_source AS g ON q.source_id = g.source_id "
+            f"WHERE q.redshift_qsoc IS NOT NULL AND g.ra >= {lo:.5f} AND g.ra < {hi:.5f}"
+        )
+        hdr, rows, src = _fetch_tap_csv_table(
+            GAIA_TAP_MIRRORS,
+            lambda b: f"{b}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY={urllib.parse.quote(sql, safe='')}",
+            req_timeout,
+            "gaia_qso",
+        )
+        lines = _extract_extragal_csv_lines(
+            hdr, rows, id_cols=("id",), ra_cols=("ra",), dec_cols=("dec",), z_cols=("z",), mag_cols=("mag",), ra_bounds=(lo, hi)
+        )
+        return len(rows), lines, src
+
+    return _build_ra_sharded_extragal(
+        out_dir, "gaia_qso", "gaia_qso", "gaia_qso_ra_", 32, 10.0, 0.05, fetch_slice, timeout, delay_ms, max_slices
+    )
+
+
+def build_desi_dr1_subset(
+    out_dir: pathlib.Path,
+    dataset_key: str,
+    subdir: str,
+    prefix: str,
+    spectype: str,
+    buckets: int,
+    coarse_step_deg: float,
+    timeout: int,
+    delay_ms: int,
+    max_slices: int | None,
+) -> dict[str, Any]:
+    def fetch_slice(lo: float, hi: float, req_timeout: int):
+        sql = (
+            f"SELECT TOP {DEFAULT_SLICE_LIMIT} targetid AS id, mean_fiber_ra AS ra, "
+            f"mean_fiber_dec AS dec, z FROM desi_dr1.zpix "
+            f"WHERE survey = 'main' AND main_primary = TRUE AND zwarn = 0 "
+            f"AND spectype = '{spectype}' AND mean_fiber_ra >= {lo:.5f} AND mean_fiber_ra < {hi:.5f}"
+        )
+        hdr, rows, src = _fetch_tap_csv_table(
+            (DATALAB_TAP_URL,),
+            lambda b: f"{b}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY={urllib.parse.quote(sql, safe='')}",
+            req_timeout,
+            dataset_key,
+        )
+        lines = _extract_extragal_csv_lines(
+            hdr, rows, id_cols=("id",), ra_cols=("ra",), dec_cols=("dec",), z_cols=("z",), ra_bounds=(lo, hi)
+        )
+        return len(rows), lines, src
+
+    return _build_ra_sharded_extragal(
+        out_dir, dataset_key, subdir, prefix, buckets, coarse_step_deg, 0.02, fetch_slice, timeout, delay_ms, max_slices
+    )
+
+
+def build_openngc(out_dir: pathlib.Path, timeout: int) -> dict[str, Any]:
+    ref_dir = out_dir / "reference"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    objects: list[dict[str, Any]] = []
+    messier: dict[str, str] = {}
+    used_sources: list[str] = []
+    for url in OPENNGC_URLS:
+        try:
+            print(f"[openngc] Downloading {url} ...")
+            with _http_open(url, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+            reader = csv.DictReader(io.StringIO(raw), delimiter=";")
+            for row in reader:
+                name = (row.get("Name") or "").strip()
+                if not name:
+                    continue
+                ra = _parse_sexagesimal_deg(row.get("RA") or "", is_ra=True)
+                dec = _parse_sexagesimal_deg(row.get("Dec") or "", is_ra=False)
+                if ra is None or dec is None:
+                    continue
+                common = (row.get("Common names") or "").strip()
+                m_num = (row.get("M") or "").strip()
+                otype = (row.get("Type") or "").strip()
+                mag_s = (row.get("V-Mag") or row.get("B-Mag") or "").strip()
+                mag_val: float | None = None
+                if mag_s:
+                    try:
+                        mag_val = float(mag_s)
+                    except ValueError:
+                        mag_val = None
+                if m_num.isdigit():
+                    m_key = f"M{int(m_num)}"
+                    messier[m_key] = common.split(",")[0].strip() if common else name
+                objects.append(
+                    {
+                        "id": name,
+                        "type": otype,
+                        "ra": round(ra, 5),
+                        "dec": round(dec, 5),
+                        **({"mag": round(mag_val, 2)} if mag_val is not None else {}),
+                        **({"m": f"M{int(m_num)}"} if m_num.isdigit() else {}),
+                        **({"name": common} if common else {}),
+                    }
+                )
+            used_sources.append(url)
+        except Exception as exc:
+            print(f"[openngc] Failed {url} ({exc})")
+    if not objects:
+        raise RuntimeError("[openngc] Failed to download OpenNGC tables")
+    target = ref_dir / "openngc.json"
+    payload = {
+        "version": 1,
+        "sources": used_sources,
+        "updatedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "messier": dict(sorted(messier.items(), key=lambda kv: int(kv[0][1:]))),
+        "objects": objects,
+    }
+    _atomic_write_text(target, json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+    size = target.stat().st_size
+    print(f"[openngc] OK: {len(objects):,} objects, {len(messier)} Messier ({size / 1_048_576:.2f} MB)")
+    return {"path": "reference/openngc.json", "source": ", ".join(used_sources), "rows": len(objects), "bytes": size, "format": "json"}
+
+
+def build_constellations(out_dir: pathlib.Path, timeout: int) -> dict[str, Any]:
+    ref_dir = out_dir / "reference"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    print(f"[constellations] Downloading {CONSTELLATION_LINES_URL} ...")
+    with _http_open(CONSTELLATION_LINES_URL, timeout=timeout) as resp:
+        lines_json = json.loads(resp.read().decode("utf-8", errors="replace"))
+    meta_json = None
+    try:
+        print(f"[constellations] Downloading {CONSTELLATION_META_URL} ...")
+        with _http_open(CONSTELLATION_META_URL, timeout=timeout) as resp:
+            meta_json = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception as exc:
+        print(f"[constellations] Metadata skipped ({exc})")
+    target = ref_dir / "constellations.json"
+    payload = {
+        "version": 1,
+        "source": CONSTELLATION_LINES_URL,
+        "lines": lines_json,
+        "meta": meta_json,
+    }
+    _atomic_write_text(target, json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+    size = target.stat().st_size
+    count = len(lines_json.get("features", [])) if isinstance(lines_json, dict) else 0
+    print(f"[constellations] OK: {count} constellations ({size / 1024:.1f} KB)")
+    return {"path": "reference/constellations.json", "source": CONSTELLATION_LINES_URL, "rows": count, "bytes": size, "format": "json"}
+
+
+def build_globular_clusters(out_dir: pathlib.Path, timeout: int) -> dict[str, Any]:
+    ref_dir = out_dir / "reference"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    query = (
+        "?-source=VII/202/catalog&-oc.form=dec&-out=ID&-out=Name&-out=RAJ2000&-out=DEJ2000"
+        "&-out=Rsun&-out=Vt&-out=B-V&-out.max=unlimited"
+    )
+    print("[globulars] Downloading Harris globular cluster catalog (VII/202/catalog) ...")
+    header, rows, source = _fetch_vizier_asu_table(query, max(timeout, 60), "globulars")
+    idx = {name: i for i, name in enumerate(header)}
+    id_i = idx.get("id", 0)
+    ra_i = idx.get("raj2000", idx.get("ra"))
+    dec_i = idx.get("dej2000", idx.get("dec"))
+    rsun_i = idx.get("rsun")
+    mag_i = idx.get("vt", idx.get("vmag"))
+    ci_i = idx.get("b-v")
+    if ra_i is None or dec_i is None or rsun_i is None:
+        raise RuntimeError(f"[globulars] Missing required columns in {header}")
+    out_lines: list[bytes] = []
+    for cols in rows:
+        if len(cols) <= max(ra_i, dec_i, rsun_i):
+            continue
+        ra = _parse_sexagesimal_deg(cols[ra_i], is_ra=True)
+        dec = _parse_sexagesimal_deg(cols[dec_i], is_ra=False)
+        try:
+            rsun_kpc = float(cols[rsun_i])
+        except ValueError:
+            continue
+        if ra is None or dec is None or rsun_kpc <= 0.0:
+            continue
+        plx_mas = 1.0 / rsun_kpc
+        mag_s = cols[mag_i] if mag_i is not None and mag_i < len(cols) else ""
+        ci_s = cols[ci_i] if ci_i is not None and ci_i < len(cols) else ""
+        id_s = _csv_escape(cols[id_i]) if id_i < len(cols) else ""
+        out_lines.append(f"{id_s},{ra:.6f},{dec:.6f},{plx_mas:.6f},{mag_s},{ci_s}\n".encode("utf-8"))
+    target = ref_dir / "globular_clusters.csv.gz"
+    size = _write_single_csv_gz(target, b"id,ra,dec,plx,mag,color_index\n", out_lines)
+    print(f"[globulars] OK: {len(out_lines)} clusters from {source} ({size / 1024:.1f} KB)")
+    return {
+        "path": "reference/globular_clusters.csv.gz",
+        "source": source,
+        "rows": len(out_lines),
+        "bytes": size,
+        "format": "csv.gz",
+        "columns": ["id", "ra", "dec", "plx", "mag", "color_index"],
+        "complete": True,
+    }
 
 
 def write_index_html(out_dir: pathlib.Path, manifest: dict[str, Any]) -> None:
@@ -612,10 +1323,13 @@ def write_index_html(out_dir: pathlib.Path, manifest: dict[str, Any]) -> None:
   </table>
   <h2>Crédits scientifiques</h2>
   <ul class="meta">
-    <li><strong>ESA / Gaia / DPAC</strong> : Gaia Data Release 3 (<em>A&amp;A</em> 674, A1).</li>
+    <li><strong>ESA / Gaia / DPAC</strong> : Gaia Data Release 3 (<em>A&amp;A</em> 674, A1) &amp; QSO candidates.</li>
     <li><strong>ESA Hipparcos</strong> : The Hipparcos and Tycho Catalogues (I/239, ESA SP-1200).</li>
+    <li><strong>SDSS DR17</strong> : Sloan Digital Sky Survey SkyServer (SpecPhoto / SpecObj).</li>
+    <li><strong>DESI DR1</strong> : Dark Energy Spectroscopic Instrument via NOIRLab Astro Data Lab.</li>
+    <li><strong>GLADE+ / Milliquas / 2MRS / 6dFGS / 2dFGRS</strong> : VizieR (CDS Strasbourg) &amp; mirrors.</li>
+    <li><strong>OpenNGC / d3-celestial / Harris VII/202</strong> : deep-sky names, 88 IAU constellations, globular clusters.</li>
     <li><strong>IAU WGSN</strong> : IAU Catalog of Star Names.</li>
-    <li><strong>CDS Strasbourg</strong> : VizieR catalogue service.</li>
   </ul>
 </body>
 </html>
@@ -623,17 +1337,82 @@ def write_index_html(out_dir: pathlib.Path, manifest: dict[str, Any]) -> None:
     _atomic_write_text(out_dir / "index.html", doc)
 
 
+ONLY_CHOICES = (
+    "names",
+    "hipparcos",
+    "gaia",
+    "2mrs",
+    "6dfgs",
+    "2dfgrs",
+    "milliquas",
+    "sdss-qso",
+    "sdss-galaxy",
+    "gaia-qso",
+    "glade",
+    "desi",
+    "openngc",
+    "constellations",
+    "globulars",
+)
+
+ONLY_GROUPS: dict[str, tuple[str, ...]] = {
+    "reference": ("names", "openngc", "constellations", "globulars"),
+    "extragal": (
+        "2mrs",
+        "6dfgs",
+        "2dfgrs",
+        "milliquas",
+        "sdss-qso",
+        "sdss-galaxy",
+        "gaia-qso",
+        "glade",
+        "desi",
+    ),
+}
+ONLY_GROUPS["everything-no-gaia"] = ONLY_GROUPS["reference"] + ("hipparcos",) + ONLY_GROUPS["extragal"]
+ONLY_GROUPS["everything"] = ONLY_GROUPS["everything-no-gaia"] + ("gaia",)
+
+
+def resolve_selected_tasks(only_arg: str, with_gaia: bool) -> list[str]:
+    tokens = [tok.strip().lower() for tok in only_arg.split(",") if tok.strip()]
+    if not tokens:
+        tokens = ["all"]
+    tasks: list[str] = []
+    for tok in tokens:
+        if tok == "all":
+            expanded = ["names", "hipparcos"] + (["gaia"] if with_gaia else [])
+        elif tok in ONLY_GROUPS:
+            expanded = list(ONLY_GROUPS[tok])
+        elif tok in ONLY_CHOICES:
+            expanded = [tok]
+        else:
+            valid = ", ".join(sorted(set(ONLY_CHOICES) | set(ONLY_GROUPS.keys()) | {"all"}))
+            raise ValueError(f"Unknown --only value '{tok}'. Valid values: {valid}")
+        for t in expanded:
+            if t not in tasks:
+                tasks.append(t)
+    return tasks
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build a static Universe Viewer V3 astronomical mirror.")
     parser.add_argument("--out", type=pathlib.Path, default=pathlib.Path("."), help="Target output directory (default: current directory)")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help=f"Public base URL (default: {DEFAULT_BASE_URL})")
     parser.add_argument("--profile", choices=sorted(PROFILES.keys()), default="light", help="Mirror profile (default: light)")
-    parser.add_argument("--only", choices=("all", "names", "hipparcos", "gaia"), default="all", help="Build only one dataset (default: all)")
+    parser.add_argument(
+        "--only",
+        default="all",
+        help="Comma-separated datasets or group (all, reference, extragal, everything-no-gaia, everything, or names,hipparcos,gaia,2mrs,6dfgs,2dfgrs,milliquas,sdss-qso,sdss-galaxy,gaia-qso,glade,desi,openngc,constellations,globulars)",
+    )
     parser.add_argument("--gaia-mag-max", type=float, default=None, help="Override Gaia DR3 max G magnitude")
     parser.add_argument("--gaia-plx-snr", type=float, default=None, help="Override Gaia DR3 min parallax_over_error")
     parser.add_argument("--gaia-buckets", type=int, default=None, help="Override number of RA gzipped shards (inode-friendly)")
     parser.add_argument("--gaia-max-partitions", type=int, default=None, help="Stop after N GaiaSource partitions (for testing)")
     parser.add_argument("--gaia-max-gb", type=float, default=120.0, help="Safety disk cap in GB (default: 120)")
+    parser.add_argument("--timeout", type=int, default=60, help="HTTP timeout per request in seconds (default: 60)")
+    parser.add_argument("--delay-ms", type=int, default=350, help="Delay between TAP/VizieR RA slices in ms (default: 350)")
+    parser.add_argument("--max-slices", type=int, default=None, help="Stop after N coarse RA strips per sharded dataset (for testing)")
+    parser.add_argument("--continue-on-error", action="store_true", help="Continue building remaining datasets if one remote source fails")
     parser.add_argument("--force-htaccess", action="store_true", help="Overwrite existing .htaccess")
     parser.add_argument("--no-htaccess", action="store_true", help="Do not write .htaccess")
     parser.add_argument("--dry-run", action="store_true", help="Print plan without downloading")
@@ -644,13 +1423,15 @@ def main() -> int:
     plx_snr = args.gaia_plx_snr if args.gaia_plx_snr is not None else prof["gaia_plx_snr"]
     buckets = max(1, min(1024, args.gaia_buckets if args.gaia_buckets is not None else prof["gaia_buckets"]))
     out_dir = args.out.resolve()
+    tasks = resolve_selected_tasks(args.only, bool(prof["with_gaia"]))
 
     if args.dry_run:
         print(f"Target dir : {out_dir}")
         print(f"Base URL   : {args.base_url.rstrip('/')}")
         print(f"Profile    : {args.profile}")
-        print(f"Steps      : htaccess={not args.no_htaccess}, iau_csn=True, hipparcos=True, gaia_dr3={prof['with_gaia']}")
-        if prof["with_gaia"]:
+        print(f"Tasks      : {', '.join(tasks)}")
+        print(f"Options    : htaccess={not args.no_htaccess}, timeout={args.timeout}s, delay={args.delay_ms}ms, max_slices={args.max_slices}")
+        if "gaia" in tasks:
             print(f"Gaia filter: G <= {mag_max}, parallax_over_error >= {plx_snr}, shards={buckets}, cap={args.gaia_max_gb} GB")
         return 0
 
@@ -678,31 +1459,83 @@ def main() -> int:
         except Exception:
             pass
 
-    if args.only in ("all", "names"):
-        manifest["datasets"]["object_names"] = build_object_names(out_dir)
-    if args.only in ("all", "hipparcos"):
-        manifest["datasets"]["hipparcos"] = build_hipparcos(out_dir)
+    def flush_manifest() -> None:
+        total_bytes, total_files = _dir_bytes_and_files(out_dir)
+        manifest["generatedAt"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        manifest["totals"] = {"bytes": total_bytes, "files": total_files}
+        _atomic_write_text(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+        write_index_html(out_dir, manifest)
 
-    if args.only == "gaia" or (args.only == "all" and prof["with_gaia"]):
-        manifest["datasets"]["gaia_dr3"] = build_gaia_dr3(
-            out_dir=out_dir,
-            profile_name=args.profile,
-            mag_max=mag_max,
-            plx_snr_min=plx_snr,
-            buckets=buckets,
-            max_partitions=args.gaia_max_partitions,
-            max_gb=args.gaia_max_gb,
-        )
+    failures: list[tuple[str, str]] = []
+    runners: dict[str, Any] = {
+        "names": lambda: [("object_names", build_object_names(out_dir))],
+        "openngc": lambda: [("openngc", build_openngc(out_dir, args.timeout))],
+        "constellations": lambda: [("constellations", build_constellations(out_dir, args.timeout))],
+        "globulars": lambda: [("globular_clusters", build_globular_clusters(out_dir, args.timeout))],
+        "hipparcos": lambda: [("hipparcos", build_hipparcos(out_dir, args.timeout))],
+        "2mrs": lambda: [("twomrs", build_twomrs(out_dir, args.timeout))],
+        "6dfgs": lambda: [("sixdfgs", build_sixdfgs(out_dir, args.timeout))],
+        "2dfgrs": lambda: [("twodfgrs", build_twodfgrs(out_dir, args.timeout))],
+        "milliquas": lambda: [("milliquas", build_milliquas(out_dir, args.timeout, args.delay_ms, args.max_slices))],
+        "sdss-qso": lambda: [
+            (
+                "sdss_qso",
+                build_sdss_specobj(out_dir, "sdss_qso", "sdss_qso", "sdss_qso_ra_", "QSO", 16, 15.0, args.timeout, args.delay_ms, args.max_slices),
+            )
+        ],
+        "sdss-galaxy": lambda: [
+            (
+                "sdss_galaxy",
+                build_sdss_specobj(out_dir, "sdss_galaxy", "sdss_galaxy", "sdss_galaxy_ra_", "GALAXY", 32, 5.0, args.timeout, args.delay_ms, args.max_slices),
+            )
+        ],
+        "gaia-qso": lambda: [("gaia_qso", build_gaia_qso(out_dir, args.timeout, args.delay_ms, args.max_slices))],
+        "glade": lambda: [("glade_plus", build_glade_plus(out_dir, args.timeout, args.delay_ms, args.max_slices))],
+        "desi": lambda: [
+            (
+                "desi_dr1_galaxy",
+                build_desi_dr1_subset(out_dir, "desi_dr1_galaxy", "desi_dr1", "desi_galaxy_ra_", "GALAXY", 64, 5.0, args.timeout, args.delay_ms, args.max_slices),
+            ),
+            (
+                "desi_dr1_qso",
+                build_desi_dr1_subset(out_dir, "desi_dr1_qso", "desi_dr1", "desi_qso_ra_", "QSO", 16, 15.0, args.timeout, args.delay_ms, args.max_slices),
+            ),
+        ],
+        "gaia": lambda: [
+            (
+                "gaia_dr3",
+                build_gaia_dr3(
+                    out_dir=out_dir,
+                    profile_name=args.profile,
+                    mag_max=mag_max,
+                    plx_snr_min=plx_snr,
+                    buckets=buckets,
+                    max_partitions=args.gaia_max_partitions,
+                    max_gb=args.gaia_max_gb,
+                ),
+            )
+        ],
+    }
 
+    for task in tasks:
+        try:
+            for key, info in runners[task]():
+                manifest["datasets"][key] = info
+                flush_manifest()
+        except Exception as exc:
+            msg = str(exc)
+            failures.append((task, msg))
+            print(f"[{task}] ERROR: {msg}", file=sys.stderr)
+            if not args.continue_on_error:
+                flush_manifest()
+                return 1
+
+    flush_manifest()
     total_bytes, total_files = _dir_bytes_and_files(out_dir)
-    manifest["generatedAt"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    manifest["totals"] = {"bytes": total_bytes, "files": total_files}
-    _atomic_write_text(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
-    write_index_html(out_dir, manifest)
-
     print(f"[done] {total_files} files, {total_bytes / 1_048_576:.2f} MB in {out_dir}")
-    if not prof["with_gaia"]:
-        print("Next step (optional): run `python3 build_astro_mirror.py --profile gaia-bright --gaia-max-partitions 5` to test Gaia DR3 streaming.")
+    if failures:
+        print(f"[warn] {len(failures)} task(s) failed: {', '.join(k for k, _ in failures)}", file=sys.stderr)
+        return 1
     return 0
 
 

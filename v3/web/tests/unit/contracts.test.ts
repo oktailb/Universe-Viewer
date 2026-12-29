@@ -1868,6 +1868,71 @@ describe("Frontend contracts", () => {
     }
   });
 
+  it("distributes full-sky quotas across RA buckets for 1024-shard Gaia archives", async () => {
+    const zlib = await import("node:zlib");
+    const origFetch = globalThis.fetch;
+    const requestedShards: number[] = [];
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith("/manifest.json")) {
+          return new Response(
+            JSON.stringify({
+              datasets: {
+                gaia_dr3: {
+                  path: "gaia_dr3/",
+                  profile: "gaia-all|mag<=99.0|snr>=0.0|buckets=1024",
+                  partitionsDone: 3386,
+                  partitionsTotal: 3386,
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        const m = u.match(/gaia_ra_(\d+)\.csv\.gz$/);
+        if (m) {
+          const bId = Number(m[1]);
+          requestedShards.push(bId);
+          const ra = ((bId + 0.5) / 1024) * 360;
+          const rows = ["id,ra,dec,plx,mag,color_index"];
+          for (let k = 0; k < 20; k += 1) {
+            rows.push(`${bId * 100 + k},${ra.toFixed(4)},${(-60 + k * 6).toFixed(2)},5.0,8.0,0.5`);
+          }
+          return new Response(zlib.gzipSync(Buffer.from(rows.join("\n"))), { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+
+      let loaded = 0;
+      const res = await fetchOnlineCatalogChunked(
+        {
+          ...DEFAULT_ONLINE_QUERY_PARAMS,
+          source: "gaia_dr3_stars",
+          mirror: "oktail-mirror",
+          raDeg: 180,
+          decDeg: 0,
+          radiusDeg: 180,
+          zMin: 0,
+          zMax: 10000,
+          limit: 64,
+        },
+        {
+          onSliceCsv: (csv) => {
+            loaded += csv.split("\n").length - 1;
+            return loaded;
+          },
+        },
+      );
+      expect(requestedShards.length).toBe(64);
+      expect(requestedShards[0]).toBe(0);
+      expect(requestedShards[requestedShards.length - 1]).toBeGreaterThan(900);
+      expect(res.loadedObjects).toBe(64);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {
     const sel = new Uint8Array([1, 1, 0, 1]);
     const epoch = new Uint8Array([1, 0, 1, 1]);

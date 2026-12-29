@@ -1621,9 +1621,54 @@ function computeOverlappingRaBuckets(
   return Array.from(out).sort((a, b) => a - b);
 }
 
+function selectDistributedBuckets(bucketIds: number[], radiusDeg: number, targetCap: number): number[] {
+  if (radiusDeg < FULL_SKY_RADIUS_DEG || bucketIds.length <= 64) {
+    return bucketIds;
+  }
+  const desired = Math.min(bucketIds.length, Math.max(64, Math.ceil(targetCap / 20_000)));
+  if (desired >= bucketIds.length) {
+    return bucketIds;
+  }
+  const out: number[] = [];
+  for (let i = 0; i < desired; i += 1) {
+    out.push(bucketIds[Math.floor((i * bucketIds.length) / desired)]);
+  }
+  return out;
+}
+
+/** Deterministic O(N) reservoir collector keeping up to `maxKeep` uniformly distributed rows. */
+function makeDeterministicReservoir(maxKeep: number): {
+  push: (row: string) => void;
+  items: () => string[];
+} {
+  const buf: string[] = [];
+  let seen = 0;
+  let state = 0x9e3779b9;
+  const nextRand = (bound: number): number => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state % bound;
+  };
+  return {
+    push: (row: string) => {
+      seen += 1;
+      if (buf.length < maxKeep) {
+        buf.push(row);
+      } else {
+        const j = nextRand(seen);
+        if (j < maxKeep) {
+          buf[j] = row;
+        }
+      }
+    },
+    items: () => buf,
+  };
+}
+
 /**
  * Filters a compact 6-column stellar CSV (`id,ra,dec,plx,mag,color_index`) client-side against
  * cone geometry, heliocentric parallax distance bounds (`zMin..zMax` in pc), and `magMax`.
+ * Uses deterministic reservoir sampling when more than `maxKeep` rows match so large shards
+ * stay uniformly represented across all declinations.
  */
 export function filterStellarCsv(
   csv: string,
@@ -1652,8 +1697,8 @@ export function filterStellarCsv(
   const cosDec0 = Math.cos(dec0);
   const useMagMax = params.magMax < 30 && magIdx >= 0;
 
-  const kept: string[] = [header];
-  for (let i = 1; i < lines.length && kept.length - 1 < maxKeep; i += 1) {
+  const reservoir = makeDeterministicReservoir(maxKeep);
+  for (let i = 1; i < lines.length; i += 1) {
     const raw = lines[i].trim();
     if (!raw) continue;
     const parts = raw.split(",");
@@ -1673,15 +1718,15 @@ export function filterStellarCsv(
         sinDec0 * Math.sin(dec) + cosDec0 * Math.cos(dec) * Math.cos(ra - ra0);
       if (cosAng < cosMaxAngle) continue;
     }
-    kept.push(raw);
+    reservoir.push(raw);
   }
-  const count = kept.length - 1;
-  return { csv: count > 0 ? kept.join("\n") : "", count };
+  const rows = reservoir.items();
+  return { csv: rows.length > 0 ? [header, ...rows].join("\n") : "", count: rows.length };
 }
 
 /**
  * Filters a compact extragalactic CSV (`id,ra,dec,z,mag`) client-side against cone geometry,
- * redshift bounds (`zMin..zMax`), optional `magMax`, and `maxKeep`.
+ * redshift bounds (`zMin..zMax`), optional `magMax`, and deterministic reservoir cap `maxKeep`.
  */
 export function filterExtragalacticCsv(
   csv: string,
@@ -1710,8 +1755,8 @@ export function filterExtragalacticCsv(
   const cosDec0 = Math.cos(dec0);
   const useMagMax = params.magMax < 30 && magIdx >= 0;
 
-  const kept: string[] = [header];
-  for (let i = 1; i < lines.length && kept.length - 1 < maxKeep; i += 1) {
+  const reservoir = makeDeterministicReservoir(maxKeep);
+  for (let i = 1; i < lines.length; i += 1) {
     const raw = lines[i].trim();
     if (!raw) continue;
     const parts = raw.split(",");
@@ -1732,10 +1777,10 @@ export function filterExtragalacticCsv(
         sinDec0 * Math.sin(dec) + cosDec0 * Math.cos(dec) * Math.cos(ra - ra0);
       if (cosAng < cosMaxAngle) continue;
     }
-    kept.push(raw);
+    reservoir.push(raw);
   }
-  const count = kept.length - 1;
-  return { csv: count > 0 ? kept.join("\n") : "", count };
+  const rows = reservoir.items();
+  return { csv: rows.length > 0 ? [header, ...rows].join("\n") : "", count: rows.length };
 }
 
 async function tryFetchOktailStaticMirror(
@@ -1871,15 +1916,20 @@ async function tryFetchOktailStaticMirror(
     const bucketCount = Math.max(1, Number(meta.buckets ?? meta.shards ?? 16));
     const prefix = meta.prefix ?? `${extragalKey}_ra_`;
     const dirPath = meta.path.replace(/^\/+|\/+$/g, "");
-    const bucketIds = computeOverlappingRaBuckets(
-      params.raDeg,
-      params.decDeg,
+    const bucketIds = selectDistributedBuckets(
+      computeOverlappingRaBuckets(
+        params.raDeg,
+        params.decDeg,
+        params.radiusDeg,
+        bucketCount,
+      ),
       params.radiusDeg,
-      bucketCount,
+      targetCap,
     );
     const totalSlices = Math.max(1, bucketIds.length);
     let slicesCompleted = 0;
     const isComplete = Boolean(meta.complete);
+    const shardTimeoutMs = Math.min(Math.max(timeoutMs, 45_000), 120_000);
     const tag =
       typeof meta.stripsDone === "number" && typeof meta.stripsTotal === "number"
         ? `oktail-mirror (${meta.stripsDone}/${meta.stripsTotal})`
@@ -1894,6 +1944,8 @@ async function tryFetchOktailStaticMirror(
         slicesCompleted = totalSlices;
         break;
       }
+      const remainingShards = Math.max(1, bucketIds.length - i);
+      const perShardCap = Math.max(1, Math.ceil(remaining / remainingShards));
       const shardName = `${prefix}${String(bucketIds[i]).padStart(3, "0")}.csv.gz`;
       handlers.onProgress?.({
         sliceIndex: i + 1,
@@ -1905,14 +1957,14 @@ async function tryFetchOktailStaticMirror(
       });
       const shardRes = await fetchBytes(
         `${base}/${dirPath}/${shardName}`,
-        Math.min(timeoutMs, 30_000),
+        shardTimeoutMs,
         true,
         !isComplete,
       );
       if (shardRes && shardRes.ok) {
         try {
           const text = await decodeMaybeGzipBytes(new Uint8Array(await shardRes.arrayBuffer()));
-          const filtered = filterExtragalacticCsv(text, params, remaining);
+          const filtered = filterExtragalacticCsv(text, params, perShardCap);
           if (filtered.count > 0) {
             loadedObjects = await handlers.onSliceCsv(filtered.csv, isFirstLoaded, mergeMode);
             isFirstLoaded = false;
@@ -1958,27 +2010,34 @@ async function tryFetchOktailStaticMirror(
     return null;
   }
 
+  const targetCap = mergeMode ? initialLoaded + params.limit : params.limit;
   const bucketMatch = gaiaMeta.profile?.match(/buckets=(\d+)/);
   const bucketCount = bucketMatch ? Math.max(1, Number(bucketMatch[1])) : 64;
-  const bucketIds = computeOverlappingRaBuckets(
-    params.raDeg,
-    params.decDeg,
+  const bucketIds = selectDistributedBuckets(
+    computeOverlappingRaBuckets(
+      params.raDeg,
+      params.decDeg,
+      params.radiusDeg,
+      bucketCount,
+    ),
     params.radiusDeg,
-    bucketCount,
+    targetCap,
   );
   const totalSlices = Math.max(1, bucketIds.length);
+  const shardTimeoutMs = Math.min(Math.max(timeoutMs, 45_000), 120_000);
   let slicesCompleted = 0;
 
   for (let i = 0; i < bucketIds.length; i += 1) {
     if (signal?.aborted) {
       return { loadedObjects, slicesCompleted, totalSlices, cancelled: true };
     }
-    const targetCap = mergeMode ? initialLoaded + params.limit : params.limit;
     const remaining = Math.max(0, targetCap - loadedObjects);
     if (remaining <= 0) {
       slicesCompleted = totalSlices;
       break;
     }
+    const remainingShards = Math.max(1, bucketIds.length - i);
+    const perShardCap = Math.max(1, Math.ceil(remaining / remainingShards));
     const bId = bucketIds[i];
     const shardName = `gaia_ra_${String(bId).padStart(3, "0")}.csv.gz`;
     handlers.onProgress?.({
@@ -1991,14 +2050,14 @@ async function tryFetchOktailStaticMirror(
     });
     const shardRes = await fetchBytes(
       `${base}/gaia_dr3/${shardName}`,
-      Math.min(timeoutMs, 20_000),
+      shardTimeoutMs,
       true,
       !isComplete,
     );
     if (shardRes && shardRes.ok) {
       try {
         const text = await decodeMaybeGzipBytes(new Uint8Array(await shardRes.arrayBuffer()));
-        const filtered = filterStellarCsv(text, params, remaining);
+        const filtered = filterStellarCsv(text, params, perShardCap);
         if (filtered.count > 0) {
           loadedObjects = await handlers.onSliceCsv(filtered.csv, isFirstLoaded, mergeMode);
           isFirstLoaded = false;

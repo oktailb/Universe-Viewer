@@ -14,6 +14,9 @@ Gaia DR3 streaming profiles (resumable, zero raw 649 GB storage needed):
   - `--profile gaia-bright` : G <= 12.0, plx > 0, plx/err >= 5  (64 gzipped shards)
   - `--profile gaia-mw`     : G <= 15.0, plx > 0, plx/err >= 5  (128 gzipped shards)
   - `--profile gaia-deep`   : G <= 17.5, plx > 0, plx/err >= 5  (256 gzipped shards)
+  - `--profile gaia-ultra`  : G <= 19.0, plx > 0, plx/err >= 3  (512 gzipped shards)
+  - `--profile gaia-full`   : G <= 21.0, plx > 0, plx/err >= 2  (512 gzipped shards)
+  - `--profile gaia-all`    : all G,     plx > 0, no SNR cut    (1024 gzipped shards)
 
 Examples:
   python3 build_astro_mirror.py
@@ -111,6 +114,9 @@ PROFILES: dict[str, dict[str, Any]] = {
     "gaia-bright": {"with_gaia": True, "gaia_mag_max": 12.0, "gaia_plx_snr": 5.0, "gaia_buckets": 64},
     "gaia-mw": {"with_gaia": True, "gaia_mag_max": 15.0, "gaia_plx_snr": 5.0, "gaia_buckets": 128},
     "gaia-deep": {"with_gaia": True, "gaia_mag_max": 17.5, "gaia_plx_snr": 5.0, "gaia_buckets": 256},
+    "gaia-ultra": {"with_gaia": True, "gaia_mag_max": 19.0, "gaia_plx_snr": 3.0, "gaia_buckets": 512},
+    "gaia-full": {"with_gaia": True, "gaia_mag_max": 21.0, "gaia_plx_snr": 2.0, "gaia_buckets": 512},
+    "gaia-all": {"with_gaia": True, "gaia_mag_max": 99.0, "gaia_plx_snr": 0.0, "gaia_buckets": 1024},
 }
 
 HTACCESS_CONTENT = """# Universe Viewer V3 static catalog mirror configuration

@@ -152,6 +152,32 @@ export function isPickableObjectIndex(
   return true;
 }
 
+/**
+ * Computes yaw/pitch angular deltas (rad) for pointer drag.
+ * In first-person observer mode (inside the celestial sphere), horizontal yaw is inverted
+ * relative to orbit mode so dragging right pulls the sky rightward, and sensitivity scales
+ * smoothly with the active FOV.
+ */
+export function computeCameraDragDeltas(
+  dx: number,
+  dy: number,
+  observerMode: boolean,
+  observerFovRad = FOV_Y_RAD,
+): { dYawRad: number; dPitchRad: number } {
+  if (observerMode) {
+    const fovScale = Math.tan(observerFovRad / 2) / Math.tan(FOV_Y_RAD / 2);
+    const sens = ORBIT_SENSITIVITY_RAD_PER_PX * Math.max(0.05, Math.min(2.0, fovScale));
+    return {
+      dYawRad: dx * sens,
+      dPitchRad: dy * sens,
+    };
+  }
+  return {
+    dYawRad: -dx * ORBIT_SENSITIVITY_RAD_PER_PX,
+    dPitchRad: dy * ORBIT_SENSITIVITY_RAD_PER_PX,
+  };
+}
+
 function extractMaskedPositions(
   src: Float32Array,
   mask: Uint8Array | null,
@@ -537,8 +563,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.onCameraChange?.();
       return;
     }
-    const dYawRad = -dx * ORBIT_SENSITIVITY_RAD_PER_PX;
-    const dPitchRad = dy * ORBIT_SENSITIVITY_RAD_PER_PX;
+    const { dYawRad, dPitchRad } = computeCameraDragDeltas(
+      dx,
+      dy,
+      this.observerEyeMode,
+      this.observerFovRad,
+    );
     if (this.onFrameDrag) {
       const rawDxDeg = dYawRad * RAD_TO_DEG;
       const rawDyDeg = dPitchRad * RAD_TO_DEG;

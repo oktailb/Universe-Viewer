@@ -57,6 +57,7 @@ import {
   WebGl2CosmographyRenderer,
   buildMvpMatrix,
   buildObserverMvpMatrix,
+  computeCameraDragDeltas,
   computeClipPlanes,
   computeCrossfadeAlphas,
   computeTileLodStride,
@@ -2030,6 +2031,16 @@ describe("Frontend contracts", () => {
     expect(Math.abs(verts[3])).toBeLessThan(20);
     expect(Math.abs(verts[4])).toBeLessThan(20);
     expect(verts[5]).toBeGreaterThan(990);
+  });
+
+  it("inverts horizontal yaw drag and scales sensitivity by FOV in first-person observer mode", () => {
+    const orbit = computeCameraDragDeltas(10, 5, false);
+    const obsWide = computeCameraDragDeltas(10, 5, true, Math.PI / 3);
+    const obsZoom = computeCameraDragDeltas(10, 5, true, Math.PI / 12);
+    expect(orbit.dYawRad).toBeLessThan(0);
+    expect(obsWide.dYawRad).toBeGreaterThan(0);
+    expect(obsWide.dPitchRad).toBeCloseTo(orbit.dPitchRad, 6);
+    expect(Math.abs(obsZoom.dYawRad)).toBeLessThan(Math.abs(obsWide.dYawRad));
   });
 
   it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {

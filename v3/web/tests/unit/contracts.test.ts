@@ -60,6 +60,8 @@ import {
   computeCameraDragDeltas,
   computeClipPlanes,
   computeCrossfadeAlphas,
+  computeObserverCursorZoomAngles,
+  computeOrbitCursorZoomShift,
   computeTileLodStride,
   extractFrustumPlanes,
   hexToRgb01,
@@ -2041,6 +2043,23 @@ describe("Frontend contracts", () => {
     expect(obsWide.dYawRad).toBeGreaterThan(0);
     expect(obsWide.dPitchRad).toBeCloseTo(orbit.dPitchRad, 6);
     expect(Math.abs(obsZoom.dYawRad)).toBeLessThan(Math.abs(obsWide.dYawRad));
+  });
+
+  it("anchors wheel zoom toward the pointed cursor in both orbit and observer modes", () => {
+    // Center cursor yields zero target shift / unchanged gaze.
+    const centerOrbit = computeOrbitCursorZoomShift(0, 0, 0, 1000, 500, 0, 0, 1.5);
+    expect(centerOrbit).toEqual([0, 0, 0]);
+    const centerObs = computeObserverCursorZoomAngles(0.2, 0.1, 0, Math.PI / 3, Math.PI / 6, 0, 0, 1.5);
+    expect(centerObs.yaw).toBeCloseTo(0.2, 5);
+    expect(centerObs.pitch).toBeCloseTo(0.1, 5);
+
+    // Right-hand cursor (ndcX > 0) while zooming in shifts orbit target along +right (+Y when yaw=0).
+    const rightOrbit = computeOrbitCursorZoomShift(0, 0, 0, 1000, 500, 0.5, 0, 1.5);
+    expect(rightOrbit[1]).toBeGreaterThan(0);
+
+    // Upper cursor (ndcY > 0) while zooming in raises observer pitch toward the pointed star.
+    const upObs = computeObserverCursorZoomAngles(0, 0, 0, Math.PI / 3, Math.PI / 6, 0, 0.5, 1.5);
+    expect(upObs.pitch).toBeGreaterThan(0);
   });
 
   it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {

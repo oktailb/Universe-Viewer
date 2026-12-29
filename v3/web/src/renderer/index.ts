@@ -178,6 +178,65 @@ export function computeCameraDragDeltas(
   };
 }
 
+/**
+ * Computes an orbit-target world shift `(dx, dy, dz)` on the focal plane so zooming from
+ * `oldDistance` to `newDistance` keeps the point beneath `(ndcX, ndcY)` anchored under the cursor.
+ */
+export function computeOrbitCursorZoomShift(
+  yaw: number,
+  pitch: number,
+  roll: number,
+  oldDistance: number,
+  newDistance: number,
+  ndcX: number,
+  ndcY: number,
+  aspect: number,
+): [number, number, number] {
+  if (!Number.isFinite(oldDistance) || oldDistance <= 0) {
+    return [0, 0, 0];
+  }
+  const { rx, ry, rz, ux, uy, uz } = computeCameraBasis(yaw, pitch, roll, oldDistance);
+  const halfH = oldDistance * Math.tan(FOV_Y_RAD / 2);
+  const halfW = halfH * Math.max(0.1, aspect);
+  const scaleShift = 1 - newDistance / oldDistance;
+  const offR = ndcX * halfW * scaleShift;
+  const offU = ndcY * halfH * scaleShift;
+  return [rx * offR + ux * offU, ry * offR + uy * offU, rz * offR + uz * offU];
+}
+
+/**
+ * Computes updated `(yaw, pitch)` in first-person observer mode so zooming from `oldFovRad` to
+ * `newFovRad` keeps the sky direction under `(ndcX, ndcY)` anchored beneath the cursor.
+ */
+export function computeObserverCursorZoomAngles(
+  yaw: number,
+  pitch: number,
+  roll: number,
+  oldFovRad: number,
+  newFovRad: number,
+  ndcX: number,
+  ndcY: number,
+  aspect: number,
+): { yaw: number; pitch: number } {
+  const { fx, fy, fz, rx, ry, rz, ux, uy, uz } = computeObserverBasis(yaw, pitch, roll);
+  const safeAspect = Math.max(0.1, aspect);
+  const oldTan = Math.tan(oldFovRad / 2);
+  const newTan = Math.tan(newFovRad / 2);
+  const dx = fx + rx * ndcX * safeAspect * oldTan + ux * ndcY * oldTan;
+  const dy = fy + ry * ndcX * safeAspect * oldTan + uy * ndcY * oldTan;
+  const dz = fz + rz * ndcX * safeAspect * oldTan + uz * ndcY * oldTan;
+  const dLen = Math.hypot(dx, dy, dz) || 1;
+  const nfx = dx / dLen - rx * ndcX * safeAspect * newTan - ux * ndcY * newTan;
+  const nfy = dy / dLen - ry * ndcX * safeAspect * newTan - uy * ndcY * newTan;
+  const nfz = dz / dLen - rz * ndcX * safeAspect * newTan - uz * ndcY * newTan;
+  const nfLen = Math.hypot(nfx, nfy, nfz) || 1;
+  const nextPitch = Math.max(
+    -MAX_PITCH_RAD,
+    Math.min(MAX_PITCH_RAD, Math.asin(Math.max(-1, Math.min(1, nfz / nfLen)))),
+  );
+  return { yaw: Math.atan2(nfy / nfLen, nfx / nfLen), pitch: nextPitch };
+}
+
 function extractMaskedPositions(
   src: Float32Array,
   mask: Uint8Array | null,
@@ -614,16 +673,61 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private readonly onWheel = (e: WheelEvent): void => {
     e.preventDefault();
     const factor = e.deltaY > 0 ? this.zoomStep : 1 / this.zoomStep;
+    const rect = this.canvas?.getBoundingClientRect();
+    let ndcX = 0;
+    let ndcY = 0;
+    let aspect = 1;
+    if (rect && rect.width > 0 && rect.height > 0) {
+      const localX = e.clientX - rect.left;
+      const localY = e.clientY - rect.top;
+      const isSplit = this.viewMode === "split";
+      const vpW = isSplit ? rect.width / 2 : rect.width;
+      const vpX = isSplit && localX >= rect.width / 2 ? localX - rect.width / 2 : localX;
+      ndcX = Math.max(-1, Math.min(1, (vpX / Math.max(1, vpW)) * 2 - 1));
+      ndcY = Math.max(-1, Math.min(1, 1 - (localY / Math.max(1, rect.height)) * 2));
+      aspect = vpW / Math.max(1, rect.height);
+    }
     if (this.observerEyeMode) {
-      this.observerFovRad = Math.max(
+      const oldFov = this.observerFovRad;
+      const newFov = Math.max(
         MIN_OBSERVER_FOV_RAD,
-        Math.min(MAX_OBSERVER_FOV_RAD, this.observerFovRad * factor),
+        Math.min(MAX_OBSERVER_FOV_RAD, oldFov * factor),
       );
+      const next = computeObserverCursorZoomAngles(
+        this.yaw,
+        this.pitch,
+        this.roll,
+        oldFov,
+        newFov,
+        ndcX,
+        ndcY,
+        aspect,
+      );
+      this.observerFovRad = newFov;
+      this.yaw = next.yaw;
+      this.pitch = next.pitch;
     } else {
-      this.distance = Math.max(
+      const oldDist = this.distance;
+      const newDist = Math.max(
         MIN_CAMERA_DISTANCE_MPC,
-        Math.min(MAX_CAMERA_DISTANCE_MPC, this.distance * factor),
+        Math.min(MAX_CAMERA_DISTANCE_MPC, oldDist * factor),
       );
+      const [sx, sy, sz] = computeOrbitCursorZoomShift(
+        this.yaw,
+        this.pitch,
+        this.roll,
+        oldDist,
+        newDist,
+        ndcX,
+        ndcY,
+        aspect,
+      );
+      const clampTarget = (v: number): number =>
+        Math.max(-MAX_CAMERA_DISTANCE_MPC, Math.min(MAX_CAMERA_DISTANCE_MPC, v));
+      this.distance = newDist;
+      this.targetX = clampTarget(this.targetX + sx);
+      this.targetY = clampTarget(this.targetY + sy);
+      this.targetZ = clampTarget(this.targetZ + sz);
     }
     this.render();
     this.onCameraChange?.();

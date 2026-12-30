@@ -34,9 +34,11 @@ import gzip
 import html
 import io
 import json
+import math
 import os
 import pathlib
 import re
+import struct
 import sys
 import time
 import urllib.error
@@ -49,6 +51,14 @@ USER_AGENT = "UniverseViewerMirrorBuilder/1.0 (+https://oktail.org/astro)"
 SPEED_OF_LIGHT_KM_S = 299792.458
 SDSS_SQL_URL = "https://skyserver.sdss.org/dr17/SkyServerWS/SearchTools/SqlSearch"
 DATALAB_TAP_URL = "https://datalab.noirlab.edu/tap/sync"
+DESI_BULK_MIRRORS = (
+    "https://data.desi.lbl.gov/public/dr1/spectro/redux/iron/zcatalog/v1/",
+    "https://webdav-hdfs.pic.es/data/public/DESI/DR1/spectro/redux/iron/zcatalog/v1/",
+)
+DESI_MAIN_FITS_FILES = (
+    "zpix-main-bright.fits",
+    "zpix-main-dark.fits",
+)
 GAIA_TAP_MIRRORS = (
     "https://gea.esac.esa.int/tap-server/tap/sync",
     "https://gaia.ari.uni-heidelberg.de/tap/sync",
@@ -84,9 +94,9 @@ HIP_RAW_URLS = (
 VIZIER_ASU_MIRRORS = (
     "https://vizier.idia.ac.za/viz-bin/asu-tsv",
     "https://vizier.iucaa.in/viz-bin/asu-tsv",
-    "https://vizier.cfa.harvard.edu/viz-bin/asu-tsv",
     "http://vizier.china-vo.org/viz-bin/asu-tsv",
     "http://vizier.nao.ac.jp/viz-bin/asu-tsv",
+    "https://vizier.cfa.harvard.edu/viz-bin/asu-tsv",
 )
 
 GAIA_DR3_BASE_URL = "https://cdn.gea.esac.esa.int/Gaia/gdr3/gaia_source/"
@@ -734,36 +744,53 @@ def _extract_extragal_csv_lines(
     if ra_i is None or dec_i is None or z_i is None:
         raise RuntimeError(f"Missing required extragalactic columns in {header}")
     out: list[bytes] = []
+    skipped = {"short": 0, "bad_q": 0, "bad_ra_dec": 0, "bad_z": 0, "ra_bounds": 0, "z_range": 0}
     for cols in rows:
         if len(cols) <= max(ra_i, dec_i, z_i):
+            skipped["short"] += 1
             continue
         if q_i is not None and min_q is not None:
             if q_i >= len(cols) or not cols[q_i].strip():
+                skipped["bad_q"] += 1
                 continue
             try:
                 if int(float(cols[q_i])) < min_q[1]:
+                    skipped["bad_q"] += 1
                     continue
             except ValueError:
+                skipped["bad_q"] += 1
                 continue
+        ra = _parse_sexagesimal_deg(cols[ra_i], is_ra=True)
+        dec = _parse_sexagesimal_deg(cols[dec_i], is_ra=False)
+        if ra is None or dec is None:
+            skipped["bad_ra_dec"] += 1
+            continue
         try:
-            ra = float(cols[ra_i])
-            dec = float(cols[dec_i])
             z_raw = float(cols[z_i])
         except ValueError:
+            skipped["bad_z"] += 1
             continue
         if not (0.0 <= ra <= 360.0 and -90.0 <= dec <= 90.0):
+            skipped["bad_ra_dec"] += 1
             continue
         ra_norm = ra % 360.0
         if ra_bounds is not None and not (ra_bounds[0] <= ra_norm < ra_bounds[1]):
+            skipped["ra_bounds"] += 1
             continue
         z_val = (z_raw / SPEED_OF_LIGHT_KM_S) if cz_to_z else z_raw
         if not (-0.01 <= z_val <= 20.0):
+            skipped["z_range"] += 1
             continue
         mag_s = cols[mag_i].strip() if mag_i is not None and mag_i < len(cols) else ""
         if mag_s in ("null", "NaN", "nan"):
             mag_s = ""
         id_s = _csv_escape(cols[id_i]) if id_i is not None and id_i < len(cols) else ""
         out.append(f"{id_s},{ra_norm:.6f},{dec:.6f},{z_val:.6f},{mag_s}\n".encode("utf-8"))
+    if rows and not out:
+        print(
+            f"[diag] 0/{len(rows)} rows kept; header={header}; skipped={skipped}; sample={rows[:2]}",
+            file=sys.stderr,
+        )
     return out
 
 
@@ -979,10 +1006,10 @@ def build_sixdfgs(out_dir: pathlib.Path, timeout: int) -> dict[str, Any]:
         out_dir=out_dir,
         label="6dfgs",
         rel_path="sixdfgs/sixdfgs_full.csv.gz",
-        query="?-source=VII/259/6dfgs&-oc.form=dec&-out=6dFGS&-out=RAJ2000&-out=DEJ2000&-out=cz&-out=q_cz&-out=bjmag&-out.max=unlimited",
+        query="?-source=VII/259/6dfgs&-oc.form=dec&-out=6dFGS&-out=_RAJ2000&-out=_DEJ2000&-out=RAJ2000&-out=DEJ2000&-out=cz&-out=q_cz&-out=bjmag&-out.max=unlimited",
         id_cols=("6dfgs", "target", "targetname", "id"),
-        ra_cols=("raj2000", "ra"),
-        dec_cols=("dej2000", "dec"),
+        ra_cols=("_raj2000", "raj2000", "ra"),
+        dec_cols=("_dej2000", "dej2000", "dec"),
         z_cols=("cz",),
         mag_cols=("bjmag", "mag"),
         cz_to_z=True,
@@ -996,10 +1023,10 @@ def build_twodfgrs(out_dir: pathlib.Path, timeout: int) -> dict[str, Any]:
         out_dir=out_dir,
         label="2dfgrs",
         rel_path="twodfgrs/twodfgrs_full.csv.gz",
-        query="?-source=VII/250/2dfgrs&-oc.form=dec&-out=SeqNum&-out=RAJ2000&-out=DEJ2000&-out=z&-out=q_z&-out=Bjmag&-out.max=unlimited",
+        query="?-source=VII/250/2dfgrs&-oc.form=dec&-out=SeqNum&-out=_RAJ2000&-out=_DEJ2000&-out=RAJ2000&-out=DEJ2000&-out=z&-out=q_z&-out=Bjmag&-out.max=unlimited",
         id_cols=("seqnum", "name", "id"),
-        ra_cols=("raj2000", "ra"),
-        dec_cols=("dej2000", "dec"),
+        ra_cols=("_raj2000", "raj2000", "ra"),
+        dec_cols=("_dej2000", "dej2000", "dec"),
         z_cols=("z",),
         mag_cols=("bjmag", "bj", "mag"),
         min_q=("q_z", 3),
@@ -1145,6 +1172,318 @@ def build_gaia_qso(out_dir: pathlib.Path, timeout: int, delay_ms: int, max_slice
     return _build_ra_sharded_extragal(
         out_dir, "gaia_qso", "gaia_qso", "gaia_qso_ra_", 32, 10.0, 0.05, fetch_slice, timeout, delay_ms, max_slices
     )
+
+
+_FITS_TFORM_RE = re.compile(r"^(\d*)([LBXBIJKEDACMPQ])(?:\(.*\))?$")
+_FITS_TYPE_BYTES = {
+    "L": 1,
+    "B": 1,
+    "I": 2,
+    "J": 4,
+    "K": 8,
+    "E": 4,
+    "D": 8,
+    "A": 1,
+    "C": 8,
+    "M": 16,
+    "P": 8,
+    "Q": 16,
+}
+_FITS_STRUCT_FMT = {
+    "B": "B",
+    "I": "h",
+    "J": "i",
+    "K": "q",
+    "E": "f",
+    "D": "d",
+}
+
+
+def _read_fits_header(fp) -> dict[str, str]:
+    cards: dict[str, str] = {}
+    while True:
+        block = fp.read(2880)
+        if len(block) < 2880:
+            if not block:
+                return {}
+            raise RuntimeError("Truncated FITS header block")
+        for i in range(0, 2880, 80):
+            card = block[i : i + 80].decode("ascii", errors="replace")
+            key = card[:8].strip()
+            if key == "END":
+                return cards
+            if len(card) >= 10 and card[8:10] == "= ":
+                raw = card[10:].strip()
+                if raw.startswith("'"):
+                    end_q = raw.find("'", 1)
+                    val = raw[1:end_q].strip() if end_q > 0 else raw[1:].strip()
+                else:
+                    val = raw.split("/", 1)[0].strip()
+                cards[key] = val
+
+
+def _fits_field_size(tform: str) -> tuple[int, str, int]:
+    m = _FITS_TFORM_RE.match(tform.strip().upper())
+    if not m:
+        raise RuntimeError(f"Unsupported FITS TFORM: {tform!r}")
+    repeat = int(m.group(1)) if m.group(1) else 1
+    code = m.group(2)
+    if code == "X":
+        return (repeat + 7) // 8, code, repeat
+    if code in ("P", "Q"):
+        return _FITS_TYPE_BYTES[code], code, 1
+    return repeat * _FITS_TYPE_BYTES[code], code, repeat
+
+
+def _iter_fits_bintable_rows(
+    fits_path: pathlib.Path,
+    wanted_cols: tuple[str, ...],
+    chunk_rows: int = 16_384,
+):
+    """Pure-stdlib streaming reader for FITS BINTABLE extensions (first matching table)."""
+    with fits_path.open("rb") as fp:
+        while True:
+            hdr = _read_fits_header(fp)
+            if not hdr:
+                raise RuntimeError(f"No BINTABLE extension found in {fits_path.name}")
+            xtension = hdr.get("XTENSION", "").upper()
+            naxis = int(hdr.get("NAXIS", "0"))
+            pcount = int(hdr.get("PCOUNT", "0"))
+            gcount = int(hdr.get("GCOUNT", "1"))
+            if naxis > 0:
+                data_bytes = 1
+                for ax in range(1, naxis + 1):
+                    data_bytes *= int(hdr.get(f"NAXIS{ax}", "0"))
+                if xtension == "":
+                    bitpix = abs(int(hdr.get("BITPIX", "8"))) // 8
+                    data_bytes *= bitpix
+                else:
+                    data_bytes = gcount * (pcount + data_bytes)
+            else:
+                data_bytes = 0
+            padded = ((data_bytes + 2879) // 2880) * 2880
+            if xtension != "BINTABLE":
+                fp.seek(padded, os.SEEK_CUR)
+                continue
+
+            row_size = int(hdr.get("NAXIS1", "0"))
+            nrows = int(hdr.get("NAXIS2", "0"))
+            tfields = int(hdr.get("TFIELDS", "0"))
+            offsets: dict[str, tuple[int, str, int]] = {}
+            cur_off = 0
+            for idx in range(1, tfields + 1):
+                name = hdr.get(f"TTYPE{idx}", "").strip().upper()
+                tform = hdr.get(f"TFORM{idx}", "").strip()
+                fsize, code, repeat = _fits_field_size(tform)
+                if name in wanted_cols:
+                    offsets[name] = (cur_off, code, repeat)
+                cur_off += fsize
+
+            unpackers: dict[str, tuple[int, str, int, struct.Struct | None]] = {}
+            for name, (off, code, repeat) in offsets.items():
+                if code in _FITS_STRUCT_FMT:
+                    unpackers[name] = (off, code, repeat, struct.Struct(">" + _FITS_STRUCT_FMT[code]))
+                else:
+                    unpackers[name] = (off, code, repeat, None)
+
+            def read_val(buf: memoryview, col: str):
+                info = unpackers.get(col)
+                if info is None:
+                    return None
+                off, code, repeat, st = info
+                if st is not None:
+                    return st.unpack_from(buf, off)[0]
+                if code == "L":
+                    return buf[off] == ord("T")
+                if code == "A":
+                    return bytes(buf[off : off + repeat]).decode("ascii", errors="replace").strip()
+                return None
+
+            yield nrows, set(offsets.keys()), read_val
+            remaining = nrows
+            while remaining > 0:
+                take = min(chunk_rows, remaining)
+                raw = fp.read(take * row_size)
+                if len(raw) < take * row_size:
+                    raise RuntimeError(f"Truncated BINTABLE payload in {fits_path.name}")
+                mv = memoryview(raw)
+                yield take, row_size, mv
+                remaining -= take
+            return
+
+
+def _download_file_resumable(urls: tuple[str, ...], dest: pathlib.Path, timeout: int, label: str) -> str:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    last_exc: Exception | None = None
+    for url in urls:
+        existing = dest.stat().st_size if dest.exists() else 0
+        headers = {"User-Agent": USER_AGENT}
+        if existing > 0:
+            headers["Range"] = f"bytes={existing}-"
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=max(timeout, 90)) as resp:  # noqa: S310
+                status = getattr(resp, "status", 200)
+                mode = "ab" if (existing > 0 and status == 206) else "wb"
+                written = existing if mode == "ab" else 0
+                total_hdr = resp.headers.get("Content-Length")
+                total_est = (written + int(total_hdr)) if (total_hdr and total_hdr.isdigit()) else 0
+                last_log = written
+                with dest.open(mode) as out_f:
+                    while True:
+                        chunk = resp.read(2 * 1024 * 1024)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        written += len(chunk)
+                        if written - last_log >= 256 * 1024 * 1024:
+                            if total_est > 0:
+                                pct = (written * 100.0) / total_est
+                                print(f"[{label}] Downloaded {written / 1_048_576:.0f}/{total_est / 1_048_576:.0f} MB ({pct:.1f}%)")
+                            else:
+                                print(f"[{label}] Downloaded {written / 1_048_576:.0f} MB")
+                            last_log = written
+                print(f"[{label}] Download complete: {dest.name} ({written / 1_048_576:.1f} MB) from {url}")
+                return url
+        except Exception as exc:
+            last_exc = exc
+            print(f"[{label}] Bulk mirror {url} failed ({exc}), trying next ...")
+    raise RuntimeError(f"[{label}] All DESI bulk mirrors failed: {last_exc}")
+
+
+def build_desi_dr1_bulk(
+    out_dir: pathlib.Path,
+    timeout: int,
+    gal_buckets: int = 64,
+    qso_buckets: int = 16,
+    keep_raw_fits: bool = False,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Downloads DESI DR1 main-survey zpix FITS monoliths and shards GALAXY/QSO in pure stdlib."""
+    desi_dir = out_dir / "desi_dr1"
+    tmp_dir = desi_dir / ".tmp"
+    desi_dir.mkdir(parents=True, exist_ok=True)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    wanted = ("TARGETID", "TARGET_RA", "TARGET_DEC", "Z", "ZWARN", "SPECTYPE", "ZCAT_PRIMARY", "MAIN_PRIMARY", "FLUX_R")
+    gal_rows = 0
+    qso_rows = 0
+    sources: list[str] = []
+
+    # Clean partial shard output before fresh bulk extraction so re-runs do not duplicate rows.
+    for old in list(desi_dir.glob("desi_galaxy_ra_*.csv.gz")) + list(desi_dir.glob("desi_qso_ra_*.csv.gz")):
+        old.unlink()
+
+    gal_handles = {i: gzip.open(desi_dir / f"desi_galaxy_ra_{i:03d}.csv.gz", "wb", compresslevel=6) for i in range(gal_buckets)}
+    qso_handles = {i: gzip.open(desi_dir / f"desi_qso_ra_{i:03d}.csv.gz", "wb", compresslevel=6) for i in range(qso_buckets)}
+    for gz in list(gal_handles.values()) + list(qso_handles.values()):
+        gz.write(b"id,ra,dec,z,mag\n")
+
+    try:
+        for fname in DESI_MAIN_FITS_FILES:
+            fits_path = tmp_dir / fname
+            urls = tuple(base + fname for base in DESI_BULK_MIRRORS)
+            print(f"[desi_dr1] Fetching {fname} ...")
+            src_url = _download_file_resumable(urls, fits_path, timeout, f"desi_dr1:{fname}")
+            sources.append(src_url)
+
+            gen = _iter_fits_bintable_rows(fits_path, wanted)
+            nrows, present, read_val = next(gen)
+            primary_col = "ZCAT_PRIMARY" if "ZCAT_PRIMARY" in present else ("MAIN_PRIMARY" if "MAIN_PRIMARY" in present else None)
+            has_flux_r = "FLUX_R" in present
+            print(f"[desi_dr1] Parsing {fname}: {nrows:,} rows (primary={primary_col}, flux_r={has_flux_r}) ...")
+            file_gal = 0
+            file_qso = 0
+            for take, row_size, mv in gen:
+                gal_buf: dict[int, list[bytes]] = {}
+                qso_buf: dict[int, list[bytes]] = {}
+                for r in range(take):
+                    row_mv = mv[r * row_size : (r + 1) * row_size]
+                    if primary_col is not None and not read_val(row_mv, primary_col):
+                        continue
+                    zwarn = read_val(row_mv, "ZWARN")
+                    if zwarn is None or zwarn != 0:
+                        continue
+                    spectype = read_val(row_mv, "SPECTYPE")
+                    if spectype not in ("GALAXY", "QSO"):
+                        continue
+                    ra = read_val(row_mv, "TARGET_RA")
+                    dec = read_val(row_mv, "TARGET_DEC")
+                    z_val = read_val(row_mv, "Z")
+                    if ra is None or dec is None or z_val is None:
+                        continue
+                    if not (math.isfinite(ra) and math.isfinite(dec) and math.isfinite(z_val)):
+                        continue
+                    if not (0.0 <= ra <= 360.0 and -90.0 <= dec <= 90.0 and -0.01 <= z_val <= 20.0):
+                        continue
+                    ra_norm = ra % 360.0
+                    mag_s = ""
+                    if has_flux_r:
+                        fr = read_val(row_mv, "FLUX_R")
+                        if fr is not None and math.isfinite(fr) and fr > 0.0:
+                            mag_s = f"{22.5 - 2.5 * math.log10(fr):.3f}"
+                    tid = read_val(row_mv, "TARGETID")
+                    line = f"{'' if tid is None else tid},{ra_norm:.6f},{dec:.6f},{z_val:.6f},{mag_s}\n".encode("utf-8")
+                    if spectype == "GALAXY":
+                        b_idx = min(gal_buckets - 1, max(0, int((ra_norm / 360.0) * gal_buckets)))
+                        gal_buf.setdefault(b_idx, []).append(line)
+                        file_gal += 1
+                    else:
+                        b_idx = min(qso_buckets - 1, max(0, int((ra_norm / 360.0) * qso_buckets)))
+                        qso_buf.setdefault(b_idx, []).append(line)
+                        file_qso += 1
+                for b_idx, lines in gal_buf.items():
+                    gal_handles[b_idx].writelines(lines)
+                for b_idx, lines in qso_buf.items():
+                    qso_handles[b_idx].writelines(lines)
+            gal_rows += file_gal
+            qso_rows += file_qso
+            print(f"[desi_dr1] Parsed {fname}: +{file_gal:,} galaxies, +{file_qso:,} QSOs")
+            if not keep_raw_fits and fits_path.exists():
+                fits_path.unlink()
+    finally:
+        for gz in list(gal_handles.values()) + list(qso_handles.values()):
+            gz.close()
+        if not keep_raw_fits and tmp_dir.exists():
+            try:
+                tmp_dir.rmdir()
+            except OSError:
+                pass
+
+    gal_bytes = sum(p.stat().st_size for p in desi_dir.glob("desi_galaxy_ra_*.csv.gz"))
+    qso_bytes = sum(p.stat().st_size for p in desi_dir.glob("desi_qso_ra_*.csv.gz"))
+    src_joined = ", ".join(sources)
+    return [
+        (
+            "desi_dr1_galaxy",
+            {
+                "path": "desi_dr1/",
+                "prefix": "desi_galaxy_ra_",
+                "source": src_joined,
+                "buckets": gal_buckets,
+                "shards": gal_buckets,
+                "complete": True,
+                "rows": gal_rows,
+                "bytes": gal_bytes,
+                "format": "csv.gz",
+                "columns": ["id", "ra", "dec", "z", "mag"],
+            },
+        ),
+        (
+            "desi_dr1_qso",
+            {
+                "path": "desi_dr1/",
+                "prefix": "desi_qso_ra_",
+                "source": src_joined,
+                "buckets": qso_buckets,
+                "shards": qso_buckets,
+                "complete": True,
+                "rows": qso_rows,
+                "bytes": qso_bytes,
+                "format": "csv.gz",
+                "columns": ["id", "ra", "dec", "z", "mag"],
+            },
+        ),
+    ]
 
 
 def build_desi_dr1_subset(
@@ -1441,6 +1780,7 @@ def main() -> int:
     parser.add_argument("--delay-ms", type=int, default=350, help="Delay between TAP/VizieR RA slices in ms (default: 350)")
     parser.add_argument("--max-slices", type=int, default=None, help="Stop after N coarse RA strips per sharded dataset (for testing)")
     parser.add_argument("--continue-on-error", action="store_true", help="Continue building remaining datasets if one remote source fails")
+    parser.add_argument("--keep-raw-fits", action="store_true", help="Keep downloaded raw DESI DR1 FITS files after sharding")
     parser.add_argument("--force-htaccess", action="store_true", help="Overwrite existing .htaccess")
     parser.add_argument("--no-htaccess", action="store_true", help="Do not write .htaccess")
     parser.add_argument("--dry-run", action="store_true", help="Print plan without downloading")
@@ -1519,16 +1859,7 @@ def main() -> int:
         ],
         "gaia-qso": lambda: [("gaia_qso", build_gaia_qso(out_dir, args.timeout, args.delay_ms, args.max_slices))],
         "glade": lambda: [("glade_plus", build_glade_plus(out_dir, args.timeout, args.delay_ms, args.max_slices))],
-        "desi": lambda: [
-            (
-                "desi_dr1_galaxy",
-                build_desi_dr1_subset(out_dir, "desi_dr1_galaxy", "desi_dr1", "desi_galaxy_ra_", "GALAXY", 64, 5.0, args.timeout, args.delay_ms, args.max_slices),
-            ),
-            (
-                "desi_dr1_qso",
-                build_desi_dr1_subset(out_dir, "desi_dr1_qso", "desi_dr1", "desi_qso_ra_", "QSO", 16, 15.0, args.timeout, args.delay_ms, args.max_slices),
-            ),
-        ],
+        "desi": lambda: build_desi_dr1_bulk(out_dir, args.timeout, keep_raw_fits=args.keep_raw_fits),
         "gaia": lambda: [
             (
                 "gaia_dr3",

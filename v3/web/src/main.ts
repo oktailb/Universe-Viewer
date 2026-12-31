@@ -2408,7 +2408,7 @@ export async function bootstrap(): Promise<void> {
             filterState = {
               ...DEFAULT_FILTER_STATE,
               absMagMax: -1.0,
-              spectralClasses: ["O", "B", "A"],
+              spectralClasses: [],
               isolate: true,
               hideMissing: true,
             };

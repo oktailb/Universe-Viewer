@@ -2404,6 +2404,33 @@ export async function bootstrap(): Promise<void> {
               opacity: 0.95,
               pointSizePx: 3.4,
             });
+          } else if (preset === "spiral_arms") {
+            filterState = {
+              ...DEFAULT_FILTER_STATE,
+              absMagMax: -1.0,
+              spectralClasses: ["O", "B", "A"],
+              isolate: true,
+              hideMissing: true,
+            };
+            colorsController?.setAppearance({
+              ...appearance,
+              colorBy: "color_index",
+              colormap: "stellar_bv",
+              sizeByMagnitude: false,
+              additive: true,
+              opacity: 0.45,
+              pointSizePx: 2.2,
+            });
+            const geom = buildGalacticReferenceGeometry(GALACTIC_CENTER_DISTANCE_PC);
+            renderer.setGalacticCenterOverlay?.(geom.lines, geom.marker, true);
+            const galToggle = document.querySelector<HTMLInputElement>(
+              "[data-testid='galactic-center-toggle']",
+            );
+            if (galToggle) galToggle.checked = true;
+            if (activeViewMode !== "six") {
+              renderer.focusTarget([GALACTIC_CENTER_DISTANCE_PC, 0, 0]);
+              updateCameraHud();
+            }
           } else {
             filterState = {
               ...DEFAULT_FILTER_STATE,

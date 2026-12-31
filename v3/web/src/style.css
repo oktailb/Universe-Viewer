@@ -1008,6 +1008,39 @@ input[type="file"]::file-selector-button:hover {
   text-align: center;
 }
 
+.filter-preset-wide {
+  grid-column: 1 / -1;
+}
+
+.filter-mw-tip {
+  padding: 0.45rem 0.55rem;
+  border-radius: 6px;
+  background: rgba(251, 191, 36, 0.08);
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  color: var(--text);
+  font-size: 0.7rem;
+  line-height: 1.38;
+}
+
+.filter-mw-tip[hidden] {
+  display: none;
+}
+
+.filter-mw-tip-title {
+  font-weight: 600;
+  color: #fbbf24;
+  margin-bottom: 0.25rem;
+}
+
+.filter-mw-tip-list {
+  margin: 0;
+  padding-left: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  color: var(--muted);
+}
+
 .spectral-chips {
   display: grid;
   grid-template-columns: repeat(7, 1fr);

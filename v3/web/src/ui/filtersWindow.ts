@@ -138,7 +138,7 @@ export function evaluateCatalogFilterMask(
   return { mask, matched };
 }
 
-export type FilterPresetId = "naked_eye" | "galactic_disk";
+export type FilterPresetId = "naked_eye" | "galactic_disk" | "spiral_arms";
 
 export interface FiltersWindowCallbacks {
   onFiltersChange: (next: CatalogFilterState) => void;
@@ -206,8 +206,36 @@ export function mountFiltersWindow(
   diskBtn.dataset.testid = "filter-preset-disk";
   bindText(diskBtn, "ui.filters.preset.disk");
   diskBtn.addEventListener("click", () => callbacks.onApplyPreset("galactic_disk"));
-  presetSection.append(nakedEyeBtn, diskBtn);
+
+  const spiralBtn = document.createElement("button");
+  spiralBtn.type = "button";
+  spiralBtn.className = "header-btn filter-preset-wide";
+  spiralBtn.dataset.testid = "filter-preset-spiral-arms";
+  bindText(spiralBtn, "ui.filters.preset.spiral_arms");
+  spiralBtn.addEventListener("click", () => callbacks.onApplyPreset("spiral_arms"));
+
+  presetSection.append(nakedEyeBtn, diskBtn, spiralBtn);
   body.append(presetSection);
+
+  const mwTipWrap = document.createElement("div");
+  mwTipWrap.className = "filter-mw-tip";
+  mwTipWrap.dataset.testid = "filter-mw-tip";
+  const mwTipTitle = document.createElement("div");
+  mwTipTitle.className = "filter-mw-tip-title";
+  bindText(mwTipTitle, "ui.filters.mw_tip.title");
+  const mwTipList = document.createElement("ul");
+  mwTipList.className = "filter-mw-tip-list";
+  for (const key of [
+    "ui.filters.mw_tip.bias",
+    "ui.filters.mw_tip.arms",
+    "ui.filters.mw_tip.bulge",
+    "ui.filters.mw_tip.dust",
+  ]) {
+    const li = document.createElement("li");
+    bindText(li, key);
+    mwTipList.append(li);
+  }
+  mwTipWrap.append(mwTipTitle, mwTipList);
 
   const makePair = (
     titleKey: string,
@@ -454,6 +482,8 @@ export function mountFiltersWindow(
     epochWrap.hidden = isGalactic;
     colorPair.wrap.hidden = !isGalactic;
     spectralWrap.hidden = !isGalactic;
+    spiralBtn.hidden = !isGalactic;
+    mwTipWrap.hidden = !isGalactic;
   };
 
   const syncInputs = (): void => {
@@ -507,6 +537,7 @@ export function mountFiltersWindow(
     epochWrap,
     isolateRow,
     missingRow,
+    mwTipWrap,
     statusEl,
     resetBtn,
   );

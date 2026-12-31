@@ -1388,6 +1388,15 @@ test.describe("Universe Viewer V3 — tests fonctionnels", () => {
     await page.getByTestId("filter-reset-btn").click();
     await expect(page.getByTestId("filter-status")).toContainText("4 / 4");
 
+    // 6. Guide Voie lactée, preset Bras spiraux (O/B/A, M <= -1) et repère Sgr A* (+8,18 kpc).
+    await expect(page.getByTestId("filter-mw-tip")).toBeVisible();
+    await page.getByTestId("filter-preset-spiral-arms").click();
+    await expect(page.getByTestId("filter-abs-mag-max")).toHaveValue("-1");
+    await expect(page.getByTestId("size-by-mag-toggle")).not.toBeChecked();
+    await page.getByTestId("tab-view").click();
+    await expect(page.getByTestId("galactic-center-toggle")).toBeChecked();
+    await expect(page.getByTestId("center-sgr-a-btn")).toBeVisible();
+
     expect(pageErrors).toEqual([]);
   });
 

@@ -1190,7 +1190,7 @@ pub fn compute_correlation_xi_with_options(
         random_count: randoms_a_ref.len(),
         r_max_mpc: r_max,
         bins: out_bins,
-        mean_xi_a: (xi_count > 0).then(|| xi_sum / xi_count as f64),
+        mean_xi_a: (xi_count > 0).then_some(xi_sum / xi_count as f64),
         peak_significance: peak_sig,
         radial_selection,
     })

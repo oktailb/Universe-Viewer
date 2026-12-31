@@ -2256,6 +2256,14 @@ export async function bootstrap(): Promise<void> {
   renderer.setOnFrameDrag((dRaDeg, dDecDeg, dBetaDeg, rawDxDeg, rawDyDeg) => {
     ui?.applyFrameDelta(dRaDeg, dDecDeg, dBetaDeg, rawDxDeg, rawDyDeg);
   });
+  renderer.setOnFrameSync?.((raDeg, decDeg, betaDeg) => {
+    frameDeg = {
+      raDeg: ((raDeg % 360) + 360) % 360,
+      decDeg: Math.max(-89, Math.min(89, decDeg)),
+      betaDeg: ((betaDeg % 360) + 360) % 360,
+    };
+    ui?.setFrameAngles(frameDeg);
+  });
 
   const bindFloatingToggle = (
     toggle: HTMLButtonElement,

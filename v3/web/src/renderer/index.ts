@@ -100,6 +100,9 @@ export const MIN_CAMERA_DISTANCE_MPC = 5;
 export const MAX_CAMERA_DISTANCE_MPC = 1000000;
 const CAMERA_ZOOM_STEP = 1.12;
 const ORBIT_SENSITIVITY_RAD_PER_PX = 0.008;
+const WHEEL_PX_PER_LINE = 16;
+const WHEEL_PX_PER_STEP = 100;
+const MAX_WHEEL_STEPS = 3;
 const MAX_PITCH_RAD = Math.PI / 2 - 0.02;
 const POINT_SIZE_PX = 2.6;
 const BASE_POINT_ALPHA = 0.85;
@@ -153,28 +156,59 @@ export function isPickableObjectIndex(
 }
 
 /**
- * Computes yaw/pitch angular deltas (rad) for pointer drag.
- * In first-person observer mode (inside the celestial sphere), horizontal yaw is inverted
- * relative to orbit mode so dragging right pulls the sky rightward, and sensitivity scales
- * smoothly with the active FOV.
+ * Normalizes a DOM wheel event (`deltaY`, `deltaMode`) into a proportional zoom multiplier so
+ * discrete mouse wheel notches step by `zoomStep` and smooth trackpad scrolls scale gently.
+ */
+export function normalizeWheelZoomFactor(
+  deltaY: number,
+  deltaMode: number,
+  zoomStep: number,
+  pageHeightPx = 800,
+): number {
+  if (!Number.isFinite(deltaY) || deltaY === 0) {
+    return 1;
+  }
+  let px = deltaY;
+  if (deltaMode === 1) {
+    px *= WHEEL_PX_PER_LINE;
+  } else if (deltaMode === 2) {
+    px *= Math.max(100, pageHeightPx);
+  }
+  const steps = Math.max(-MAX_WHEEL_STEPS, Math.min(MAX_WHEEL_STEPS, px / WHEEL_PX_PER_STEP));
+  return Math.pow(Math.max(1.005, zoomStep), steps);
+}
+
+/**
+ * Computes yaw/pitch angular deltas (rad) for pointer drag in standard 3D camera frames.
+ * - Rotates screen deltas by `-roll` so dragging stays aligned with the screen axes.
+ * - In first-person observer mode (inside the celestial sphere), horizontal yaw is inverted
+ *   relative to orbit mode so dragging right pulls the sky rightward, scaled by active FOV
+ *   and `1 / cos(pitch)` so stars keep tracking the cursor even near high latitudes.
  */
 export function computeCameraDragDeltas(
   dx: number,
   dy: number,
   observerMode: boolean,
   observerFovRad = FOV_Y_RAD,
+  pitchRad = 0,
+  rollRad = 0,
 ): { dYawRad: number; dPitchRad: number } {
+  const cr = Math.cos(rollRad);
+  const sr = Math.sin(rollRad);
+  const scrDx = dx * cr + dy * sr;
+  const scrDy = -dx * sr + dy * cr;
   if (observerMode) {
     const fovScale = Math.tan(observerFovRad / 2) / Math.tan(FOV_Y_RAD / 2);
     const sens = ORBIT_SENSITIVITY_RAD_PER_PX * Math.max(0.05, Math.min(2.0, fovScale));
+    const cosPitch = Math.max(0.18, Math.cos(pitchRad));
     return {
-      dYawRad: dx * sens,
-      dPitchRad: dy * sens,
+      dYawRad: (scrDx * sens) / cosPitch,
+      dPitchRad: scrDy * sens,
     };
   }
   return {
-    dYawRad: -dx * ORBIT_SENSITIVITY_RAD_PER_PX,
-    dPitchRad: dy * ORBIT_SENSITIVITY_RAD_PER_PX,
+    dYawRad: -scrDx * ORBIT_SENSITIVITY_RAD_PER_PX,
+    dPitchRad: scrDy * ORBIT_SENSITIVITY_RAD_PER_PX,
   };
 }
 
@@ -205,8 +239,9 @@ export function computeOrbitCursorZoomShift(
 }
 
 /**
- * Computes updated `(yaw, pitch)` in first-person observer mode so zooming from `oldFovRad` to
- * `newFovRad` keeps the sky direction under `(ndcX, ndcY)` anchored beneath the cursor.
+ * Computes updated `(yaw, pitch)` in first-person observer mode using an exact spherical
+ * rotation toward the cursor ray so zooming from `oldFovRad` to `newFovRad` keeps the sky
+ * direction under `(ndcX, ndcY)` anchored with zero drift when clamped (`oldFovRad === newFovRad`).
  */
 export function computeObserverCursorZoomAngles(
   yaw: number,
@@ -218,17 +253,37 @@ export function computeObserverCursorZoomAngles(
   ndcY: number,
   aspect: number,
 ): { yaw: number; pitch: number } {
-  const { fx, fy, fz, rx, ry, rz, ux, uy, uz } = computeObserverBasis(yaw, pitch, roll);
+  if (
+    !Number.isFinite(oldFovRad) ||
+    !Number.isFinite(newFovRad) ||
+    Math.abs(newFovRad - oldFovRad) < 1e-12
+  ) {
+    return { yaw, pitch };
+  }
   const safeAspect = Math.max(0.1, aspect);
   const oldTan = Math.tan(oldFovRad / 2);
   const newTan = Math.tan(newFovRad / 2);
-  const dx = fx + rx * ndcX * safeAspect * oldTan + ux * ndcY * oldTan;
-  const dy = fy + ry * ndcX * safeAspect * oldTan + uy * ndcY * oldTan;
-  const dz = fz + rz * ndcX * safeAspect * oldTan + uz * ndcY * oldTan;
-  const dLen = Math.hypot(dx, dy, dz) || 1;
-  const nfx = dx / dLen - rx * ndcX * safeAspect * newTan - ux * ndcY * newTan;
-  const nfy = dy / dLen - ry * ndcX * safeAspect * newTan - uy * ndcY * newTan;
-  const nfz = dz / dLen - rz * ndcX * safeAspect * newTan - uz * ndcY * newTan;
+  const ax = ndcX * safeAspect * oldTan;
+  const ay = ndcY * oldTan;
+  const rhoOld = Math.hypot(ax, ay);
+  if (rhoOld < 1e-12) {
+    return { yaw, pitch };
+  }
+  const rhoNew = Math.hypot(ndcX * safeAspect * newTan, ndcY * newTan);
+  const dTheta = Math.atan(rhoOld) - Math.atan(rhoNew);
+  if (Math.abs(dTheta) < 1e-12) {
+    return { yaw, pitch };
+  }
+  const { fx, fy, fz, rx, ry, rz, ux, uy, uz } = computeObserverBasis(yaw, pitch, roll);
+  // Unit tangent vector orthogonal to forward pointing toward the cursor ray.
+  const tx = (ax * rx + ay * ux) / rhoOld;
+  const ty = (ax * ry + ay * uy) / rhoOld;
+  const tz = (ax * rz + ay * uz) / rhoOld;
+  const c = Math.cos(dTheta);
+  const s = Math.sin(dTheta);
+  const nfx = fx * c + tx * s;
+  const nfy = fy * c + ty * s;
+  const nfz = fz * c + tz * s;
   const nfLen = Math.hypot(nfx, nfy, nfz) || 1;
   const nextPitch = Math.max(
     -MAX_PITCH_RAD,
@@ -561,6 +616,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private targetY = 0;
   private targetZ = 0;
   private onFrameDrag: FrameDragCallback | null = null;
+  private onFrameSync: ((raDeg: number, decDeg: number, betaDeg: number) => void) | null = null;
   private onCameraChange: (() => void) | null = null;
   private distance = DEFAULT_CAMERA_DISTANCE_MPC;
   private observerEyeMode = false;
@@ -577,6 +633,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private currentDpr = 1;
 
   private readonly onPointerDown = (e: PointerEvent): void => {
+    if (e.button === 1) {
+      e.preventDefault();
+    }
     this.dragging = true;
     this.onObjectHover?.(null, 0, 0);
     this.panDragging = e.button === 2 || e.button === 1 || e.ctrlKey || e.metaKey;
@@ -652,12 +711,15 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       dy,
       this.observerEyeMode,
       this.observerFovRad,
+      this.pitch,
+      this.roll,
     );
+    const rollDeltaRad = -dx * ORBIT_SENSITIVITY_RAD_PER_PX;
     if (this.onFrameDrag) {
       const rawDxDeg = dYawRad * RAD_TO_DEG;
       const rawDyDeg = dPitchRad * RAD_TO_DEG;
       if (e.shiftKey) {
-        this.onFrameDrag(0, 0, -rawDxDeg, rawDxDeg, rawDyDeg);
+        this.onFrameDrag(0, 0, rollDeltaRad * RAD_TO_DEG, rawDxDeg, rawDyDeg);
       } else {
         this.onFrameDrag(rawDxDeg, rawDyDeg, 0, rawDxDeg, rawDyDeg);
       }
@@ -665,7 +727,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       return;
     }
     if (e.shiftKey) {
-      this.roll -= dYawRad;
+      this.roll += rollDeltaRad;
     } else {
       this.yaw += dYawRad;
       this.pitch = Math.max(-MAX_PITCH_RAD, Math.min(MAX_PITCH_RAD, this.pitch + dPitchRad));
@@ -700,8 +762,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   private readonly onWheel = (e: WheelEvent): void => {
     e.preventDefault();
-    const factor = e.deltaY > 0 ? this.zoomStep : 1 / this.zoomStep;
     const rect = this.canvas?.getBoundingClientRect();
+    const pageH = rect && rect.height > 0 ? rect.height : 800;
+    const factor = normalizeWheelZoomFactor(e.deltaY, e.deltaMode, this.zoomStep, pageH);
+    if (Math.abs(factor - 1) < 1e-12) {
+      return;
+    }
     let ndcX = 0;
     let ndcY = 0;
     let aspect = 1;
@@ -721,6 +787,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         MIN_OBSERVER_FOV_RAD,
         Math.min(MAX_OBSERVER_FOV_RAD, oldFov * factor),
       );
+      if (Math.abs(newFov - oldFov) < 1e-12) {
+        return;
+      }
       const next = computeObserverCursorZoomAngles(
         this.yaw,
         this.pitch,
@@ -734,12 +803,20 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.observerFovRad = newFov;
       this.yaw = next.yaw;
       this.pitch = next.pitch;
+      this.onFrameSync?.(
+        this.yaw * RAD_TO_DEG,
+        this.pitch * RAD_TO_DEG,
+        this.roll * RAD_TO_DEG,
+      );
     } else {
       const oldDist = this.distance;
       const newDist = Math.max(
         MIN_CAMERA_DISTANCE_MPC,
         Math.min(MAX_CAMERA_DISTANCE_MPC, oldDist * factor),
       );
+      if (Math.abs(newDist - oldDist) < 1e-9) {
+        return;
+      }
       const [sx, sy, sz] = computeOrbitCursorZoomShift(
         this.yaw,
         this.pitch,
@@ -846,6 +923,11 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       if (angles) {
         this.yaw = angles.yaw;
         this.pitch = angles.pitch;
+        this.onFrameSync?.(
+          this.yaw * RAD_TO_DEG,
+          this.pitch * RAD_TO_DEG,
+          this.roll * RAD_TO_DEG,
+        );
       }
       if (zoomIn) {
         const searchFovRad = (25 * Math.PI) / 180;
@@ -2067,6 +2149,10 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
 
   setOnFrameDrag(cb: FrameDragCallback | null): void {
     this.onFrameDrag = cb;
+  }
+
+  setOnFrameSync(cb: ((raDeg: number, decDeg: number, betaDeg: number) => void) | null): void {
+    this.onFrameSync = cb;
   }
 
   setIsotropicVisible(visible: boolean): void {

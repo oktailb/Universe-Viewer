@@ -167,6 +167,7 @@ export interface CosmographyRenderer {
   setOnCameraChange?(cb: (() => void) | null): void;
   setObserverFrame(raRad: number, decRad: number, betaRad: number): void;
   setOnFrameDrag?(cb: FrameDragCallback | null): void;
+  setOnFrameSync?(cb: ((raDeg: number, decDeg: number, betaDeg: number) => void) | null): void;
   setViewMode(mode: ViewMode): void;
   setAbEnabled?(enabled: boolean): void;
   setMorphFactor(alpha: number): void;

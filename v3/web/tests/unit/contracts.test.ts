@@ -62,6 +62,7 @@ import {
   computeClipPlanes,
   computeCrossfadeAlphas,
   computeLookAtAngles,
+  computeObserverBasis,
   computeObserverCursorZoomAngles,
   computeOrbitCursorZoomShift,
   computeTileLodStride,
@@ -69,6 +70,7 @@ import {
   hexToRgb01,
   hexToRgbaCss,
   isPickableObjectIndex,
+  normalizeWheelZoomFactor,
   sanitizeDisplayPalette,
   sphereIntersectsFrustum,
   type Projection3DMode,
@@ -2062,6 +2064,45 @@ describe("Frontend contracts", () => {
     // Upper cursor (ndcY > 0) while zooming in raises observer pitch toward the pointed star.
     const upObs = computeObserverCursorZoomAngles(0, 0, 0, Math.PI / 3, Math.PI / 6, 0, 0.5, 1.5);
     expect(upObs.pitch).toBeGreaterThan(0);
+
+    // Clamped FOV (oldFov === newFov) must produce literally zero rotation drift even off-center.
+    const clampedObs = computeObserverCursorZoomAngles(0.7, 0.3, 0, Math.PI / 18, Math.PI / 18, 0.85, -0.7, 1.6);
+    expect(clampedObs.yaw).toBe(0.7);
+    expect(clampedObs.pitch).toBe(0.3);
+
+    // Exact Rodrigues spherical anchor: pointed ray stays at the exact target angle thetaNew.
+    const oldFov = Math.PI / 3;
+    const newFov = Math.PI / 9;
+    const aspect = 1.6;
+    const ndcX = 0.6;
+    const ndcY = 0.4;
+    const b0 = computeObserverBasis(1.1, 0.35, 0);
+    const ax = ndcX * aspect * Math.tan(oldFov / 2);
+    const ay = ndcY * Math.tan(oldFov / 2);
+    const r0x = b0.fx + ax * b0.rx + ay * b0.ux;
+    const r0y = b0.fy + ax * b0.ry + ay * b0.uy;
+    const r0z = b0.fz + ax * b0.rz + ay * b0.uz;
+    const r0Len = Math.hypot(r0x, r0y, r0z);
+    const nextObs = computeObserverCursorZoomAngles(1.1, 0.35, 0, oldFov, newFov, ndcX, ndcY, aspect);
+    const b1 = computeObserverBasis(nextObs.yaw, nextObs.pitch, 0);
+    const dot = (r0x * b1.fx + r0y * b1.fy + r0z * b1.fz) / r0Len;
+    const expectedCos = Math.cos(Math.atan(Math.hypot(ndcX * aspect * Math.tan(newFov / 2), ndcY * Math.tan(newFov / 2))));
+    expect(dot).toBeCloseTo(expectedCos, 6);
+
+    // Roll-aware screen drag & pole cos(pitch) scaling.
+    const rolled = computeCameraDragDeltas(10, 0, false, Math.PI / 3, 0, Math.PI / 2);
+    expect(Math.abs(rolled.dYawRad)).toBeLessThan(1e-9);
+    expect(rolled.dPitchRad).toBeLessThan(0);
+    const highLat = computeCameraDragDeltas(10, 0, true, Math.PI / 3, Math.PI / 3, 0);
+    const eqLat = computeCameraDragDeltas(10, 0, true, Math.PI / 3, 0, 0);
+    expect(highLat.dYawRad).toBeCloseTo(eqLat.dYawRad * 2, 5);
+
+    // Smooth wheel normalization for mouse notch, trackpad micro-scroll, and line mode.
+    expect(normalizeWheelZoomFactor(0, 0, 1.12)).toBe(1);
+    expect(normalizeWheelZoomFactor(100, 0, 1.12)).toBeCloseTo(1.12, 6);
+    expect(normalizeWheelZoomFactor(-100, 0, 1.12)).toBeCloseTo(1 / 1.12, 6);
+    expect(normalizeWheelZoomFactor(10, 0, 1.12)).toBeLessThan(1.02);
+    expect(normalizeWheelZoomFactor(3, 1, 1.12)).toBeCloseTo(Math.pow(1.12, 0.48), 5);
   });
 
   it("ignores filtered-out, out-of-domain, and unselected objects when picking", () => {

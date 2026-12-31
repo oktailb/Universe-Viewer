@@ -175,8 +175,10 @@ export interface UiCallbacks {
   onHoverInfoToggle?: (enabled: boolean) => void;
   onSimbadLookupToggle?: (enabled: boolean) => void;
   onConstellationsToggle?: (visible: boolean) => void;
+  onGalacticCenterToggle?: (visible: boolean) => void;
   onCenterOrigin?: () => void;
   onCenterEarth?: () => void;
+  onCenterGalacticCenter?: () => void;
   onPlaceCameraOrigin?: () => void;
   onPlaceCameraEarth?: () => void;
   onCenterSelectionCamera?: () => void;

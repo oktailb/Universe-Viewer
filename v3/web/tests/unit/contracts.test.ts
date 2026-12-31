@@ -8,7 +8,11 @@ import {
   t,
 } from "../../src/i18n.js";
 import { formatErrorMessage, inferCatalogFormat } from "../../src/main.js";
-import { buildConstellationVerticesPc } from "../../src/constellations.js";
+import {
+  GALACTIC_CENTER_DISTANCE_PC,
+  buildConstellationVerticesPc,
+  buildGalacticReferenceGeometry,
+} from "../../src/constellations.js";
 import {
   estimateSpectralInfo,
   hydrateRemoteObjectNames,
@@ -2153,5 +2157,20 @@ describe("Frontend contracts", () => {
 
     const m31 = searchNamedObjects("M31", 5);
     expect(m31.some((e) => e.id === "M31")).toBe(true);
+  });
+
+  it("builds Sgr A* marker and solar circle passing through Sun at origin", () => {
+    const geom = buildGalacticReferenceGeometry(GALACTIC_CENTER_DISTANCE_PC, 64);
+    expect(Array.from(geom.marker)).toEqual([8178, 0, 0]);
+    // 64 circle segments + 1 radial Sun->Sgr A* segment + 3 crosshair segments = 68 * 2 vertices * 3 floats.
+    expect(geom.lines.length).toBe(68 * 2 * 3);
+    // All circle vertices lie in Z = 0 at exact radius R0 from Sgr A* (+R0, 0, 0).
+    for (let i = 0; i < 64 * 2; i += 1) {
+      const x = geom.lines[i * 3];
+      const y = geom.lines[i * 3 + 1];
+      const z = geom.lines[i * 3 + 2];
+      expect(z).toBe(0);
+      expect(Math.hypot(x - 8178, y)).toBeCloseTo(8178, 3);
+    }
   });
 });

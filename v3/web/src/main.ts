@@ -31,7 +31,11 @@ import {
 } from "./renderer/colormap.js";
 import { decodeSceneHash, encodeSceneHash, type SceneShareState } from "./sceneState.js";
 import { getSimbadStatus, lookupSimbadObject, type SimbadObjectInfo } from "./simbadLookup.js";
-import { loadConstellationVerticesPc } from "./constellations.js";
+import {
+  GALACTIC_CENTER_DISTANCE_PC,
+  buildGalacticReferenceGeometry,
+  loadConstellationVerticesPc,
+} from "./constellations.js";
 import {
   estimateSpectralInfo,
   hydrateRemoteObjectNames,
@@ -2005,6 +2009,32 @@ export async function bootstrap(): Promise<void> {
           renderer.setConstellationOverlay?.(verts, true);
         }
       });
+    },
+    onGalacticCenterToggle: (visible: boolean) => {
+      if (!visible) {
+        renderer.setGalacticCenterOverlay?.(null, null, false);
+        return;
+      }
+      const geom = buildGalacticReferenceGeometry(GALACTIC_CENTER_DISTANCE_PC);
+      renderer.setGalacticCenterOverlay?.(geom.lines, geom.marker, true);
+    },
+    onCenterGalacticCenter: () => {
+      if (activeViewMode === "six") {
+        activeViewMode = "morph";
+        if (canvas) canvas.hidden = false;
+        if (sixViewsRoot) sixViewsRoot.hidden = true;
+        ui?.setProjection3dVisible(true);
+        ui?.setViewState(activeViewMode, projection3dMode, currentMorph, isoParams);
+        renderer.setViewMode(activeViewMode);
+      }
+      const geom = buildGalacticReferenceGeometry(GALACTIC_CENTER_DISTANCE_PC);
+      renderer.setGalacticCenterOverlay?.(geom.lines, geom.marker, true);
+      const toggle = document.querySelector<HTMLInputElement>(
+        "[data-testid='galactic-center-toggle']",
+      );
+      if (toggle) toggle.checked = true;
+      renderer.focusTarget([GALACTIC_CENTER_DISTANCE_PC, 0, 0]);
+      updateCameraHud();
     },
     onCenterOrigin: () => {
       if (activeViewMode === "six") {

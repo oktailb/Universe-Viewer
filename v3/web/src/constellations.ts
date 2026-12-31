@@ -9,6 +9,48 @@ const CONSTELLATIONS_CACHE_KEY = "uv3.constellations.v1";
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 8_000;
 export const CONSTELLATION_SPHERE_PC = 100_000;
+/** Distance from the Sun to Sgr A* (Galactic Center), in pc (matches `uv_core::galactic`, GRAVITY 2019). */
+export const GALACTIC_CENTER_DISTANCE_PC = 8178;
+
+/**
+ * Builds the Galactic Center reference geometry in heliocentric Galactic Cartesian parsecs:
+ * - `marker`: Sgr A* point at `(+R0, 0, 0)` pc.
+ * - `lines`: Solar Circle (radius `R0` in the `Z = 0` plane passing through the Sun at `(0,0,0)`),
+ *   the Sun -> Sgr A* radial segment, and a 3D crosshair centered on Sgr A*.
+ */
+export function buildGalacticReferenceGeometry(
+  r0Pc = GALACTIC_CENTER_DISTANCE_PC,
+  segments = 128,
+): { lines: Float32Array; marker: Float32Array } {
+  const safeSeg = Math.max(16, Math.round(segments));
+  const out: number[] = [];
+  const step = (Math.PI * 2) / safeSeg;
+  for (let i = 0; i < safeSeg; i += 1) {
+    const a0 = i * step;
+    const a1 = (i + 1) * step;
+    out.push(
+      r0Pc + r0Pc * Math.cos(a0),
+      r0Pc * Math.sin(a0),
+      0,
+      r0Pc + r0Pc * Math.cos(a1),
+      r0Pc * Math.sin(a1),
+      0,
+    );
+  }
+  // Radial line from Sun (0, 0, 0) to Galactic Center Sgr A* (+R0, 0, 0).
+  out.push(0, 0, 0, r0Pc, 0, 0);
+  // 3D crosshair centered at Sgr A*.
+  const arm = r0Pc * 0.14;
+  out.push(
+    r0Pc - arm, 0, 0, r0Pc + arm, 0, 0,
+    r0Pc, -arm, 0, r0Pc, arm, 0,
+    r0Pc, 0, -arm, r0Pc, 0, arm,
+  );
+  return {
+    lines: new Float32Array(out),
+    marker: new Float32Array([r0Pc, 0, 0]),
+  };
+}
 
 /** Orthogonal ICRS (J2000) to Galactic rotation matrix (matches `uv_core::galactic::R_ICRS_TO_GAL`). */
 const R_ICRS_TO_GAL: readonly (readonly [number, number, number])[] = [

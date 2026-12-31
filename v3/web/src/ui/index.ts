@@ -593,6 +593,19 @@ export class DomUniverseUiController implements UniverseUiController {
     this.bindText(constText, "ui.view.show_constellations");
     constRow.append(constCheckbox, constText);
 
+    const galCenterRow = document.createElement("label");
+    galCenterRow.className = "checkbox-row";
+    const galCenterCheckbox = document.createElement("input");
+    galCenterCheckbox.type = "checkbox";
+    galCenterCheckbox.checked = false;
+    galCenterCheckbox.dataset.testid = "galactic-center-toggle";
+    galCenterCheckbox.addEventListener("change", () => {
+      this.callbacks.onGalacticCenterToggle?.(galCenterCheckbox.checked);
+    });
+    const galCenterText = document.createElement("span");
+    this.bindText(galCenterText, "ui.view.show_galactic_center");
+    galCenterRow.append(galCenterCheckbox, galCenterText);
+
     const centerLabel = document.createElement("label");
     this.bindText(centerLabel, "ui.view.center_label");
     const centerRow = document.createElement("div");
@@ -621,7 +634,14 @@ export class DomUniverseUiController implements UniverseUiController {
     centerSelBtn.addEventListener("click", () => this.callbacks.onCenterSelectionCamera?.());
     this.centerSelectionBtn = centerSelBtn;
 
-    centerRow.append(centerOriginBtn, centerEarthBtn, centerSelBtn);
+    const centerSgrABtn = document.createElement("button");
+    centerSgrABtn.type = "button";
+    centerSgrABtn.className = "header-btn";
+    centerSgrABtn.dataset.testid = "center-sgr-a-btn";
+    this.bindText(centerSgrABtn, "ui.view.center_sgr_a");
+    centerSgrABtn.addEventListener("click", () => this.callbacks.onCenterGalacticCenter?.());
+
+    centerRow.append(centerOriginBtn, centerEarthBtn, centerSgrABtn, centerSelBtn);
 
     const placeLabel = document.createElement("label");
     this.bindText(placeLabel, "ui.view.place_label");
@@ -655,6 +675,7 @@ export class DomUniverseUiController implements UniverseUiController {
       hoverRow,
       simbadRow,
       constRow,
+      galCenterRow,
       centerLabel,
       centerRow,
       placeLabel,

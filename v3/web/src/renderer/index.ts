@@ -133,6 +133,10 @@ const TOPOLOGY_FRAME_ALPHA = 0.52;
 const CONSTELLATION_LINE_HEX = "#7cb4ff";
 const COLOR_CONSTELLATIONS: readonly [number, number, number] = [0.49, 0.71, 1.0];
 const CONSTELLATION_LINE_ALPHA = 0.30;
+const SGR_A_POINT_SIZE_PX = 10.0;
+const SGR_A_HEX = "#fbbf24";
+const COLOR_SGR_A: readonly [number, number, number] = [0.98, 0.75, 0.14];
+const SGR_A_LINE_ALPHA = 0.45;
 const HORIZON_SEGMENTS = 72;
 
 export function isPickableObjectIndex(
@@ -471,6 +475,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private bufRulerB: WebGLBuffer | null = null;
   private bufEarth: WebGLBuffer | null = null;
   private bufConstellations: WebGLBuffer | null = null;
+  private bufGalCenterLines: WebGLBuffer | null = null;
+  private bufGalCenterMarker: WebGLBuffer | null = null;
   private vaoA: WebGLVertexArrayObject | null = null;
   private vaoB: WebGLVertexArrayObject | null = null;
   private vaoIso: WebGLVertexArrayObject | null = null;
@@ -490,6 +496,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private vaoRulerB: WebGLVertexArrayObject | null = null;
   private vaoEarth: WebGLVertexArrayObject | null = null;
   private vaoConstellations: WebGLVertexArrayObject | null = null;
+  private vaoGalCenterLines: WebGLVertexArrayObject | null = null;
+  private vaoGalCenterMarker: WebGLVertexArrayObject | null = null;
   private bufScalarA: WebGLBuffer | null = null;
   private bufScalarB: WebGLBuffer | null = null;
   private bufScalarSelA: WebGLBuffer | null = null;
@@ -584,6 +592,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private posRulerB: Float32Array = new Float32Array(0);
   private constellationVerts: Float32Array = new Float32Array(0);
   private constellationsVisible = false;
+  private galCenterLines: Float32Array = new Float32Array(0);
+  private galCenterMarker: Float32Array = new Float32Array(0);
+  private galCenterVisible = false;
   private selectionMask: Uint8Array | null = null;
   private isolateSelection = false;
   private rulerMode = false;
@@ -1249,6 +1260,12 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     const constellations = createPointVao(false);
     this.vaoConstellations = constellations.vao;
     this.bufConstellations = constellations.buf;
+    const galLines = createPointVao(false);
+    this.vaoGalCenterLines = galLines.vao;
+    this.bufGalCenterLines = galLines.buf;
+    const galMarker = createPointVao(false);
+    this.vaoGalCenterMarker = galMarker.vao;
+    this.bufGalCenterMarker = galMarker.buf;
 
     const lutTex = gl.createTexture();
     if (lutTex) {
@@ -2057,6 +2074,23 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.render();
   }
 
+  setGalacticCenterOverlay(
+    lines: Float32Array | null,
+    marker: Float32Array | null,
+    visible: boolean,
+  ): void {
+    if (lines !== null) {
+      this.galCenterLines = lines;
+      this.uploadBuffer(this.bufGalCenterLines, lines);
+    }
+    if (marker !== null) {
+      this.galCenterMarker = marker;
+      this.uploadBuffer(this.bufGalCenterMarker, marker);
+    }
+    this.galCenterVisible = visible;
+    this.render();
+  }
+
   private pickObjectAtClientPos(clientX: number, clientY: number): number | null {
     const canvas = this.canvas;
     if (!canvas) {
@@ -2649,6 +2683,27 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       gl.drawArrays(gl.POINTS, 6, 1);
       gl.depthFunc(gl.LEQUAL);
     }
+    if (this.galCenterVisible) {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      gl.disableVertexAttribArray(1);
+      gl.disableVertexAttribArray(2);
+      gl.uniform1i(this.uUseScalarMap, 0);
+      gl.uniform1i(this.uSizeByMag, 0);
+      gl.depthFunc(gl.ALWAYS);
+      if (this.galCenterLines.length >= POSITION_STRIDE * 2 && this.vaoGalCenterLines) {
+        gl.uniform4f(this.uColor, COLOR_SGR_A[0], COLOR_SGR_A[1], COLOR_SGR_A[2], SGR_A_LINE_ALPHA);
+        gl.bindVertexArray(this.vaoGalCenterLines);
+        gl.drawArrays(gl.LINES, 0, Math.floor(this.galCenterLines.length / POSITION_STRIDE));
+      }
+      if (this.galCenterMarker.length >= POSITION_STRIDE && this.vaoGalCenterMarker) {
+        gl.uniform4f(this.uColor, COLOR_SGR_A[0], COLOR_SGR_A[1], COLOR_SGR_A[2], 1.0);
+        gl.uniform1f(this.uPointSize, SGR_A_POINT_SIZE_PX * this.currentDpr);
+        gl.bindVertexArray(this.vaoGalCenterMarker);
+        gl.drawArrays(gl.POINTS, 0, 1);
+      }
+      gl.depthFunc(gl.LEQUAL);
+    }
     gl.bindVertexArray(null);
   }
 
@@ -2741,6 +2796,35 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         ctx.lineTo(x1, y1);
       }
       ctx.stroke();
+      ctx.restore();
+    }
+    if (this.galCenterVisible && this.galCenterLines.length >= POSITION_STRIDE * 2) {
+      const nG = Math.floor(this.galCenterLines.length / POSITION_STRIDE);
+      ctx.save();
+      ctx.strokeStyle = SGR_A_HEX;
+      ctx.globalAlpha = SGR_A_LINE_ALPHA;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (let i = 0; i + 1 < nG; i += 2) {
+        const b0 = i * POSITION_STRIDE;
+        const b1 = (i + 1) * POSITION_STRIDE;
+        const x0 = cx + ((this.galCenterLines[b0] - this.targetX) * rx + (this.galCenterLines[b0 + 1] - this.targetY) * ry + (this.galCenterLines[b0 + 2] - this.targetZ) * rz) * scale;
+        const y0 = cy - ((this.galCenterLines[b0] - this.targetX) * ux + (this.galCenterLines[b0 + 1] - this.targetY) * uy + (this.galCenterLines[b0 + 2] - this.targetZ) * uz) * scale;
+        const x1 = cx + ((this.galCenterLines[b1] - this.targetX) * rx + (this.galCenterLines[b1 + 1] - this.targetY) * ry + (this.galCenterLines[b1 + 2] - this.targetZ) * rz) * scale;
+        const y1 = cy - ((this.galCenterLines[b1] - this.targetX) * ux + (this.galCenterLines[b1 + 1] - this.targetY) * uy + (this.galCenterLines[b1 + 2] - this.targetZ) * uz) * scale;
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+      }
+      ctx.stroke();
+      if (this.galCenterMarker.length >= POSITION_STRIDE) {
+        const mx = cx + ((this.galCenterMarker[0] - this.targetX) * rx + (this.galCenterMarker[1] - this.targetY) * ry + (this.galCenterMarker[2] - this.targetZ) * rz) * scale;
+        const my = cy - ((this.galCenterMarker[0] - this.targetX) * ux + (this.galCenterMarker[1] - this.targetY) * uy + (this.galCenterMarker[2] - this.targetZ) * uz) * scale;
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = SGR_A_HEX;
+        ctx.beginPath();
+        ctx.arc(mx, my, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
     if (this.isoVisible) {
@@ -3398,6 +3482,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteBuffer(this.bufRulerB);
       this.gl.deleteBuffer(this.bufEarth);
       this.gl.deleteBuffer(this.bufConstellations);
+      this.gl.deleteBuffer(this.bufGalCenterLines);
+      this.gl.deleteBuffer(this.bufGalCenterMarker);
       this.gl.deleteVertexArray(this.vaoA);
       this.gl.deleteVertexArray(this.vaoB);
       this.gl.deleteVertexArray(this.vaoIso);
@@ -3417,6 +3503,8 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       this.gl.deleteVertexArray(this.vaoRulerB);
       this.gl.deleteVertexArray(this.vaoEarth);
       this.gl.deleteVertexArray(this.vaoConstellations);
+      this.gl.deleteVertexArray(this.vaoGalCenterLines);
+      this.gl.deleteVertexArray(this.vaoGalCenterMarker);
       this.gl.deleteProgram(this.program);
       if (this.quadBuf) this.gl.deleteBuffer(this.quadBuf);
       if (this.instProgram) this.gl.deleteProgram(this.instProgram);

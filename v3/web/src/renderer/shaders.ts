@@ -46,6 +46,7 @@ precision mediump float;
 uniform vec4 u_color;
 uniform int u_useScalarMap;
 uniform highp int u_sizeByMag;
+uniform highp int u_isLine;
 uniform sampler2D u_lut;
 uniform float u_minVal;
 uniform float u_maxVal;
@@ -59,6 +60,11 @@ in float v_magBright;
 out vec4 outColor;
 
 void main() {
+  if (u_isLine != 0) {
+    outColor = u_color;
+    return;
+  }
+
   vec2 c = gl_PointCoord - vec2(0.5);
   float r2Norm = dot(c, c) * 4.0;
   if (r2Norm > 1.0) {

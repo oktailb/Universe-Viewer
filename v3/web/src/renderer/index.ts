@@ -508,6 +508,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
   private uMvp: WebGLUniformLocation | null = null;
   private uPointSize: WebGLUniformLocation | null = null;
   private uSizeByMag: WebGLUniformLocation | null = null;
+  private uIsLine: WebGLUniformLocation | null = null;
   private uMagMin: WebGLUniformLocation | null = null;
   private uMagMax: WebGLUniformLocation | null = null;
   private uColor: WebGLUniformLocation | null = null;
@@ -1116,6 +1117,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     this.uMvp = gl.getUniformLocation(program, "u_mvp");
     this.uPointSize = gl.getUniformLocation(program, "u_pointSize");
     this.uSizeByMag = gl.getUniformLocation(program, "u_sizeByMag");
+    this.uIsLine = gl.getUniformLocation(program, "u_isLine");
     this.uMagMin = gl.getUniformLocation(program, "u_magMin");
     this.uMagMax = gl.getUniformLocation(program, "u_magMax");
     this.uColor = gl.getUniformLocation(program, "u_color");
@@ -2239,6 +2241,7 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
     gl.uniformMatrix4fv(this.uMvp, false, mvp);
     gl.uniform1f(this.uPointSize, pointPx);
     gl.uniform1i(this.uSizeByMag, 0);
+    gl.uniform1i(this.uIsLine, 0);
     gl.uniform1i(this.uLut, 0);
     gl.uniform3f(
       this.uMissingColor,
@@ -2322,11 +2325,13 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         CONSTELLATION_LINE_ALPHA,
       );
       gl.bindVertexArray(this.vaoConstellations);
+      gl.uniform1i(this.uIsLine, 1);
       gl.drawArrays(
         gl.LINES,
         0,
         Math.floor(this.constellationVerts.length / POSITION_STRIDE),
       );
+      gl.uniform1i(this.uIsLine, 0);
     }
     if (this.appearance.additive) {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
@@ -2537,7 +2542,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
           OOB_HORIZON_ALPHA * slotAlpha,
         );
         gl.bindVertexArray(horVao);
+        gl.uniform1i(this.uIsLine, 1);
         gl.drawArrays(gl.LINES, 0, horCount);
+        gl.uniform1i(this.uIsLine, 0);
       }
       gl.uniform1f(this.uPointSize, pointPx + OOB_POINT_SIZE_BONUS_PX * this.currentDpr);
       gl.uniform4f(
@@ -2588,7 +2595,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
             TOPOLOGY_FRAME_ALPHA * slotAlpha,
           );
           gl.bindVertexArray(frameVao);
+          gl.uniform1i(this.uIsLine, 1);
           gl.drawArrays(gl.LINES, 0, fCount);
+          gl.uniform1i(this.uIsLine, 0);
         }
       };
       drawTopologyLayer(this.vaoTopoRepA, this.posTopoRepA, this.vaoTopoFrameA, this.topoFrameA, this.colorA, alphaA);
@@ -2646,7 +2655,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       gl.uniform4f(this.uColor, COLOR_RULER[0], COLOR_RULER[1], COLOR_RULER[2], 1.0);
       gl.bindVertexArray(vao);
       if (rulerCount === 2) {
+        gl.uniform1i(this.uIsLine, 1);
         gl.drawArrays(gl.LINES, 0, 2);
+        gl.uniform1i(this.uIsLine, 0);
       }
       gl.uniform1f(this.uPointSize, RULER_POINT_SIZE_PX * this.currentDpr);
       gl.drawArrays(gl.POINTS, 0, rulerCount);
@@ -2678,7 +2689,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
         1.0,
       );
       gl.bindVertexArray(this.vaoEarth);
+      gl.uniform1i(this.uIsLine, 1);
       gl.drawArrays(gl.LINES, 0, 6);
+      gl.uniform1i(this.uIsLine, 0);
       gl.uniform1f(this.uPointSize, EARTH_POINT_SIZE_PX * this.currentDpr);
       gl.drawArrays(gl.POINTS, 6, 1);
       gl.depthFunc(gl.LEQUAL);
@@ -2694,7 +2707,9 @@ export class WebGl2CosmographyRenderer implements CosmographyRenderer {
       if (this.galCenterLines.length >= POSITION_STRIDE * 2 && this.vaoGalCenterLines) {
         gl.uniform4f(this.uColor, COLOR_SGR_A[0], COLOR_SGR_A[1], COLOR_SGR_A[2], SGR_A_LINE_ALPHA);
         gl.bindVertexArray(this.vaoGalCenterLines);
+        gl.uniform1i(this.uIsLine, 1);
         gl.drawArrays(gl.LINES, 0, Math.floor(this.galCenterLines.length / POSITION_STRIDE));
+        gl.uniform1i(this.uIsLine, 0);
       }
       if (this.galCenterMarker.length >= POSITION_STRIDE && this.vaoGalCenterMarker) {
         gl.uniform4f(this.uColor, COLOR_SGR_A[0], COLOR_SGR_A[1], COLOR_SGR_A[2], 1.0);
